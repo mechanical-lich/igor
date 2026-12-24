@@ -208,8 +208,9 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 	ag := agent.New(opts.NewModel(), plugins, cfg.Limits, agent.Observer{})
 	ag.SetRecorder(rec)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
-	// Give each run the same tools a real session has, with its own empty
-	// notes file, so the tool list and prompt match what users get.
+	// Give each run the notes tools a real session has, with its own empty
+	// notes file. The task tools are left out: a run has no server, and
+	// nothing it queued would ever happen.
 	ag.UseNotes(notes.Open(filepath.Join(res.Dir, "notes.md")))
 
 	runCtx, cancel := context.WithTimeout(ctx, opts.Timeout)

@@ -1,0 +1,613 @@
+// Package tasks stores the work igor-server does without anyone at the
+// prompt: one-off background tasks, and schedules that create a task each
+// time they come due.
+//
+// Everything is a JSON file in the tasks folder of igor's home. The chat
+// and the server are separate programs and never talk directly: the chat
+// writes a file to queue something, the server notices it and runs it, and
+// either can read the files to see how things stand. That keeps the two
+// independent. The chat works with no server running, a queued task waits
+// until one starts, and nothing is lost if either stops.
+package tasks
+
+import (
+	"bytes"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+	"unicode"
+	"unicode/utf16"
+
+	"github.com/mechanical-lich/igor/internal/filelock"
+)
+
+// Kind says how a task is carried out.
+type Kind string
+
+const (
+	// KindPlugin runs one plugin with fixed arguments. No model is involved,
+	// so it is fast, costs nothing and does the same thing every time.
+	KindPlugin Kind = "plugin"
+	// KindPrompt gives a prompt to the model in a fresh conversation and
+	// lets it work with its tools until it answers.
+	KindPrompt Kind = "prompt"
+)
+
+// Status is where a task is in its life.
+type Status string
+
+const (
+	Queued    Status = "queued"
+	Running   Status = "running"
+	Done      Status = "done"
+	Failed    Status = "failed"
+	Cancelled Status = "cancelled"
+)
+
+// Finished reports whether the status is a final one.
+func (s Status) Finished() bool { return s == Done || s == Failed || s == Cancelled }
+
+// Work describes what to do. A Task and a Schedule each carry one.
+type Work struct {
+	Kind  Kind   `json:"kind"`
+	Title string `json:"title"`
+	// For KindPlugin: the plugin's tool name and the arguments to pass.
+	// The arguments stay as the JSON object they arrived as: decoding them
+	// would turn a long whole number, such as an id, into a rounded float.
+	Plugin string          `json:"plugin,omitempty"`
+	Args   json.RawMessage `json:"args,omitempty"`
+	// For KindPrompt: what to ask the model.
+	Prompt string `json:"prompt,omitempty"`
+}
+
+// Validate checks that the work is complete enough to run.
+func (w *Work) Validate() error {
+	switch w.Kind {
+	case KindPlugin:
+		if w.Plugin == "" {
+			return errors.New("a plugin task needs the plugin's name")
+		}
+		if len(w.Args) > 0 {
+			var object map[string]any
+			if err := json.Unmarshal(w.Args, &object); err != nil {
+				return errors.New("the arguments of a plugin task must be a JSON object")
+			}
+		}
+	case KindPrompt:
+		if strings.TrimSpace(w.Prompt) == "" {
+			return errors.New("a prompt task needs a prompt")
+		}
+	default:
+		return fmt.Errorf("unknown kind of task %q", w.Kind)
+	}
+	return nil
+}
+
+// ArgsText is the plugin's arguments as JSON on one line. Characters that do
+// not print are escaped, because this is shown to a person deciding whether to
+// approve it and the text came from a model.
+func (w *Work) ArgsText() string {
+	var compact bytes.Buffer
+	if len(w.Args) == 0 || json.Compact(&compact, w.Args) != nil || compact.String() == "null" {
+		return "{}"
+	}
+	var b strings.Builder
+	for _, r := range compact.String() {
+		switch {
+		case unicode.IsPrint(r):
+			b.WriteRune(r)
+		case r > 0xFFFF:
+			hi, lo := utf16.EncodeRune(r)
+			fmt.Fprintf(&b, `\u%04x\u%04x`, hi, lo)
+		default:
+			fmt.Fprintf(&b, `\u%04x`, r)
+		}
+	}
+	return b.String()
+}
+
+// name is the title if the work has one, and otherwise what it does.
+func (w *Work) name() string {
+	if w.Title != "" {
+		return w.Title
+	}
+	return w.Describe()
+}
+
+// OneLine makes text safe to put in a list: a single line, with nothing in it
+// that could move the terminal's cursor.
+func OneLine(s string, max int) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.IsSpace(r) {
+			return ' '
+		}
+		if !unicode.IsPrint(r) {
+			return -1
+		}
+		return r
+	}, s)
+	return clip(strings.Join(strings.Fields(s), " "), max)
+}
+
+// Describe is a one-line summary of the work for lists and events.
+func (w *Work) Describe() string {
+	if w.Kind == KindPlugin {
+		return "run plugin " + w.Plugin + " with " + clip(w.ArgsText(), 120)
+	}
+	return "ask the model: " + OneLine(w.Prompt, 120)
+}
+
+// Task is one piece of work to run once.
+type Task struct {
+	ID string `json:"id"`
+	Work
+	// ScheduleID is set when a schedule created this task.
+	ScheduleID string `json:"schedule_id,omitempty"`
+
+	Status   Status    `json:"status"`
+	Created  time.Time `json:"created"`
+	Started  time.Time `json:"started,omitzero"`
+	Finished time.Time `json:"finished,omitzero"`
+
+	// Result is the plugin's output or the model's final answer.
+	Result string `json:"result,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Log is the session log of a prompt task, for seeing what the model did.
+	Log string `json:"log,omitempty"`
+	// CancelRequested asks the server to stop a task that is running.
+	CancelRequested bool `json:"cancel_requested,omitempty"`
+}
+
+// Schedule creates a task every time its interval comes round.
+type Schedule struct {
+	ID string `json:"id"`
+	Work
+	// Every is the gap between runs, such as "12h", "30m" or "1d".
+	Every   string    `json:"every"`
+	NextRun time.Time `json:"next_run"`
+	Created time.Time `json:"created"`
+
+	// Paused schedules do not run. PausedReason says why, when the server
+	// paused it rather than a person.
+	Paused       bool   `json:"paused,omitempty"`
+	PausedReason string `json:"paused_reason,omitempty"`
+
+	// Fingerprint is the plugin's source fingerprint when the schedule was
+	// made. If the plugin is edited later the schedule is paused, so a
+	// change to the script cannot silently change an approved job. A schedule
+	// file written by hand may leave it out; the server fills it in on the
+	// first run.
+	Fingerprint string `json:"fingerprint,omitempty"`
+
+	Runs       int    `json:"runs"`
+	Failures   int    `json:"failures"` // failed runs in a row
+	LastTaskID string `json:"last_task_id,omitempty"`
+	LastStatus Status `json:"last_status,omitempty"`
+}
+
+// Interval returns Every as a duration.
+func (s *Schedule) Interval() (time.Duration, error) { return ParseInterval(s.Every) }
+
+var dayRE = regexp.MustCompile(`^(\d+)d$`)
+
+// ParseInterval reads a gap such as "90s", "30m", "12h", "1h30m" or "2d".
+func ParseInterval(text string) (time.Duration, error) {
+	text = strings.ToLower(strings.TrimSpace(text))
+	if m := dayRE.FindStringSubmatch(text); m != nil {
+		days, err := strconv.Atoi(m[1])
+		// A duration cannot hold more than about 290 years.
+		if err != nil || days < 1 || days > 36500 {
+			return 0, fmt.Errorf("%q is not a usable interval; give between 1d and 36500d", text)
+		}
+		return time.Duration(days) * 24 * time.Hour, nil
+	}
+	d, err := time.ParseDuration(text)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf(`%q is not an interval; use a number and a unit, such as "30m", "12h" or "1d"`, text)
+	}
+	return d, nil
+}
+
+// -----------------------------------------------------------------------------
+// Store
+// -----------------------------------------------------------------------------
+
+// Store reads and writes tasks and schedules in one folder.
+type Store struct {
+	dir string
+	now func() time.Time
+
+	// finished remembers tasks already seen in a final state, which never
+	// change again, so polling for work does not re-read all of them.
+	mu       sync.Mutex
+	finished map[string]bool
+}
+
+// Open returns a store for dir. Folders are created on first write.
+func Open(dir string) *Store { return &Store{dir: dir, now: time.Now} }
+
+// SetClock replaces the store's source of the current time, for tests.
+func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+// Now is the store's idea of the current time.
+func (s *Store) Now() time.Time { return s.now() }
+
+// ErrNotFound means there is no task or schedule with the id asked for.
+var ErrNotFound = errors.New("nothing found")
+
+var idRE = regexp.MustCompile(`^[ts]-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$`)
+
+func (s *Store) newID(prefix string) string {
+	var suffix [2]byte
+	rand.Read(suffix[:])
+	return fmt.Sprintf("%s-%s-%s", prefix, s.now().Format("20060102-150405"), hex.EncodeToString(suffix[:]))
+}
+
+func (s *Store) path(id string) (string, error) {
+	if !idRE.MatchString(id) {
+		return "", fmt.Errorf("%q is not a task or schedule id", id)
+	}
+	folder := "queue"
+	if id[0] == 's' {
+		folder = "schedules"
+	}
+	return filepath.Join(s.dir, folder, id+".json"), nil
+}
+
+// lock keeps the other program from changing anything until release is called.
+// The chat and the server both read a file, change it and write it back. If
+// those overlapped, one change would be lost: a finished task could go back to
+// "running", or a schedule the user removed could be written back to life.
+func (s *Store) lock() (release func(), err error) {
+	l, err := filelock.Acquire(filepath.Join(s.dir, ".lock"))
+	if errors.Is(err, filelock.ErrUnsupported) {
+		// The server refuses to run on such a system, so there is only the
+		// chat, and nothing for it to collide with.
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("lock the tasks folder: %w", err)
+	}
+	return func() { l.Release() }, nil
+}
+
+// unusedID makes an id no file has yet. Call it with the lock held.
+func (s *Store) unusedID(prefix string) string {
+	for {
+		id := s.newID(prefix)
+		path, _ := s.path(id)
+		if _, err := os.Stat(path); err != nil {
+			return id
+		}
+	}
+}
+
+// write replaces a file in one step so a reader never sees half of it.
+func (s *Store) write(id string, v any) error {
+	path, err := s.path(id)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return err
+	}
+	var data bytes.Buffer
+	enc := json.NewEncoder(&data)
+	enc.SetIndent("", " ")
+	enc.SetEscapeHTML(false) // people read these files
+	if err := enc.Encode(v); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".saving-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.Write(data.Bytes()); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), path)
+}
+
+func (s *Store) read(id string, v any) error {
+	path, err := s.path(id)
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w with id %s", ErrNotFound, id)
+	}
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, v); err != nil {
+		return fmt.Errorf("the record of %s is damaged: %w", id, err)
+	}
+	return nil
+}
+
+func (s *Store) ids(folder string) []string {
+	entries, err := os.ReadDir(filepath.Join(s.dir, folder))
+	if err != nil {
+		return nil
+	}
+	var ids []string
+	for _, e := range entries {
+		if id, ok := strings.CutSuffix(e.Name(), ".json"); ok && idRE.MatchString(id) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// Enqueue adds a task to the queue.
+func (s *Store) Enqueue(work Work, scheduleID string) (*Task, error) {
+	if err := work.Validate(); err != nil {
+		return nil, err
+	}
+	release, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	t := &Task{ID: s.unusedID("t"), Work: work, ScheduleID: scheduleID, Status: Queued, Created: s.now()}
+	if err := s.write(t.ID, t); err != nil {
+		return nil, err
+	}
+	return t, nil
+}
+
+// Task reads one task.
+func (s *Store) Task(id string) (*Task, error) {
+	if !strings.HasPrefix(id, "t-") {
+		return nil, fmt.Errorf("%q is not a task id", id)
+	}
+	var t Task
+	if err := s.read(id, &t); err != nil {
+		return nil, err
+	}
+	t.ID = id // the file's name is what counts, whatever a hand-edited file says
+	return &t, nil
+}
+
+// UpdateTask changes one task: it reads the task, passes it to change and
+// writes it back, with nothing able to come between. If change returns an
+// error nothing is written and that error is returned.
+func (s *Store) UpdateTask(id string, change func(*Task) error) (*Task, error) {
+	release, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	t, err := s.Task(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := change(t); err != nil {
+		return nil, err
+	}
+	return t, s.write(id, t)
+}
+
+// Tasks returns every task, oldest first. Unreadable files are skipped.
+func (s *Store) Tasks() []*Task { return s.tasks(func(string) bool { return true }) }
+
+// Unfinished returns the tasks that are queued or running, oldest first.
+func (s *Store) Unfinished() []*Task {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	finished := map[string]bool{}
+	var out []*Task
+	for _, t := range s.tasks(func(id string) bool {
+		if s.finished[id] {
+			finished[id] = true
+			return false
+		}
+		return true
+	}) {
+		if t.Status.Finished() {
+			finished[t.ID] = true
+		} else {
+			out = append(out, t)
+		}
+	}
+	s.finished = finished
+	return out
+}
+
+func (s *Store) tasks(want func(id string) bool) []*Task {
+	var out []*Task
+	for _, id := range s.ids("queue") {
+		if !want(id) {
+			continue
+		}
+		if t, err := s.Task(id); err == nil {
+			out = append(out, t)
+		}
+	}
+	// Ids only carry the time to the second, and in local time, which jumps
+	// back an hour each autumn, so they cannot give the order.
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Created.Before(out[b].Created) })
+	return out
+}
+
+// AddSchedule creates a schedule whose first run is one interval from now. It
+// refuses if there are already max schedules.
+func (s *Store) AddSchedule(work Work, every, fingerprint string, max int) (*Schedule, error) {
+	if err := work.Validate(); err != nil {
+		return nil, err
+	}
+	gap, err := ParseInterval(every)
+	if err != nil {
+		return nil, err
+	}
+	release, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	// Counted by file, so a damaged one still takes up a place.
+	if n := len(s.ids("schedules")); n >= max {
+		return nil, fmt.Errorf("there are already %d schedules and the limit is %d; one has to be cancelled first", n, max)
+	}
+	now := s.now()
+	sch := &Schedule{ID: s.unusedID("s"), Work: work, Every: every, NextRun: now.Add(gap), Created: now, Fingerprint: fingerprint}
+	if err := s.write(sch.ID, sch); err != nil {
+		return nil, err
+	}
+	return sch, nil
+}
+
+// Schedule reads one schedule.
+func (s *Store) Schedule(id string) (*Schedule, error) {
+	if !strings.HasPrefix(id, "s-") {
+		return nil, fmt.Errorf("%q is not a schedule id", id)
+	}
+	var sch Schedule
+	if err := s.read(id, &sch); err != nil {
+		return nil, err
+	}
+	sch.ID = id
+	return &sch, nil
+}
+
+// UpdateSchedule changes one schedule in the way UpdateTask changes a task.
+// If the schedule has been removed it returns ErrNotFound and does not bring
+// it back.
+func (s *Store) UpdateSchedule(id string, change func(*Schedule) error) (*Schedule, error) {
+	release, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	sch, err := s.Schedule(id)
+	if err != nil {
+		return nil, err
+	}
+	if err := change(sch); err != nil {
+		return nil, err
+	}
+	return sch, s.write(id, sch)
+}
+
+// Schedules returns every schedule, oldest first. Unreadable files are skipped.
+func (s *Store) Schedules() []*Schedule {
+	var out []*Schedule
+	for _, id := range s.ids("schedules") {
+		if sch, err := s.Schedule(id); err == nil {
+			out = append(out, sch)
+		}
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Created.Before(out[b].Created) })
+	return out
+}
+
+// Cancel stops a task or removes a schedule, by id, and says what it did.
+// A queued task is cancelled at once. A running one is flagged, and the
+// server stops it within a moment. A schedule is deleted along with any run
+// of it still waiting; a run in progress is left to finish.
+func (s *Store) Cancel(id string) (string, error) {
+	release, err := s.lock()
+	if err != nil {
+		return "", err
+	}
+	defer release()
+
+	switch {
+	case strings.HasPrefix(id, "s-"):
+		path, err := s.path(id)
+		if err != nil {
+			return "", err
+		}
+		// A damaged schedule can still be removed, so only a missing one is
+		// an error here.
+		name := ""
+		if sch, err := s.Schedule(id); err == nil {
+			name = " (" + sch.name() + ")"
+		} else if errors.Is(err, ErrNotFound) {
+			return "", err
+		}
+		if err := os.Remove(path); err != nil {
+			return "", err
+		}
+		said := fmt.Sprintf("Removed schedule %s%s. It will not run again.", id, name)
+		for _, t := range s.Tasks() {
+			if t.ScheduleID != id {
+				continue
+			}
+			switch t.Status {
+			case Queued:
+				t.Status, t.Finished, t.Error = Cancelled, s.now(), "its schedule was removed"
+				if err := s.write(t.ID, t); err != nil {
+					return "", err
+				}
+			case Running:
+				said += fmt.Sprintf(" A run already in progress (task %s) will finish; cancel that task too to stop it.", t.ID)
+			}
+		}
+		return said, nil
+
+	case strings.HasPrefix(id, "t-"):
+		t, err := s.Task(id)
+		if err != nil {
+			return "", err
+		}
+		switch t.Status {
+		case Queued:
+			t.Status, t.Finished = Cancelled, s.now()
+			return fmt.Sprintf("Cancelled task %s before it started.", id), s.write(id, t)
+		case Running:
+			t.CancelRequested = true
+			return fmt.Sprintf("Asked the server to stop task %s.", id), s.write(id, t)
+		}
+		return "", fmt.Errorf("task %s has already finished (%s)", id, t.Status)
+	}
+	return "", fmt.Errorf("%q is not a task or schedule id", id)
+}
+
+// Prune deletes the records of the longest-finished tasks beyond keep.
+func (s *Store) Prune(keep int) {
+	var finished []*Task
+	for _, t := range s.Tasks() {
+		if t.Status.Finished() {
+			finished = append(finished, t)
+		}
+	}
+	sort.SliceStable(finished, func(a, b int) bool { return finished[a].Finished.Before(finished[b].Finished) })
+	for i := 0; i < len(finished)-max(keep, 0); i++ {
+		if path, err := s.path(finished[i].ID); err == nil {
+			os.Remove(path)
+		}
+	}
+}
+
+func clip(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+	cut := max
+	for cut > 0 && s[cut]&0xC0 == 0x80 {
+		cut--
+	}
+	return s[:cut] + "..."
+}

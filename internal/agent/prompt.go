@@ -1,5 +1,22 @@
 package agent
 
+// taskPrompt is added to the instructions of an interactive chat by UseTasks.
+// It is not part of systemPrompt because background tasks and the evaluation
+// harness do not have these tools.
+const taskPrompt = `# Background and recurring work
+
+A separate program, igor-server, does work while nobody is chatting. It runs one task at a time and only when it is running; every task tool's result says whether it is. If it is not, tell the user to start igor-server.
+
+- Recurring work ("generate this report every 12 hours"): schedule a plugin. The plugin then runs by itself each time, without you, so it must do the whole job, including writing its output to a file.
+  1. Write a plugin that does the job, or pick one that already does.
+  2. Run it once with run_plugin, with the arguments the schedule will use, and check that the result is right.
+  3. Call schedule_plugin with the same arguments. The user may be asked to approve it. If they decline, do not try again unless they ask.
+  A schedule stops if its plugin is edited afterwards. To change a scheduled plugin, or how often it runs, cancel the schedule, make and test the change, and schedule it again.
+- A one-off job that needs your judgement and can be done later: start_background_task. It starts a fresh conversation that sees nothing of this one, so put everything it needs in the prompt. Do not use it for something a plugin can do, or for something you can simply do now.
+- When the user asks how scheduled or background work is going, look with list_tasks or task_status. Do not answer from memory; things change while you are not looking.
+
+Only schedule or queue work the user has asked for.`
+
 // systemPrompt tells the model what igor is and how to extend it. The
 // language notes are deliberately short: just what differs from the BASIC a
 // model is likely to assume.

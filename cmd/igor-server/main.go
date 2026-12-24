@@ -1,0 +1,73 @@
+// Command igor-server runs igor's schedules and background tasks while nobody
+// is at the prompt. It takes its work from the tasks folder in igor's home,
+// where the interactive igor puts it.
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/server"
+	"github.com/mechanical-lich/igor/internal/tasks"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "igor-server:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	configPath := flag.String("config", "igor.json", "path to the config file")
+	flag.Parse()
+	if flag.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", flag.Arg(0))
+	}
+
+	cfg, found, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	lock, err := server.Lock(&cfg)
+	if err != nil {
+		return err
+	}
+	defer lock.Release()
+
+	say := func(line string) {
+		fmt.Printf("%s  %s\n", time.Now().Format("2006-01-02 15:04:05"), line)
+	}
+	if !found {
+		say(fmt.Sprintf("no %s found; using defaults", *configPath))
+	}
+	store := tasks.Open(cfg.TaskDir())
+	say(fmt.Sprintf("igor-server started: home %s, %d schedules, %d tasks waiting. Ctrl-C stops it.",
+		cfg.Home, len(store.Schedules()), len(store.Unfinished())))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	told := make(chan struct{})
+	go func() {
+		defer close(told)
+		<-ctx.Done()
+		// Back to the normal handling, so a second Ctrl-C ends the program
+		// at once if whatever is running will not stop.
+		stop()
+		say("stopping; a plugin that is running will finish first (Ctrl-C again to quit at once)")
+	}()
+
+	server.New(cfg, store, func() llm.Client {
+		return llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
+	}, say).Run(ctx)
+	<-told
+	say("igor-server stopped")
+	return nil
+}

@@ -28,6 +28,51 @@ type Config struct {
 	Model  Model  `json:"model"`
 	HTTP   HTTP   `json:"http"`
 	Limits Limits `json:"limits"`
+	Tasks  Tasks  `json:"tasks"`
+}
+
+// Tasks limits what can be queued and scheduled for igor-server to run
+// without anyone at the prompt.
+type Tasks struct {
+	// MaxSchedules is how many recurring schedules may exist at once.
+	MaxSchedules int `json:"max_schedules"`
+	// MinIntervalSeconds is the shortest allowed gap between runs of one
+	// schedule, so a mistake cannot have something running every second.
+	MinIntervalSeconds int `json:"min_interval_seconds"`
+	// MaxFailures is how many runs in a row may fail before a schedule is
+	// paused rather than left to fail for ever.
+	MaxFailures int `json:"max_failures"`
+	// ConfirmSchedules makes igor ask the user before the model creates a
+	// recurring schedule. A schedule keeps acting after the chat that made
+	// it has ended, so this is on by default.
+	ConfirmSchedules bool `json:"confirm_schedules"`
+	// KeepFinished is how many finished task records to keep; older ones
+	// are deleted by the server.
+	KeepFinished int `json:"keep_finished"`
+}
+
+// TaskDir is where queued, running and finished tasks and schedules live.
+func (c *Config) TaskDir() string { return filepath.Join(c.Home, "tasks") }
+
+// ServerLockPath is the file a running igor-server keeps locked. It stops a
+// second server from starting and tells the chat whether there is one.
+func (c *Config) ServerLockPath() string { return filepath.Join(c.Home, "server.lock") }
+
+func (t *Tasks) validate() error {
+	for _, s := range []struct {
+		name       string
+		value, min int
+	}{
+		{"max_schedules", t.MaxSchedules, 0},
+		{"min_interval_seconds", t.MinIntervalSeconds, 1},
+		{"max_failures", t.MaxFailures, 1},
+		{"keep_finished", t.KeepFinished, 0},
+	} {
+		if s.value < s.min {
+			return fmt.Errorf("tasks.%s must be at least %d, got %d", s.name, s.min, s.value)
+		}
+	}
+	return nil
 }
 
 // Values for Model.API.
@@ -109,6 +154,13 @@ func Default() Config {
 			MaxToolOutput:      6_000,
 			MaxFileBytes:       1 << 20,
 		},
+		Tasks: Tasks{
+			MaxSchedules:       20,
+			MinIntervalSeconds: 300,
+			MaxFailures:        3,
+			ConfirmSchedules:   true,
+			KeepFinished:       200,
+		},
 	}
 }
 
@@ -173,6 +225,14 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	// notes, which live directly in Home, must not be reachable from it.
 	if inside(c.Workspace, c.Home) {
 		return fmt.Errorf("home %s is inside the workspace %s; plugins could read saved chats and notes there", c.Home, c.Workspace)
+	}
+	// The same goes for a workspace pointed at the tasks folder or above or
+	// below it: a plugin that could write a schedule could approve itself.
+	if inside(c.Workspace, c.TaskDir()) || inside(c.TaskDir(), c.Workspace) {
+		return fmt.Errorf("the workspace %s overlaps the tasks folder %s; plugins could schedule work there", c.Workspace, c.TaskDir())
+	}
+	if err := c.Tasks.validate(); err != nil {
+		return err
 	}
 	if !logDirSet && c.LogDir == "" {
 		c.LogDir = filepath.Join(c.Home, "logs")

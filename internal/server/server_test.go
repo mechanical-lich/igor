@@ -1,0 +1,706 @@
+package server
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/agent"
+	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/filelock"
+	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/sandbox"
+	"github.com/mechanical-lich/igor/internal/tasks"
+)
+
+// scriptedModel plays back replies, like the one in the agent tests. When
+// block is set it instead waits, as a slow model would, until cancelled.
+type scriptedModel struct {
+	replies []llm.Message
+	system  string
+	tools   []string
+	block   bool
+	started chan struct{} // closed when a blocking request arrives
+}
+
+func (m *scriptedModel) Chat(ctx context.Context, messages []llm.Message, tools []llm.ToolDef) (llm.Message, error) {
+	m.system = messages[0].Content
+	m.tools = nil
+	for _, t := range tools {
+		m.tools = append(m.tools, t.Function.Name)
+	}
+	if m.block {
+		close(m.started)
+		<-ctx.Done()
+		return llm.Message{}, ctx.Err()
+	}
+	if len(m.replies) == 0 {
+		return llm.Message{}, errors.New("scripted model ran out of replies")
+	}
+	reply := m.replies[0]
+	m.replies = m.replies[1:]
+	reply.Role = llm.RoleAssistant
+	return reply, nil
+}
+
+func call(name string, args map[string]any) llm.Message {
+	raw, _ := json.Marshal(args)
+	return llm.Message{ToolCalls: []llm.ToolCall{{
+		ID: name, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: string(raw)},
+	}}}
+}
+
+func say(text string) llm.Message { return llm.Message{Content: text} }
+
+// rig is a server with its own home folder and a clock the test controls.
+type rig struct {
+	*Server
+	t      *testing.T
+	now    time.Time
+	model  *scriptedModel // nil means a model call fails the test
+	events []string
+}
+
+func newRig(t *testing.T, edit func(*config.Config)) *rig {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Home = t.TempDir()
+	cfg.Workspace = filepath.Join(cfg.Home, "workspace")
+	cfg.LogDir = filepath.Join(cfg.Home, "logs")
+	if edit != nil {
+		edit(&cfg)
+	}
+	r := &rig{t: t, now: time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)}
+	store := tasks.Open(cfg.TaskDir())
+	store.SetClock(func() time.Time { return r.now })
+	r.Server = New(cfg, store, func() llm.Client {
+		if r.model == nil {
+			t.Error("the model was called")
+			return &scriptedModel{}
+		}
+		return r.model
+	}, func(line string) { r.events = append(r.events, line) })
+	r.cancelPoll = 5 * time.Millisecond
+	return r
+}
+
+func (r *rig) write(path, text string) {
+	r.t.Helper()
+	full := filepath.Join(r.cfg.Workspace, path)
+	os.MkdirAll(filepath.Dir(full), 0o755)
+	if err := os.WriteFile(full, []byte(text), 0o644); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func (r *rig) read(path string) string {
+	data, _ := os.ReadFile(filepath.Join(r.cfg.Workspace, path))
+	return string(data)
+}
+
+// settle steps until there is nothing left to do at the current time.
+func (r *rig) settle() {
+	r.t.Helper()
+	for range 50 {
+		if !r.Step(context.Background()) {
+			return
+		}
+	}
+	r.t.Fatal("the server never ran out of work")
+}
+
+func (r *rig) advance(d time.Duration) {
+	r.t.Helper()
+	r.now = r.now.Add(d)
+	r.settle()
+}
+
+// schedule adds a schedule for a plugin as the chat would, fingerprint and all.
+func (r *rig) schedule(name, args, every string) string {
+	r.t.Helper()
+	sb, err := sandbox.New(r.cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer sb.Close()
+	reg, err := plugin.NewRegistry(sb, r.cfg.Limits)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	reg.Reload()
+	tool, ok := reg.Lookup(name)
+	if !ok {
+		r.t.Fatalf("no plugin %s: %v", name, reg.Errors())
+	}
+	work := tasks.Work{Kind: tasks.KindPlugin, Title: name, Plugin: name, Args: json.RawMessage(args)}
+	sch, err := r.store.AddSchedule(work, every, tool.Fingerprint(), 20)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return sch.ID
+}
+
+func (r *rig) enqueue(work tasks.Work) string {
+	r.t.Helper()
+	t, err := r.store.Enqueue(work, "")
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return t.ID
+}
+
+func (r *rig) task(id string) *tasks.Task {
+	r.t.Helper()
+	t, err := r.store.Task(id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return t
+}
+
+func (r *rig) sched(id string) *tasks.Schedule {
+	r.t.Helper()
+	s, err := r.store.Schedule(id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return s
+}
+
+func (r *rig) said(want string) bool { return strings.Contains(strings.Join(r.events, "\n"), want) }
+
+func pluginWork(name, args string) tasks.Work {
+	return tasks.Work{Kind: tasks.KindPlugin, Plugin: name, Args: json.RawMessage(args)}
+}
+
+func promptWork(text string) tasks.Work { return tasks.Work{Kind: tasks.KindPrompt, Prompt: text} }
+
+// source is a plugin whose run function has the given body.
+func source(name, body string) string {
+	return fmt.Sprintf("function manifest()\n    return {\"name\": %q, \"description\": \"Test plugin.\"}\nendfunction\n\nfunction run(args)\n%s\nendfunction\n", name, body)
+}
+
+// tick adds a line to ticks.txt each time it runs, so runs can be counted.
+var tick = source("tick", `    file_append("ticks.txt", get(args, "mark", "x"))
+    return "ticked"`)
+
+func TestScheduleFiresOnTime(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	id := r.schedule("tick", `{"mark": "m"}`, "12h")
+
+	r.settle()
+	if r.read("ticks.txt") != "" {
+		t.Error("the first run should be one interval away")
+	}
+	r.advance(12*time.Hour - time.Second)
+	if r.read("ticks.txt") != "" {
+		t.Error("it ran early")
+	}
+	r.advance(time.Second)
+	for n := 1; n <= 3; n++ {
+		if got := r.read("ticks.txt"); got != strings.Repeat("m", n) {
+			t.Errorf("after %d intervals the file holds %q", n, got)
+		}
+		r.advance(12 * time.Hour)
+	}
+	sch := r.sched(id)
+	if sch.Runs != 4 || sch.Failures != 0 || sch.LastStatus != tasks.Done {
+		t.Errorf("schedule: %+v", sch)
+	}
+	last := r.task(sch.LastTaskID)
+	if last.Status != tasks.Done || last.Result != "ticked" || last.ScheduleID != id || !last.Finished.Equal(r.now) {
+		t.Errorf("task: %+v", last)
+	}
+	if !r.said("fired") || !r.said("started: run plugin tick") || !r.said("done in") {
+		t.Errorf("events: %q", r.events)
+	}
+}
+
+func TestDowntimeCausesOneRunNotMany(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	id := r.schedule("tick", "", "1h")
+	planned := r.sched(id).NextRun
+
+	r.advance(10*time.Hour + 20*time.Minute)
+	if got := r.read("ticks.txt"); got != "x" {
+		t.Errorf("ran %d times after being down", len(got))
+	}
+	// Still on the hour, not an hour from when the server came back.
+	if got, want := r.sched(id).NextRun, planned.Add(10*time.Hour); !got.Equal(want) {
+		t.Errorf("next run %v, want %v", got, want)
+	}
+}
+
+func TestNextRun(t *testing.T) {
+	now := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		planned time.Time
+		want    time.Time
+	}{
+		{now, now.Add(time.Hour)},
+		{now.Add(-time.Minute), now.Add(59 * time.Minute)},
+		{now.Add(-time.Hour), now.Add(time.Hour)},
+		{now.Add(-1000*time.Hour - time.Minute), now.Add(59 * time.Minute)},
+		{time.Time{}, now.Add(time.Hour)}, // left out of a file written by hand
+	} {
+		if got := nextRun(c.planned, time.Hour, now); !got.Equal(c.want) {
+			t.Errorf("nextRun(%v) = %v, want %v", c.planned, got, c.want)
+		}
+	}
+}
+
+func TestEditedPluginPausesItsSchedule(t *testing.T) {
+	for name, edit := range map[string]func(*rig){
+		"plugin": func(r *rig) { r.write("plugins/tick.bas", tick+"\n' harmless, but nobody approved it\n") },
+		"import": func(r *rig) { r.write("plugins/lib/helper.bas", "function helper()\n    return 2\nendfunction\n") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.write("plugins/lib/helper.bas", "function helper()\n    return 1\nendfunction\n")
+			r.write("plugins/tick.bas", "import \"helper\"\n"+tick)
+			id := r.schedule("tick", "", "1h")
+			r.advance(time.Hour)
+			edit(r)
+			if name == "plugin" { // keep the import, so only one thing differs
+				r.write("plugins/tick.bas", "import \"helper\"\n"+r.read("plugins/tick.bas"))
+			}
+			r.advance(time.Hour)
+			r.advance(time.Hour)
+
+			if got := r.read("ticks.txt"); got != "x" {
+				t.Errorf("the changed plugin ran: %q", got)
+			}
+			sch := r.sched(id)
+			if !sch.Paused || !strings.Contains(sch.PausedReason, "was changed") || sch.Runs != 1 {
+				t.Errorf("schedule: %+v", sch)
+			}
+			all := r.store.Tasks()
+			if len(all) != 2 || all[1].Status != tasks.Cancelled || !strings.Contains(all[1].Error, "not run") {
+				t.Errorf("the run that did not happen should be recorded once: %+v", all[len(all)-1])
+			}
+			if !r.said("schedule " + id + " paused") {
+				t.Errorf("events: %q", r.events)
+			}
+		})
+	}
+}
+
+func TestDeletedPluginPausesItsSchedule(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	id := r.schedule("tick", "", "1h")
+	os.Remove(filepath.Join(r.cfg.Workspace, "plugins/tick.bas"))
+	r.advance(time.Hour)
+	if sch := r.sched(id); !sch.Paused || !strings.Contains(sch.PausedReason, "no longer exists") {
+		t.Errorf("schedule: %+v", sch)
+	}
+}
+
+func TestRepeatedFailuresPauseAndSuccessResets(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.MaxFailures = 3 })
+	// Fails while the file "broken" exists.
+	r.write("plugins/flaky.bas", source("flaky", `    if file_exists("broken") then error("it broke")
+    return "fine"`))
+	id := r.schedule("flaky", "", "1h")
+	broken := filepath.Join(r.cfg.Workspace, "broken")
+
+	r.write("broken", "")
+	r.advance(time.Hour)
+	r.advance(time.Hour)
+	if sch := r.sched(id); sch.Failures != 2 || sch.Paused || sch.LastStatus != tasks.Failed {
+		t.Errorf("after two failures: %+v", sch)
+	}
+	os.Remove(broken)
+	r.advance(time.Hour)
+	if sch := r.sched(id); sch.Failures != 0 || sch.LastStatus != tasks.Done {
+		t.Errorf("a success should reset the count: %+v", sch)
+	}
+	r.write("broken", "")
+	for range 5 {
+		r.advance(time.Hour)
+	}
+	sch := r.sched(id)
+	if !sch.Paused || sch.Failures != 3 || sch.Runs != 6 || !strings.Contains(sch.PausedReason, "it broke") {
+		t.Errorf("after three in a row: %+v", sch)
+	}
+}
+
+func TestPromptTaskRunsToAnAnswer(t *testing.T) {
+	r := newRig(t, nil)
+	os.WriteFile(r.cfg.NotesPath(), []byte("- Reports go in reports/\n"), 0o600)
+	r.model = &scriptedModel{replies: []llm.Message{
+		call("write_file", map[string]any{"path": "reports/a.txt", "content": "hello"}),
+		say("Wrote reports/a.txt."),
+	}}
+	id := r.enqueue(promptWork("Write a report"))
+	r.settle()
+
+	got := r.task(id)
+	if got.Status != tasks.Done || got.Result != "Wrote reports/a.txt." || got.Error != "" {
+		t.Fatalf("task: %+v", got)
+	}
+	if r.read("reports/a.txt") != "hello" {
+		t.Error("the task should work in the shared workspace")
+	}
+	log, err := os.ReadFile(got.Log)
+	if err != nil || !strings.HasPrefix(got.Log, r.cfg.LogDir) || !strings.Contains(string(log), "Write a report") || !strings.Contains(string(log), id) {
+		t.Errorf("log %q: %v\n%s", got.Log, err, log)
+	}
+	if !strings.Contains(r.model.system, "Reports go in reports/") {
+		t.Error("the user's notes should be loaded")
+	}
+
+	// It must not be able to create more work.
+	for _, name := range r.model.tools {
+		if strings.Contains(name, "task") || strings.Contains(name, "schedule") {
+			t.Errorf("a background task was given %s", name)
+		}
+	}
+	if len(r.model.tools) == 0 || strings.Contains(r.model.system, "schedule_plugin") {
+		t.Error("the instructions should not mention tools it does not have")
+	}
+}
+
+func TestFailingTasksDoNotStopTheServer(t *testing.T) {
+	r := newRig(t, nil)
+	r.model = &scriptedModel{} // every request fails
+	noModel := r.enqueue(promptWork("anything"))
+	missing := r.enqueue(pluginWork("nosuch", ""))
+	r.write("plugins/bad.bas", source("bad", `    print "got this far"
+    error("oh no")`))
+	bad := r.enqueue(pluginWork("bad", ""))
+	r.write("plugins/tick.bas", tick)
+	good := r.enqueue(pluginWork("tick", ""))
+	r.settle()
+
+	for id, want := range map[string]string{noModel: "ran out of replies", missing: `no tool named "nosuch"`, bad: "oh no"} {
+		if got := r.task(id); got.Status != tasks.Failed || !strings.Contains(got.Error, want) {
+			t.Errorf("want an error with %q: %+v", want, got)
+		}
+	}
+	if got := r.task(bad); !strings.Contains(got.Result, "got this far") {
+		t.Errorf("output before the failure should be kept: %+v", got)
+	}
+	if got := r.task(good); got.Status != tasks.Done {
+		t.Errorf("the last task should still have run: %+v", got)
+	}
+}
+
+type panickingModel struct{}
+
+func (panickingModel) Chat(context.Context, []llm.Message, []llm.ToolDef) (llm.Message, error) {
+	panic("a bug")
+}
+
+func TestCrashInATaskIsContained(t *testing.T) {
+	r := newRig(t, nil)
+	r.newModel = func() llm.Client { return panickingModel{} }
+	id := r.enqueue(promptWork("x"))
+	r.settle()
+	if got := r.task(id); got.Status != tasks.Failed || !strings.Contains(got.Error, "a bug") {
+		t.Errorf("task: %+v", got)
+	}
+}
+
+func TestCancelQueuedTask(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	id := r.enqueue(pluginWork("tick", ""))
+	if _, err := r.store.Cancel(id); err != nil {
+		t.Fatal(err)
+	}
+	r.settle()
+	if r.read("ticks.txt") != "" || r.task(id).Status != tasks.Cancelled {
+		t.Errorf("a cancelled task ran: %+v", r.task(id))
+	}
+}
+
+func TestCancelRunningTasks(t *testing.T) {
+	t.Run("prompt", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.model = &scriptedModel{block: true, started: make(chan struct{})}
+		id := r.enqueue(promptWork("take for ever"))
+		go func() {
+			<-r.model.started
+			// The chat has its own store on the same folder.
+			tasks.Open(r.cfg.TaskDir()).Cancel(id)
+		}()
+		r.settle()
+		if got := r.task(id); got.Status != tasks.Cancelled || got.Error != errCancelled.Error() || got.Log == "" {
+			t.Errorf("task: %+v", got)
+		}
+	})
+	t.Run("scheduled plugin", func(t *testing.T) {
+		r := newRig(t, func(c *config.Config) { c.Limits.MaxIterations = 1 << 40 })
+		r.write("plugins/spin.bas", source("spin", "    file_write(\"going\", \"\")\n    while true\n    wend"))
+		id := r.schedule("spin", "", "1h")
+		go func() {
+			for {
+				time.Sleep(time.Millisecond)
+				if _, err := os.Stat(filepath.Join(r.cfg.Workspace, "going")); err != nil {
+					continue
+				}
+				for _, task := range r.store.Tasks() {
+					r.store.Cancel(task.ID)
+				}
+				return
+			}
+		}()
+		began := time.Now()
+		r.advance(time.Hour)
+		if took := time.Since(began); took > 10*time.Second {
+			t.Errorf("took %v to stop", took)
+		}
+		sch := r.sched(id)
+		if sch.LastStatus != tasks.Cancelled || sch.Failures != 0 || sch.Paused {
+			t.Errorf("cancelling a run is not a failure of the schedule: %+v", sch)
+		}
+	})
+}
+
+func TestStoppingTheServer(t *testing.T) {
+	t.Run("interrupts a prompt task", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.model = &scriptedModel{block: true, started: make(chan struct{})}
+		id := r.enqueue(promptWork("take for ever"))
+		ctx, stop := context.WithCancel(context.Background())
+		go func() { <-r.model.started; stop() }()
+		r.Run(ctx) // returns because ctx was cancelled
+		if got := r.task(id); got.Status != tasks.Failed || !strings.Contains(got.Error, "interrupted") {
+			t.Errorf("task: %+v", got)
+		}
+	})
+	t.Run("lets a plugin finish", func(t *testing.T) {
+		r := newRig(t, nil)
+		r.write("plugins/slow.bas", source("slow", `    file_write("going", "")
+    while not file_exists("carry_on")
+    wend
+    return "finished"`))
+		r.cfg.Limits.MaxIterations = 1 << 40
+		r.cfg.Limits.ToolTimeoutSeconds = 10
+		id := r.enqueue(pluginWork("slow", ""))
+		r.now = r.now.Add(time.Second) // so there is no doubt which goes first
+		next := r.enqueue(pluginWork("slow", ""))
+		ctx, stop := context.WithCancel(context.Background())
+		go func() {
+			for r.task(id).Status != tasks.Running {
+				time.Sleep(time.Millisecond)
+			}
+			stop()
+			r.write("carry_on", "")
+		}()
+		r.Run(ctx)
+		if got := r.task(id); got.Status != tasks.Done || got.Result != "finished" {
+			t.Errorf("task: %+v", got)
+		}
+		if got := r.task(next); got.Status != tasks.Queued {
+			t.Errorf("nothing new should start while stopping: %+v", got)
+		}
+	})
+}
+
+func TestTasksLeftRunningAreFailedNotRepeated(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	sch := r.schedule("tick", "", "1h")
+	left, err := r.store.Enqueue(pluginWork("tick", ""), sch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.store.UpdateTask(left.ID, func(t *tasks.Task) error { t.Status = tasks.Running; return nil })
+	queued := r.enqueue(pluginWork("tick", ""))
+
+	r.Recover()
+	r.settle()
+	if got := r.task(left.ID); got.Status != tasks.Failed || !strings.Contains(got.Error, "stopped while this task was running") {
+		t.Errorf("task: %+v", got)
+	}
+	if r.read("ticks.txt") != "x" || r.task(queued).Status != tasks.Done {
+		t.Error("only the queued task should have run")
+	}
+	if got := r.sched(sch); got.Failures != 0 || got.LastStatus != tasks.Failed {
+		t.Errorf("schedule: %+v", got)
+	}
+}
+
+func TestRunsDoNotPileUpBehindALongTask(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	r.schedule("tick", "", "1h")
+	r.now = r.now.Add(time.Hour)
+	r.fireSchedules()
+	r.now = r.now.Add(time.Hour) // the first run is still waiting
+	r.fireSchedules()
+	r.settle()
+	if got := r.read("ticks.txt"); got != "x" {
+		t.Errorf("ran %d times", len(got))
+	}
+}
+
+func TestRemovedScheduleDoesNotRun(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	id := r.schedule("tick", "", "1h")
+	r.store.Cancel(id)
+	r.advance(5 * time.Hour)
+	if r.read("ticks.txt") != "" || len(r.store.Tasks()) != 0 {
+		t.Error("a removed schedule ran")
+	}
+}
+
+func TestHandWrittenSchedules(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	put := func(id, body string) {
+		dir := filepath.Join(r.cfg.TaskDir(), "schedules")
+		os.MkdirAll(dir, 0o700)
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good, badGap, badKind := "s-20261224-090000-0001", "s-20261224-090000-0002", "s-20261224-090000-0003"
+	put(good, `{"kind": "plugin", "plugin": "tick", "every": "1h"}`)
+	put(badGap, `{"kind": "plugin", "plugin": "tick", "every": "0d"}`)
+	put(badKind, `{"kind": "shell", "every": "1h"}`)
+	r.settle()
+
+	// With no next_run it is due straight away.
+	sch := r.sched(good)
+	if r.read("ticks.txt") != "x" || sch.Runs != 1 || !sch.NextRun.Equal(r.now.Add(time.Hour)) || sch.Fingerprint == "" {
+		t.Errorf("schedule: %+v", sch)
+	}
+	for _, id := range []string{badGap, badKind} {
+		if got := r.sched(id); !got.Paused || !strings.Contains(got.PausedReason, "mistake") {
+			t.Errorf("schedule: %+v", got)
+		}
+	}
+	// The fingerprint recorded on the first run counts from then on.
+	r.write("plugins/tick.bas", tick+"\n")
+	r.advance(time.Hour)
+	if !r.sched(good).Paused {
+		t.Error("the plugin changed, so the schedule should be paused")
+	}
+}
+
+func TestFinishedTasksArePruned(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.KeepFinished = 2 })
+	r.write("plugins/tick.bas", tick)
+	r.schedule("tick", "", "1h")
+	for range 6 {
+		r.advance(time.Hour)
+	}
+	if n := len(r.store.Tasks()); n != 2 {
+		t.Errorf("%d records left, want 2", n)
+	}
+}
+
+func TestLongResultsAreCut(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/big.bas", source("big", fmt.Sprintf(`    let s = "0123456789"
+    while len(s) < %d
+        s = s + s
+    wend
+    return s`, 2*maxResult)))
+	id := r.enqueue(pluginWork("big", ""))
+	r.settle()
+	if got := r.task(id); got.Status != tasks.Done || len(got.Result) > maxResult+100 || !strings.Contains(got.Result, "cut off") {
+		t.Errorf("%s, %d characters, %s", got.Status, len(got.Result), got.Error)
+	}
+}
+
+func TestOnlyOneServerPerHome(t *testing.T) {
+	r := newRig(t, nil)
+	if Running(&r.cfg) {
+		t.Error("no server is running yet")
+	}
+	lock, err := Lock(&r.cfg)
+	if errors.Is(err, filelock.ErrUnsupported) {
+		t.Skip(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Running(&r.cfg) {
+		t.Error("the chat should see the server")
+	}
+	if _, err := Lock(&r.cfg); err == nil || !strings.Contains(err.Error(), "already running") {
+		t.Errorf("a second server should be refused: %v", err)
+	}
+	lock.Release()
+	if Running(&r.cfg) {
+		t.Error("the server has gone")
+	}
+}
+
+// The case igor-server was made for: the user asks for a report every 12
+// hours. The chat's model writes a plugin, tries it and schedules it, and
+// from then on the plugin runs without the model.
+func TestReportEveryTwelveHours(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("data/sales.csv", "item,amount\nnuts,3\nbolts,4\n")
+
+	report := source("sales_report", `    let total = 0
+    for each row in csv_parse(file_read("data/sales.csv"))
+        total = total + val(row["amount"])
+    next
+    file_append("reports/sales.txt", "total " + str(total) + chr(10))
+    return "total " + str(total)`)
+	chatModel := &scriptedModel{replies: []llm.Message{
+		call("write_file", map[string]any{"path": "plugins/sales_report.bas", "content": report}),
+		call("run_plugin", map[string]any{"name": "sales_report", "args": map[string]any{}}),
+		call("schedule_plugin", map[string]any{"plugin": "sales_report", "args": map[string]any{}, "every": "12h", "title": "Sales report"}),
+		say("Your report will be updated every 12 hours."),
+	}}
+
+	sb, err := sandbox.New(r.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Close()
+	reg, err := plugin.NewRegistry(sb, r.cfg.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat := agent.New(chatModel, reg, r.cfg.Limits, agent.Observer{})
+	asked := 0
+	chat.UseTasks(agent.TaskOptions{
+		Store: r.store, Limits: r.cfg.Tasks, ServerRunning: func() bool { return true },
+		Confirm: func(context.Context, string) (bool, error) { asked++; return true, nil },
+	})
+	if _, err := chat.Send(context.Background(), "Generate a sales report every 12 hours"); err != nil {
+		t.Fatal(err)
+	}
+	if asked != 1 || len(r.store.Schedules()) != 1 {
+		t.Fatalf("asked %d times, %d schedules", asked, len(r.store.Schedules()))
+	}
+	if got := r.read("reports/sales.txt"); got != "total 7\n" {
+		t.Fatalf("the trial run wrote %q", got)
+	}
+
+	// 36 hours pass. r.model is nil, so any model call fails the test.
+	r.write("data/sales.csv", "item,amount\nnuts,3\nbolts,4\nscrews,5\n")
+	for range 36 * 4 {
+		r.advance(15 * time.Minute)
+	}
+	if got, want := r.read("reports/sales.txt"), "total 7\n"+strings.Repeat("total 12\n", 3); got != want {
+		t.Errorf("the reports are %q, want %q", got, want)
+	}
+	runs := r.store.Tasks()
+	if len(runs) != 3 {
+		t.Fatalf("%d runs in 36 hours, want 3", len(runs))
+	}
+	for _, run := range runs {
+		if run.Status != tasks.Done || run.Kind != tasks.KindPlugin || run.Result != "total 12" {
+			t.Errorf("run: %+v", run)
+		}
+	}
+}

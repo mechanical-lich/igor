@@ -127,3 +127,30 @@ func TestHomeAndExplicitFolders(t *testing.T) {
 		t.Error("an empty home should be refused")
 	}
 }
+
+func TestTaskSettings(t *testing.T) {
+	cfg, _, err := Load(write(t, `{"tasks": {"max_failures": 5, "confirm_schedules": false}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := Tasks{MaxSchedules: 20, MinIntervalSeconds: 300, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200}
+	if cfg.Tasks != want {
+		t.Errorf("got %+v, want %+v", cfg.Tasks, want)
+	}
+	if def, _, _ := Load(write(t, `{}`)); !def.Tasks.ConfirmSchedules {
+		t.Error("schedules should need confirming unless the config says otherwise")
+	}
+	for _, bad := range []string{`{"max_failures": 0}`, `{"min_interval_seconds": 0}`, `{"max_schedules": -1}`, `{"keep_finished": -1}`} {
+		if _, _, err := Load(write(t, `{"tasks": `+bad+`}`)); err == nil || !strings.Contains(err.Error(), "tasks.") {
+			t.Errorf("%s should be refused, got %v", bad, err)
+		}
+	}
+}
+
+func TestWorkspaceMustNotReachTheTasksFolder(t *testing.T) {
+	for _, workspace := range []string{"./igor-home/tasks", "./igor-home/tasks/schedules"} {
+		if _, _, err := Load(write(t, `{"workspace": "`+workspace+`"}`)); err == nil || !strings.Contains(err.Error(), "tasks folder") {
+			t.Errorf("workspace %s should be refused, got %v", workspace, err)
+		}
+	}
+}

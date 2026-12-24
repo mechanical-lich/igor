@@ -16,6 +16,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,12 +58,14 @@ type Tool struct {
 	Description string
 	Params      []Param
 	Builtin     bool
+	// File is the plugin's path in the workspace; empty for a built-in.
+	File string
 	// Warnings are likely mistakes found when the plugin was loaded. The
 	// plugin still works as a tool; these are for whoever wrote it.
 	Warnings []string
 
 	mb     *basic.MechBasic
-	hash   [32]byte
+	hash   [32]byte         // of the source and everything it imports
 	output *strings.Builder // collects PRINT output during a call
 }
 
@@ -139,7 +142,8 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 }
 
 // Reload rescans the workspace plugins folder. Unchanged files keep their
-// loaded state; new and edited files are loaded; deleted ones are dropped.
+// loaded state; new files, and ones that changed or import something that
+// changed, are loaded; deleted ones are dropped.
 // Files that fail to load are recorded in Errors instead of stopping igor.
 func (r *Registry) Reload() {
 	r.errs = map[string]string{}
@@ -165,7 +169,7 @@ func (r *Registry) Reload() {
 			continue
 		}
 
-		hash := sha256.Sum256([]byte(src))
+		hash := r.sourceHash(src)
 		tool, loaded := r.user[file]
 		if !loaded || tool.hash != hash {
 			tool, err = r.load(strings.TrimSuffix(file, ".bas"), src)
@@ -175,6 +179,7 @@ func (r *Registry) Reload() {
 				continue
 			}
 			tool.hash = hash
+			tool.File = Dir + "/" + file
 			r.loaded[file] = tool
 			if len(tool.Warnings) > 0 {
 				r.fresh[file] = tool.Warnings
@@ -206,6 +211,39 @@ func (r *Registry) Reload() {
 			delete(r.user, file)
 		}
 	}
+}
+
+var importRE = regexp.MustCompile(`(?i)\bimport\s*"([^"]+)"`)
+
+// sourceHash identifies a plugin by its own text and the text of every
+// script it imports, directly or through another import. Code moved into
+// plugins/lib is as much a part of what the plugin does as its own file, so
+// editing it there must count as changing the plugin. The search may also
+// match an import inside a comment or string, which only makes the hash cover
+// a file it did not need to.
+func (r *Registry) sourceHash(src string) [32]byte {
+	h := sha256.New()
+	seen := map[string]bool{}
+	var add func(string)
+	add = func(text string) {
+		// The length keeps one file's end from running into the next.
+		fmt.Fprintf(h, "%d\n%s", len(text), text)
+		for _, m := range importRE.FindAllStringSubmatch(text, -1) {
+			name := m[1]
+			if seen[name] || !nameRE.MatchString(name) {
+				continue
+			}
+			seen[name] = true
+			lib, err := r.sb.ReadFile(LibDir + "/" + name + ".bas")
+			if err != nil {
+				lib = "missing"
+			}
+			fmt.Fprintf(h, "\n%s\n", name)
+			add(lib)
+		}
+	}
+	add(src)
+	return [32]byte(h.Sum(nil))
 }
 
 // Errors returns the load failure for each plugin file that has one.
@@ -262,6 +300,22 @@ func (r *Registry) Tools() []*Tool {
 	}
 	sort.Slice(tools, func(a, b int) bool { return tools[a].Name < tools[b].Name })
 	return tools
+}
+
+// Lookup returns the loaded tool with the given name.
+func (r *Registry) Lookup(name string) (*Tool, bool) {
+	t := r.find(name)
+	return t, t != nil
+}
+
+// Fingerprint identifies the exact source a workspace plugin was loaded
+// from. It changes whenever the plugin file, or a script it imports, is edited. Built-in tools, which
+// cannot change while igor runs, report "builtin".
+func (t *Tool) Fingerprint() string {
+	if t.Builtin {
+		return "builtin"
+	}
+	return hex.EncodeToString(t.hash[:8])
 }
 
 func (r *Registry) find(name string) *Tool {

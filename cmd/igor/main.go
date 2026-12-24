@@ -3,7 +3,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"errors"
 	"flag"
@@ -19,7 +18,9 @@ import (
 	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/sandbox"
+	"github.com/mechanical-lich/igor/internal/server"
 	"github.com/mechanical-lich/igor/internal/sessionlog"
+	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
 func main() {
@@ -36,11 +37,20 @@ func run() error {
 	listChats := flag.Bool("chats", false, "list saved chats and exit")
 	resume := flag.Bool("resume", false, "continue the most recent saved chat")
 	chatID := flag.String("chat", "", "continue the saved chat with this id (see -chats)")
+	listTasks := flag.Bool("tasks", false, "list schedules and recent background tasks and exit")
+	taskID := flag.String("task", "", "show the task or schedule with this id in full and exit")
+	cancelID := flag.String("cancel", "", "cancel the task, or remove the schedule, with this id and exit")
 	flag.Parse()
 
 	cfg, found, err := config.Load(*configPath)
 	if err != nil {
 		return err
+	}
+
+	taskStore := tasks.Open(cfg.TaskDir())
+	serverRunning := func() bool { return server.Running(&cfg) }
+	if *listTasks || *taskID != "" || *cancelID != "" {
+		return manageTasks(taskStore, serverRunning(), *taskID, *cancelID)
 	}
 
 	chats := chat.Open(cfg.ChatDir())
@@ -117,6 +127,19 @@ func run() error {
 	}
 	ag := agent.New(model, plugins, cfg.Limits, observer)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
+	// input is only set in an interactive chat. With -p there is no user to
+	// approve anything.
+	var input *lineReader
+	ag.UseTasks(agent.TaskOptions{
+		Store: taskStore, Limits: cfg.Tasks, ServerRunning: serverRunning,
+		Confirm: func(ctx context.Context, question string) (bool, error) {
+			if input == nil {
+				return false, agent.ErrNobodyToAsk
+			}
+			return input.confirm(ctx, os.Stderr, question), nil
+		},
+	})
+	// Last, because the instructions say the notes are at the end.
 	ag.UseNotes(notes.Open(cfg.NotesPath()))
 
 	resumed := current != nil
@@ -177,15 +200,15 @@ func run() error {
 	}
 	fmt.Fprintln(os.Stderr, "Type a message. Ctrl-C stops the current turn; Ctrl-D quits.")
 
-	input := bufio.NewScanner(os.Stdin)
-	input.Buffer(make([]byte, 64*1024), 1<<20)
+	input = readLines(os.Stdin)
 	for {
 		fmt.Fprint(os.Stderr, "\n> ")
-		if !input.Scan() {
+		line, ok := input.next(context.Background())
+		if !ok {
 			fmt.Fprintln(os.Stderr)
-			return input.Err()
+			return input.err
 		}
-		line := strings.TrimSpace(input.Text())
+		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
@@ -204,6 +227,29 @@ func run() error {
 			fmt.Println(answer)
 		}
 	}
+}
+
+// manageTasks carries out -cancel, -task and -tasks.
+func manageTasks(store *tasks.Store, serverRunning bool, showID, cancelID string) error {
+	switch {
+	case cancelID != "":
+		said, err := store.Cancel(cancelID)
+		if err != nil {
+			return err
+		}
+		fmt.Println(said)
+		return nil
+	case showID != "":
+		text, err := store.Details(showID)
+		if err != nil {
+			return err
+		}
+		fmt.Print(text)
+	default:
+		fmt.Print(store.Listing())
+	}
+	fmt.Println("\n" + agent.ServerState(serverRunning))
+	return nil
 }
 
 // printChats lists saved chats, most recently used first.
