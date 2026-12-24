@@ -69,16 +69,13 @@ func run() error {
 		return nil
 	}
 
-	model := &llm.OpenAI{
-		BaseURL: cfg.Model.BaseURL,
-		Model:   cfg.Model.Name,
-		APIKey:  os.Getenv(cfg.Model.APIKeyEnv),
-
-		ReasoningEffort: cfg.Model.ReasoningEffort,
-	}
+	model := llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
 	observer := agent.Observer{
 		ToolCall: func(name, args string) {
 			fmt.Fprintf(os.Stderr, "  -> %s %s\n", name, oneLine(args, 200))
+		},
+		Trimmed: func(summary string) {
+			fmt.Fprintf(os.Stderr, "  (conversation trimmed to fit the model's memory, %s)\n", summary)
 		},
 		ToolResult: func(name, result string, failed bool) {
 			mark := "<-"
@@ -89,6 +86,7 @@ func run() error {
 		},
 	}
 	ag := agent.New(model, plugins, cfg.Limits, observer)
+	ag.SetContextTokens(cfg.Model.ContextTokens)
 
 	logPath := ""
 	if cfg.LogDir != "" {

@@ -78,3 +78,47 @@ func TestOpenAISendsReasoningEffortWhenSet(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenAISamplingSettingsAndUsage(t *testing.T) {
+	var raw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&raw)
+		w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}],"usage":{"prompt_tokens":120,"completion_tokens":7}}`))
+	}))
+	defer srv.Close()
+
+	// Unset settings are left out so the server's defaults apply.
+	plain := &OpenAI{BaseURL: srv.URL, Model: "m"}
+	reply, err := plain.Chat(context.Background(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["temperature"]; ok {
+		t.Error("temperature should be omitted when unset")
+	}
+	if _, ok := raw["top_p"]; ok {
+		t.Error("top_p should be omitted when unset")
+	}
+	if reply.Usage == nil || reply.Usage.PromptTokens != 120 || reply.Usage.CompletionTokens != 7 {
+		t.Errorf("usage not read from the reply: %+v", reply.Usage)
+	}
+
+	// A temperature of zero is a real setting and must be sent.
+	zero, topP := 0.0, 0.9
+	tuned := &OpenAI{BaseURL: srv.URL, Model: "m", Temperature: &zero, TopP: &topP}
+	if _, err := tuned.Chat(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := raw["temperature"]; !ok || got != 0.0 {
+		t.Errorf("temperature 0 should be sent, got %v (present %v)", got, ok)
+	}
+	if raw["top_p"] != 0.9 {
+		t.Errorf("top_p = %v, want 0.9", raw["top_p"])
+	}
+
+	// The usage block must never be sent back to the model.
+	out, _ := json.Marshal(reply)
+	if strings.Contains(string(out), "Usage") || strings.Contains(string(out), "120") {
+		t.Errorf("usage leaked into the serialised message: %s", out)
+	}
+}

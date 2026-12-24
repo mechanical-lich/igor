@@ -2,10 +2,12 @@
   "workspace": "./workspace",
   "log_dir": "./logs",
   "model": {
+    "api": "openai",
     "base_url": "http://localhost:11434/v1",
     "name": "qwen2.5-coder",
     "api_key_env": "IGOR_API_KEY",
-    "reasoning_effort": ""
+    "reasoning_effort": "",
+    "context_tokens": 32768
   },
   "http": {
     "allow_hosts": [],

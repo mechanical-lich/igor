@@ -56,3 +56,43 @@ func TestUnknownFieldsAndMissingFile(t *testing.T) {
 		t.Errorf("a missing file should give defaults: %v %v", found, err)
 	}
 }
+
+func TestModelSettings(t *testing.T) {
+	cfg, _, err := Load(write(t, `{"model": {"api": "ollama", "temperature": 0, "top_p": 0.9, "draft_num_predict": 0, "context_tokens": 8192}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Model.Temperature == nil || *cfg.Model.Temperature != 0 || *cfg.Model.TopP != 0.9 || cfg.Model.ContextTokens != 8192 {
+		t.Errorf("settings not read: %+v", cfg.Model)
+	}
+
+	if cfg.Model.DraftNumPredict == nil || *cfg.Model.DraftNumPredict != 0 {
+		t.Errorf("draft_num_predict 0 should be kept: %v", cfg.Model.DraftNumPredict)
+	}
+
+	def, _, _ := Load(write(t, `{}`))
+	if def.Model.API != APIOpenAI || def.Model.Temperature != nil || def.Model.TopP != nil || def.Model.DraftNumPredict != nil || def.Model.ContextTokens != 32768 {
+		t.Errorf("unexpected defaults: %+v", def.Model)
+	}
+
+	for _, bad := range []string{`{"model": {"temperature": 3}}`, `{"model": {"temperature": -1}}`,
+		`{"model": {"top_p": 0}}`, `{"model": {"top_p": 1.5}}`, `{"model": {"context_tokens": -5}}`,
+		`{"model": {"api": "ollama", "draft_num_predict": -1}}`,
+		`{"model": {"api": "olama"}}`} {
+		if _, _, err := Load(write(t, bad)); err == nil {
+			t.Errorf("%s should be rejected", bad)
+		}
+	}
+}
+
+func TestDraftNumPredictNeedsOllamaAPI(t *testing.T) {
+	for _, body := range []string{`{"model": {"draft_num_predict": 1}}`, `{"model": {"api": "openai", "draft_num_predict": 0}}`} {
+		_, _, err := Load(write(t, body))
+		if err == nil || !strings.Contains(err.Error(), `set model.api to "ollama"`) {
+			t.Errorf("%s should be refused with a hint, got %v", body, err)
+		}
+	}
+	if _, _, err := Load(write(t, `{"model": {"api": "ollama"}}`)); err != nil {
+		t.Errorf("api ollama should not need draft_num_predict: %v", err)
+	}
+}

@@ -83,12 +83,7 @@ func run() error {
 		Timeout:     *timeout,
 		Without:     splitList(*without),
 		NewModel: func() llm.Client {
-			return &llm.OpenAI{
-				BaseURL:         cfg.Model.BaseURL,
-				Model:           cfg.Model.Name,
-				APIKey:          os.Getenv(cfg.Model.APIKeyEnv),
-				ReasoningEffort: cfg.Model.ReasoningEffort,
-			}
+			return llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
 		},
 		Progress: func(r eval.Result) {
 			done++

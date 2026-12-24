@@ -206,6 +206,7 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 
 	ag := agent.New(opts.NewModel(), plugins, cfg.Limits, agent.Observer{})
 	ag.SetRecorder(rec)
+	ag.SetContextTokens(cfg.Model.ContextTokens)
 
 	runCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()

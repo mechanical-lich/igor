@@ -15,7 +15,7 @@ A long-running process that runs igor tasks without someone at the prompt.
 
 ## Foundations these depend on
 
-- Conversation memory limits: trim or summarise before the model's context window overflows
+- ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
 - Persistence: save and resume conversations; a notes file igor keeps across sessions
 - Secrets: let a plugin use an API key or bot token without it being readable from the workspace
 

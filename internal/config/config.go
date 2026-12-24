@@ -25,8 +25,17 @@ type Config struct {
 	Limits Limits `json:"limits"`
 }
 
-// Model describes an OpenAI-compatible chat completions endpoint.
+// Values for Model.API.
+const (
+	APIOpenAI = "openai" // chat completions, as served by most model servers
+	APIOllama = "ollama" // Ollama's own /api/chat
+)
+
+// Model describes a chat model endpoint.
 type Model struct {
+	// API is which protocol the server speaks: APIOpenAI or APIOllama. Ollama
+	// serves both, but only its own accepts DraftNumPredict.
+	API     string `json:"api"`
 	BaseURL string `json:"base_url"`
 	Name    string `json:"name"`
 	// APIKeyEnv names the environment variable holding the API key, so the
@@ -36,6 +45,19 @@ type Model struct {
 	// answers: "none" turns thinking off, and other values such as "low" or
 	// "high" depend on the model. Empty leaves the model's own default.
 	ReasoningEffort string `json:"reasoning_effort"`
+	// Temperature and TopP control how varied the model's output is. Lower
+	// values make it more repeatable. Unset leaves the server's own defaults.
+	Temperature *float64 `json:"temperature"`
+	TopP        *float64 `json:"top_p"`
+	// DraftNumPredict is how many tokens Ollama guesses ahead with speculative
+	// decoding; 0 turns guessing off. It needs API to be APIOllama. Unset
+	// leaves the model's default.
+	DraftNumPredict *int `json:"draft_num_predict"`
+	// ContextTokens is the size of the model's context window as the server
+	// runs it. igor trims the conversation to stay inside it. It should match
+	// the server: too high and the server silently drops the oldest text,
+	// too low and igor forgets sooner than it needs to. 0 turns trimming off.
+	ContextTokens int `json:"context_tokens"`
 }
 
 // HTTP controls what plugins may reach over the network.
@@ -65,9 +87,12 @@ func Default() Config {
 		Workspace: "./workspace",
 		LogDir:    "./logs",
 		Model: Model{
+			API:       APIOpenAI,
 			BaseURL:   "http://localhost:11434/v1",
 			Name:      "qwen2.5-coder",
 			APIKeyEnv: "IGOR_API_KEY",
+
+			ContextTokens: 32768,
 		},
 		HTTP: HTTP{
 			TimeoutSeconds: 30,
@@ -113,6 +138,26 @@ func (c *Config) resolve(baseDir string) error {
 	var err error
 	if c.Workspace, err = absolute(baseDir, c.Workspace); err != nil {
 		return err
+	}
+	if t := c.Model.Temperature; t != nil && (*t < 0 || *t > 2) {
+		return fmt.Errorf("model.temperature must be between 0 and 2, got %v", *t)
+	}
+	if p := c.Model.TopP; p != nil && (*p <= 0 || *p > 1) {
+		return fmt.Errorf("model.top_p must be above 0 and at most 1, got %v", *p)
+	}
+	if a := c.Model.API; a != APIOpenAI && a != APIOllama {
+		return fmt.Errorf("model.api must be %q or %q, got %q", APIOpenAI, APIOllama, a)
+	}
+	if d := c.Model.DraftNumPredict; d != nil {
+		if c.Model.API != APIOllama {
+			return fmt.Errorf("model.draft_num_predict only works with Ollama's own API: set model.api to %q, or remove draft_num_predict", APIOllama)
+		}
+		if *d < 0 {
+			return fmt.Errorf("model.draft_num_predict must not be negative, got %d", *d)
+		}
+	}
+	if c.Model.ContextTokens < 0 {
+		return fmt.Errorf("model.context_tokens must not be negative")
 	}
 	if c.LogDir == "" {
 		return nil

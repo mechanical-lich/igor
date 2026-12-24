@@ -21,6 +21,9 @@ import (
 type Observer struct {
 	ToolCall   func(name, args string)
 	ToolResult func(name, result string, failed bool)
+	// Trimmed is called when the conversation was shortened to fit the
+	// model's context window, with a one-line description of what was cut.
+	Trimmed func(summary string)
 }
 
 // Recorder receives a record of everything that passes between the user, the
@@ -41,6 +44,11 @@ type Agent struct {
 	// turnTools is the tool list sent to the model for the whole of the
 	// current turn. See Send for why it is not refreshed between steps.
 	turnTools []llm.ToolDef
+	toolChars int // size of turnTools as sent, for estimating the prompt
+
+	// contextTokens is the model's context window; 0 turns trimming off.
+	contextTokens int
+	meter         meter
 }
 
 // RunPluginTool is the name of the tool that calls a plugin by name. It is
@@ -68,6 +76,7 @@ var runPluginDef = llm.ToolDef{
 func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, observer Observer) *Agent {
 	plugins.Reserve(RunPluginTool)
 	return &Agent{
+		meter:    newMeter(),
 		model:    model,
 		plugins:  plugins,
 		limits:   limits,
@@ -75,6 +84,11 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 		messages: []llm.Message{{Role: llm.RoleSystem, Content: systemPrompt}},
 	}
 }
+
+// SetContextTokens tells the agent how large the model's context window is,
+// so it can trim the conversation before the server starts dropping text.
+// 0, the default, turns trimming off.
+func (a *Agent) SetContextTokens(tokens int) { a.contextTokens = tokens }
 
 // SetRecorder makes the agent log every message, tool call and tool result.
 func (a *Agent) SetRecorder(r Recorder) { a.recorder = r }
@@ -95,8 +109,10 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 	// If the turn fails or is cancelled part-way, drop what it added. A
 	// conversation that ends on an unanswered tool call would be rejected by
 	// the model on the next turn.
-	start := len(a.messages)
-	rollback := func() { a.messages = a.messages[:start] }
+	// Trimming may rewrite earlier messages, so keep the whole state rather
+	// than just a length.
+	savedMessages, savedMeter := a.messages, a.meter
+	rollback := func() { a.messages, a.meter = savedMessages, savedMeter }
 
 	a.messages = append(a.messages, llm.Message{Role: llm.RoleUser, Content: text})
 	a.record("user", map[string]any{"text": text})
@@ -109,19 +125,33 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 	// and joins the list at the start of the next turn.
 	a.plugins.Reload()
 	a.turnTools = a.toolDefs()
+	if encoded, err := json.Marshal(a.turnTools); err == nil {
+		a.toolChars = len(encoded)
+	}
 
 	for step := 0; step < a.limits.MaxSteps; step++ {
 		// Rescan every step so a plugin written a moment ago is callable now.
 		a.plugins.Reload()
 
-		reply, err := a.model.Chat(ctx, a.messages, a.turnTools)
+		a.fitContext()
+
+		sent := a.messages
+		reply, err := a.model.Chat(ctx, sent, a.turnTools)
 		if err != nil {
 			a.record("error", map[string]any{"step": step + 1, "error": err.Error()})
 			rollback()
 			return "", err
 		}
 		a.messages = append(a.messages, reply)
-		a.record("assistant", map[string]any{"step": step + 1, "content": reply.Content, "tool_calls": reply.ToolCalls})
+		a.meter.observe(reply.Usage, sent, a.messages, a.toolChars)
+		entry := map[string]any{"step": step + 1, "content": reply.Content, "tool_calls": reply.ToolCalls}
+		if reply.Usage != nil {
+			// The server's own counts: useful for seeing how full the
+			// context window is and where a slow step spent its time.
+			entry["prompt_tokens"] = reply.Usage.PromptTokens
+			entry["completion_tokens"] = reply.Usage.CompletionTokens
+		}
+		a.record("assistant", entry)
 
 		if len(reply.ToolCalls) == 0 {
 			return reply.Content, nil
@@ -143,6 +173,47 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 
 	a.record("error", map[string]any{"error": "step limit reached", "max_steps": a.limits.MaxSteps})
 	return "", fmt.Errorf("stopped after %d steps without a final answer", a.limits.MaxSteps)
+}
+
+// fitContext trims the conversation if the next request would crowd the
+// model's context window. See memory.go for the strategy.
+func (a *Agent) fitContext() {
+	if a.contextTokens <= 0 {
+		return
+	}
+	// The system prompt and tool list are sent every time and cannot be
+	// trimmed, so the thresholds apply to the space that is left after them.
+	// Measuring against the whole window would set an unreachable target on
+	// a small window and trim on every step.
+	fixed := int(float64(a.toolChars+chars(a.messages[:1])) / a.meter.charsPerToken)
+	usable := float64(a.contextTokens - fixed)
+	if usable <= 0 {
+		return // the window cannot even hold the instructions; nothing to gain
+	}
+	if a.meter.estimate(a.messages, a.toolChars) <= fixed+int(compactAt*usable) {
+		return
+	}
+
+	// Once messages are edited the server's last count no longer describes
+	// them, so candidates are sized by text alone.
+	m := a.meter
+	m.reset()
+	size := func(msgs []llm.Message) int { return m.estimate(msgs, a.toolChars) }
+
+	trimmed, info := compact(a.messages, fixed+int(compactTo*usable), size)
+	if !info.changed() {
+		return
+	}
+	a.messages, a.meter = trimmed, m
+
+	a.record("trim", map[string]any{
+		"tokens_before": info.Before, "tokens_after": info.After,
+		"results_cut": info.ResultsCut, "arguments_cut": info.ArgumentsCut,
+		"turns_removed": info.TurnsRemoved, "still_over": info.StillOverLimit,
+	})
+	if a.observer.Trimmed != nil {
+		a.observer.Trimmed(info.String())
+	}
 }
 
 func (a *Agent) toolDefs() []llm.ToolDef {

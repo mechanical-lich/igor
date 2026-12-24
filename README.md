@@ -55,10 +55,15 @@ paths are resolved from the folder containing the config file.
   "workspace": "./workspace",
   "log_dir": "./logs",
   "model": {
+    "api": "openai",
     "base_url": "http://localhost:11434/v1",
     "name": "qwen2.5-coder",
     "api_key_env": "IGOR_API_KEY",
-    "reasoning_effort": ""
+    "reasoning_effort": "",
+    "temperature": null,
+    "top_p": null,
+    "draft_num_predict": null,
+    "context_tokens": 32768
   },
   "http": {
     "allow_hosts": [],
@@ -80,10 +85,14 @@ paths are resolved from the folder containing the config file.
 |---|---|
 | `workspace` | The one folder plugins can read and write. Created if missing. |
 | `log_dir` | Where session logs go. Must be outside the workspace. `""` turns logging off. |
-| `model.base_url` | Base URL of the chat completions API. |
+| `model.api` | `"openai"` (the default) for any OpenAI-compatible server, including Ollama, or `"ollama"` for Ollama's own API, which accepts settings the other ignores. |
+| `model.base_url` | Base URL of the server's API. For Ollama the same `/v1` address works with either `model.api`. |
 | `model.name` | Model to request. |
 | `model.api_key_env` | Name of the environment variable holding the API key, if one is needed. |
 | `model.reasoning_effort` | For thinking models: `"none"` turns thinking off; other values such as `"low"` or `"high"` depend on the model. Empty uses the model's default. |
+| `model.temperature`, `model.top_p` | How varied the model's output is; lower is more repeatable. Left out or `null` uses the server's defaults. |
+| `model.draft_num_predict` | How many tokens the model guesses ahead (speculative decoding). Needs `model.api` set to `"ollama"`; anything else is an error. `0` turns guessing off. The best value depends on the hardware, and too high is slower than none. Left out or `null` uses the model's default. |
+| `model.context_tokens` | Size of the model's context window as the server runs it. igor trims the conversation to stay inside it; see Conversation memory. `0` turns trimming off. |
 | `http.allow_hosts` | Host names plugins may contact. Empty means any public host. |
 | `http.allow_private` | Allow loopback, private-network and link-local addresses. |
 | `http.timeout_seconds`, `http.max_body_bytes` | Limits on each plugin HTTP request. |
@@ -208,6 +217,37 @@ Plus everything in Mechanical Basic's own library: strings, maps, arrays, JSON
 and math. See its
 [extended language reference](https://github.com/mechanical-lich/mechanical-basic/blob/main/docs/extended-language.md).
 
+## Conversation memory
+
+A model can only read a fixed amount at once, its context window. When a
+conversation outgrows it, a local server such as Ollama does not report an
+error: it silently drops the oldest text, which is igor's instructions. To
+prevent that, igor estimates the size of each request and trims the
+conversation itself before it gets there, losing the least useful text first:
+
+1. **Old tool output.** Results from earlier turns are cut to their first 200
+   characters, and large arguments to old tool calls, such as the source of a
+   plugin written several turns ago, are removed. The files themselves are
+   untouched, and the model can run a tool again.
+2. **Old turns.** The oldest exchanges are removed and replaced by a single
+   note listing what you asked, which tools were used and what igor answered.
+3. **Tool output in the current turn**, oldest first, always keeping the two
+   most recent results.
+
+The system prompt and the current turn's latest results are never trimmed.
+Sizes come from the token counts the server reports, with an estimate for
+text added since the last reply.
+
+Trimming starts when three quarters of the space left after the system
+prompt and tool list is in use, and continues until half is free. It works in
+large steps because changing earlier messages makes the server re-read
+everything after them. igor prints a line when it happens, and the session
+log records it as a `trim` event.
+
+Set `model.context_tokens` to match your server. Ollama shows the value in
+use under `CONTEXT` in `ollama ps`. Too high, and the server drops text before
+igor trims; too low, and igor forgets sooner than it needs to.
+
 ## Session logs
 
 Each run writes a file such as `logs/session-20261223-210937.jsonl`, with one
@@ -217,8 +257,9 @@ JSON object per line. Every entry has a `time` and an `event`:
 |---|---|
 | `session` | Model, endpoint and workspace for the run |
 | `user` | Your message |
-| `assistant` | The model's reply and any tool calls, with full arguments |
+| `assistant` | The model's reply and any tool calls, with full arguments, plus the server's token counts for the request when it reports them |
 | `tool_result` | The result exactly as the model saw it, and whether the tool failed |
+| `trim` | The conversation was shortened to fit the context window, with sizes before and after |
 | `error` | A failed or cancelled turn |
 
 Because tool arguments are stored in full, every version of a plugin the
@@ -304,5 +345,6 @@ The agent tests use a scripted stand-in for the model, so they need no network.
 
 - Replies are not streamed; the answer appears when the model finishes.
 - Conversations are not saved between runs.
+- Trimming summarises removed turns mechanically, from your message and igor's final answer; it does not ask the model to write a summary.
 - Editing a file in `plugins/lib` does not reload plugins that import it until the plugin file itself changes.
 - No secrets handling for plugins.
