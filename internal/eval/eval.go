@@ -124,6 +124,9 @@ type Options struct {
 	OutDir      string        // receives one folder per run
 	Runs        int           // repeats of each task
 	Timeout     time.Duration // limit for one run
+	// Without lists built-in tools to hide for these runs, to measure what
+	// their presence in the tool list costs.
+	Without []string
 	// NewModel returns the client for a run. A fresh client per run keeps
 	// runs independent.
 	NewModel func() llm.Client
@@ -188,6 +191,9 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 	defer sb.Close()
 	plugins, err := plugin.NewRegistry(sb, cfg.Limits)
 	if err != nil {
+		return fail(err)
+	}
+	if err := plugins.Disable(opts.Without...); err != nil {
 		return fail(err)
 	}
 

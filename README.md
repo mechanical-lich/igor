@@ -243,6 +243,7 @@ go build -o igor-eval ./cmd/igor-eval
 | `-tasks path` | Task file (default `eval/tasks.json`) |
 | `-fixtures path` | Folder copied into every run's workspace (default `eval/fixtures`) |
 | `-timeout 10m` | Limit for one run |
+| `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs |
 | `-out path` | Where results go (default `eval-results/<time>`) |
 | `-config path` | Config file; the model, http and limits settings are used |
 

@@ -443,3 +443,43 @@ func TestReadFileInPartsAndTruncationNotice(t *testing.T) {
 		t.Errorf("offset and limit read returned %q", got)
 	}
 }
+
+func TestDisabledBuiltinsAreHiddenAndStayReserved(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "http_get", map[string]any{"url": "http://example.org"}),
+		call("2", "write_file", map[string]any{"path": "plugins/mine.bas", "content": strings.Replace(shoutPlugin, `"shout"`, `"http_get"`, 1)}),
+		say("ok"),
+	}}
+	cfg := config.Default()
+	cfg.Workspace = filepath.Join(t.TempDir(), "workspace")
+	sb, err := sandbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Close()
+	reg, err := plugin.NewRegistry(sb, cfg.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Disable("http_get", "delete_file"); err != nil {
+		t.Fatal(err)
+	}
+	if err := reg.Disable("no_such_tool"); err == nil {
+		t.Error("disabling an unknown tool should be an error")
+	}
+
+	ag := New(model, reg, cfg.Limits, Observer{})
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	offered := strings.Join(model.tools[0], ",")
+	if strings.Contains(offered, "http_get") || strings.Contains(offered, "delete_file") || !strings.Contains(offered, "read_file") {
+		t.Errorf("unexpected tool list: %s", offered)
+	}
+	if got := lastToolResult(model.seen[1]); !strings.Contains(got, `no tool named "http_get"`) {
+		t.Errorf("a hidden tool should not be callable: %q", got)
+	}
+	if got := lastToolResult(model.seen[2]); !strings.Contains(got, "belongs to a built-in tool") {
+		t.Errorf("a plugin should not be able to take a hidden tool's name: %q", got)
+	}
+}

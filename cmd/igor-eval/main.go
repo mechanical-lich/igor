@@ -33,6 +33,7 @@ func run() error {
 	runs := flag.Int("runs", 3, "times to run each task")
 	only := flag.String("task", "", "comma-separated task names to run (default all)")
 	timeout := flag.Duration("timeout", 10*time.Minute, "limit for a single run")
+	without := flag.String("without", "", "comma-separated built-in tools to hide, to measure what their presence costs")
 	flag.Parse()
 
 	cfg, _, err := config.Load(*configPath)
@@ -64,6 +65,9 @@ func run() error {
 	}
 	fmt.Fprintf(os.Stderr, "Model %s at %s, reasoning effort: %s, tool output limit: %d\n",
 		cfg.Model.Name, cfg.Model.BaseURL, effort, cfg.Limits.MaxToolOutput)
+	if *without != "" {
+		fmt.Fprintf(os.Stderr, "Hidden built-in tools: %s\n", *without)
+	}
 	fmt.Fprintf(os.Stderr, "%d task(s) x %d run(s), results in %s\n", len(tasks), *runs, outDir)
 	fmt.Fprintln(os.Stderr, "Ctrl-C stops after the current run and reports what finished.")
 
@@ -77,6 +81,7 @@ func run() error {
 		OutDir:      outDir,
 		Runs:        *runs,
 		Timeout:     *timeout,
+		Without:     splitList(*without),
 		NewModel: func() llm.Client {
 			return &llm.OpenAI{
 				BaseURL:         cfg.Model.BaseURL,
@@ -118,6 +123,16 @@ func run() error {
 	fmt.Println()
 	fmt.Print(report)
 	return nil
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, item := range strings.Split(s, ",") {
+		if item = strings.TrimSpace(item); item != "" {
+			out = append(out, item)
+		}
+	}
+	return out
 }
 
 func filter(tasks []eval.Task, names []string) ([]eval.Task, error) {

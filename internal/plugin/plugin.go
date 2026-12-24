@@ -228,6 +228,21 @@ func (r *Registry) NewTools() []*Tool {
 	return tools
 }
 
+// Disable hides built-in tools by name: they are neither listed nor callable.
+// It exists so the evaluation harness can measure what a tool costs just by
+// being in the list. It returns an error for a name that is not a built-in.
+func (r *Registry) Disable(names ...string) error {
+	for _, name := range names {
+		if _, ok := r.builtin[name]; !ok {
+			return fmt.Errorf("no built-in tool named %q", name)
+		}
+		delete(r.builtin, name)
+		// Keep the name taken, so a workspace plugin cannot slip into its place.
+		r.Reserve(name)
+	}
+	return nil
+}
+
 // Reserve stops workspace plugins from using a tool name the host needs.
 func (r *Registry) Reserve(name string) {
 	if r.reserved == nil {
