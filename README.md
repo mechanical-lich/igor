@@ -106,6 +106,7 @@ for the workspace.
   },
   "tasks": {
     "max_schedules": 20,
+    "max_queued": 10,
     "min_interval_seconds": 300,
     "max_failures": 3,
     "confirm_schedules": true,
@@ -137,6 +138,7 @@ for the workspace.
 | `limits.max_tool_output` | Characters of a tool result passed to the model; the rest is cut off. |
 | `limits.max_file_bytes` | Largest file a plugin may read or write. |
 | `tasks.max_schedules` | How many schedules may exist at once, paused ones included. |
+| `tasks.max_queued` | How many background prompt tasks may be waiting at once. At the limit igor cannot queue another until one starts or is cancelled. `0` allows none. Runs of schedules do not count. |
 | `tasks.min_interval_seconds` | Shortest interval igor may schedule a plugin at. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |

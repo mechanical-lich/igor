@@ -384,3 +384,55 @@ func TestArgsTextEscapesWhatDoesNotPrint(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+func TestBackgroundTaskLimit(t *testing.T) {
+	s, _ := store(t)
+	s.Enqueue(plugin("report", ""), "s-20261224-090000-abcd") // a schedule's run takes no place
+	first, err := s.EnqueueBackground(prompt("one"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := s.EnqueueBackground(prompt("two"), 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.EnqueueBackground(prompt("three"), 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
+		t.Errorf("got %v", err)
+	}
+	if len(s.Tasks()) != 3 {
+		t.Error("a refused task should not be saved")
+	}
+	if _, err := s.Enqueue(plugin("report", ""), "s-20261224-090000-ef01"); err != nil {
+		t.Errorf("a full queue should not stop a schedule: %v", err)
+	}
+
+	// Starting one frees a place, and so does cancelling one.
+	setStatus(t, s, first.ID, Running)
+	if _, err := s.EnqueueBackground(prompt("three"), 2); err != nil {
+		t.Error(err)
+	}
+	s.Cancel(second.ID)
+	if _, err := s.EnqueueBackground(prompt("four"), 2); err != nil {
+		t.Error(err)
+	}
+}
+
+// Two chats at once must not both take the last place.
+func TestBackgroundTaskLimitHoldsAcrossPrograms(t *testing.T) {
+	s, _ := store(t)
+	var wg sync.WaitGroup
+	for range 4 {
+		st := Open(s.dir)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for range 5 {
+				st.EnqueueBackground(prompt("x"), 7)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := len(s.Tasks()); n != 7 {
+		t.Errorf("%d tasks queued, want 7", n)
+	}
+}

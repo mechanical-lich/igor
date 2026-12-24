@@ -36,6 +36,10 @@ type Config struct {
 type Tasks struct {
 	// MaxSchedules is how many recurring schedules may exist at once.
 	MaxSchedules int `json:"max_schedules"`
+	// MaxQueued is how many background prompt tasks may be waiting at once.
+	// They need no approval, so without a limit a confused model could pile
+	// up days of work while no server is running to show it.
+	MaxQueued int `json:"max_queued"`
 	// MinIntervalSeconds is the shortest allowed gap between runs of one
 	// schedule, so a mistake cannot have something running every second.
 	MinIntervalSeconds int `json:"min_interval_seconds"`
@@ -69,6 +73,7 @@ func (t *Tasks) validate() error {
 		value, min int
 	}{
 		{"max_schedules", t.MaxSchedules, 0},
+		{"max_queued", t.MaxQueued, 0},
 		{"min_interval_seconds", t.MinIntervalSeconds, 1},
 		{"max_failures", t.MaxFailures, 1},
 		{"keep_finished", t.KeepFinished, 0},
@@ -162,6 +167,7 @@ func Default() Config {
 		},
 		Tasks: Tasks{
 			MaxSchedules:       20,
+			MaxQueued:          10,
 			MinIntervalSeconds: 300,
 			MaxFailures:        3,
 			ConfirmSchedules:   true,

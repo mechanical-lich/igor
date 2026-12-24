@@ -308,3 +308,11 @@ func TestResumeRefusals(t *testing.T) {
 		}
 	}
 }
+
+func TestBackgroundTaskLimitIsExplained(t *testing.T) {
+	job := call("1", "start_background_task", map[string]any{"prompt": "Do it", "title": "Job"})
+	results, store := taskChat(t, func(o *TaskOptions) { o.Limits.MaxQueued = 1 }, job, job)
+	if !strings.Contains(results[0], "Queued as") || !strings.Contains(results[1], "limit is 1") || len(store.Tasks()) != 1 {
+		t.Errorf("got %q", results)
+	}
+}

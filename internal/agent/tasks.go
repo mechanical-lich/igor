@@ -322,7 +322,7 @@ func (t *taskTools) startBackgroundTask(_ context.Context, raw string) (string, 
 		return "", err
 	}
 	title, _ := stringArg(raw, "title") // a missing title is not worth failing for
-	task, err := t.Store.Enqueue(tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(title, 80), Prompt: prompt}, "")
+	task, err := t.Store.EnqueueBackground(tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(title, 80), Prompt: prompt}, t.Limits.MaxQueued)
 	if err != nil {
 		return "", err
 	}

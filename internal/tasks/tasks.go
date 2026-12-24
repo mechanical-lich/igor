@@ -362,6 +362,29 @@ func (s *Store) ids(folder string) []string {
 
 // Enqueue adds a task to the queue.
 func (s *Store) Enqueue(work Work, scheduleID string) (*Task, error) {
+	return s.enqueue(work, scheduleID, func() error { return nil })
+}
+
+// EnqueueBackground adds a one-off task, unless max of them are already
+// waiting. Runs of schedules are not counted: each schedule has at most one
+// unfinished, and a long queue here must not stop them.
+func (s *Store) EnqueueBackground(work Work, max int) (*Task, error) {
+	return s.enqueue(work, "", func() error {
+		waiting := 0
+		for _, t := range s.Unfinished() {
+			if t.Status == Queued && t.ScheduleID == "" {
+				waiting++
+			}
+		}
+		if waiting >= max {
+			return fmt.Errorf("there are already %d background tasks waiting and the limit is %d; wait for some to start, or ask the user which to cancel", waiting, max)
+		}
+		return nil
+	})
+}
+
+// enqueue adds a task if allowed, which is called with the lock held, agrees.
+func (s *Store) enqueue(work Work, scheduleID string, allowed func() error) (*Task, error) {
 	if err := work.Validate(); err != nil {
 		return nil, err
 	}
@@ -370,6 +393,9 @@ func (s *Store) Enqueue(work Work, scheduleID string) (*Task, error) {
 		return nil, err
 	}
 	defer release()
+	if err := allowed(); err != nil {
+		return nil, err
+	}
 	t := &Task{ID: s.unusedID("t"), Work: work, ScheduleID: scheduleID, Status: Queued, Created: s.now()}
 	if err := s.write(t.ID, t); err != nil {
 		return nil, err
