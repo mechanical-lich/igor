@@ -311,7 +311,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 const (
 	LoadFailureHeader = "These plugins failed to load and are not available as tools:"
 	NewToolHeader     = "These plugins loaded and are ready. Call them now with run_plugin, giving the name and an args object:"
-	WarningHeader     = "These plugins loaded, but probably contain a bug. Fix them before relying on their results:"
+	WarningHeader     = "These plugins loaded, with warnings. Each describes code that runs without an error but often does the wrong thing; check it, and fix it unless it is what you intended:"
 )
 
 // pluginReport describes plugins that failed to load, and likely mistakes in

@@ -18,9 +18,10 @@ functions, each of which enforces the sandbox rules in Go.
 
 ## Setup
 
-Requires Go 1.26 or newer and an OpenAI-compatible chat endpoint such as
-[Ollama](https://ollama.com), LM Studio or a hosted provider. The model needs
-to support tool calling.
+Requires Go 1.26 or newer and a chat model server: [Ollama](https://ollama.com),
+through either its own API or its OpenAI-compatible one, or any other
+OpenAI-compatible endpoint such as LM Studio or a hosted provider. The model
+needs to support tool calling.
 
 ```bash
 go build -o igor ./cmd/igor
@@ -29,8 +30,8 @@ cp igor.example.json igor.json
 
 Edit `igor.json` to point at your model, then run `./igor`.
 
-> `go.mod` currently has a `replace` line pointing at `../mechanical-basic`, so
-> a checkout of that repository is expected beside this one.
+To work on igor and Mechanical Basic together, uncomment the `replace` line
+in `go.mod`, which points at a checkout of that repository beside this one.
 
 ## Usage
 
@@ -102,6 +103,27 @@ paths are resolved from the folder containing the config file.
 | `limits.max_tool_output` | Characters of a tool result passed to the model; the rest is cut off. |
 | `limits.max_file_bytes` | Largest file a plugin may read or write. |
 
+A setting that is `null` in the example above can simply be left out. Unknown
+setting names are rejected, so a misspelt one is reported when igor starts.
+
+### Tuning a local model
+
+On a local server most of a turn is spent by the model reading and writing,
+so these are the settings that change how fast igor feels:
+
+| Setting | Effect |
+|---|---|
+| `limits.max_tool_output` | The largest lever measured so far. Every character of tool output is read by the model, and re-read whenever the server's cache is lost. Lowering this from 20,000 to 6,000 roughly halved run times in testing. Too low and the model sees too little of a file to work with. |
+| `model.reasoning_effort` | `"none"` or `"low"` shortens the model's thinking. In testing on simple tasks, turning thinking off saved a few seconds per step without costing accuracy; harder tasks may need it. |
+| `model.api` and `model.draft_num_predict` | With `"api": "ollama"`, igor talks to Ollama's own endpoint, which accepts runtime options the OpenAI-compatible one silently ignores. `draft_num_predict` is one of them. Its best value depends on the hardware. |
+| `model.temperature` | Does not change speed, but a lower value makes the model's plugins more consistent from run to run, which means fewer retries. |
+| `model.context_tokens` | Keep it equal to the server's context size. It decides when igor trims the conversation, and each trim makes the server re-read what is left. |
+
+Measure rather than guess: `igor-eval` runs the same tasks under any config
+file and reports average time per run, so two configs can be compared
+directly. See Measuring reliability. Results are only comparable when nothing
+else is using the model server at the same time.
+
 ## The sandbox
 
 **Files.** Every path a plugin uses is resolved inside the workspace. `..`
@@ -159,10 +181,13 @@ cache the prompt they have already read, and changing the tool list discards
 that cache: on a local model it costs tens of seconds per new plugin. If a plugin fails to load, the error, with the offending line, is
 reported to the model alongside the result of the tool call that wrote it.
 
-A plugin that loads can still draw a warning. igor checks each new or edited
-plugin for a `let` inside a `for` loop that re-declares a variable from the
-surrounding code, which silently leaves the outer variable unchanged, and
-reports it to the model once, when the file is written.
+A plugin that loads can still draw a warning. igor runs Mechanical Basic's
+lint over each new or edited plugin, which flags code that runs without an
+error but often does the wrong thing: a `let` inside a `for` loop that
+re-declares an outer variable, the result of a function such as `push` or
+`sort` being thrown away, dividing two whole numbers, and an `if` with a
+statement after `then` that is later closed by an `endif`. Warnings are
+reported to the model once, when the file is written.
 
 Shared code goes in `workspace/plugins/lib/<name>.bas` and is loaded with
 `import "name"`. Files there are not tools themselves.
@@ -286,7 +311,7 @@ go build -o igor-eval ./cmd/igor-eval
 | `-timeout 10m` | Limit for one run |
 | `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs |
 | `-out path` | Where results go (default `eval-results/<time>`) |
-| `-config path` | Config file; the model, http and limits settings are used |
+| `-config path` | Config file; the model, http and limits settings are used. Point it at different files to compare settings. |
 
 Every run gets a fresh workspace, so runs cannot affect each other or your
 own workspace. Ctrl-C stops after the current run and reports what finished.

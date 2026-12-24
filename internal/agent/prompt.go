@@ -51,11 +51,15 @@ A BASIC dialect. Keywords and names are case-insensitive.
       else
           ...
       endif
-  An if is always multi-line and always closed with endif.
+  A block if like this must be closed with endif. A short one can go on a single line with no endif:
+      if row["skip"] then continue
+      if x > best then best = x
+  Do not put endif under a single-line if.
 - Loops: for i = 1 to n [step s] ... next, for each x in list ... next (for x in list also works), while cond ... wend, do ... loop until cond. break and continue work in loops.
 - Functions: function name(a, b) ... return value ... endfunction.
-- Values: numbers, strings, true/false, arrays [1, 2], maps {"key": value}. Index with x[0] and m["key"]; nest freely. Arrays start at 0 and have fixed length: use arr = push(arr, v) to grow.
-- Operators: + - * / mod ^, = <> < > <= >=, and or not (the words, not && || !). + joins strings. There is no short-circuit: both sides of and/or are always evaluated.
+- Values: numbers, strings, true/false, arrays [1, 2], maps {"key": value}. Index with x[0] and m["key"]; nest freely. Arrays start at 0 and have fixed length: use arr = push(arr, v) to grow. push, sort, sort_by, reverse and slice all return a new array and leave the original alone, so always assign the result.
+- Operators: + - * / mod ^, = <> < > <= >=, and or not (the words, not && || !). + joins strings. and/or stop early, so a guard such as "if has(m, k) and m[k] > 0 then" is safe.
+- Dividing two whole numbers gives a whole number: 7 / 2 is 3. For an average or a percentage use avg(list), or float(total) / count, or write a decimal such as 2.0.
 - Reading a missing map key is an error. Use has(m, k) or get(m, k, default).
 - Errors: try ... catch e ... end try, and error("message") to raise one.
 - Comments start with ' or #.
@@ -63,7 +67,8 @@ A BASIC dialect. Keywords and names are case-insensitive.
 
 Built-in functions:
 - Strings (positions start at 1): len mid left right upper lower trim instr replace split join startswith endswith contains str val chr asc
-- Collections: len push keys values has get remove contains isnull typeof
+- Collections: len push keys values has get remove contains isnull typeof sort(list) sort(list, true) for descending, sort_by(list_of_maps, "key") sort_by(list_of_maps, "key", true), reverse slice(list, start, end)
+- Numbers: min max sum avg (each takes a list or separate values), round(x) round(x, digits) floor ceil float
 - JSON: json_parse(text), json_stringify(value)
 - CSV: csv_parse(text) returns an array with one map per data row, keyed by the header names. Every value is a string, so use val() for numbers. Always use it for CSV files instead of split, and refer to columns by name:
       for each row in csv_parse(file_read("data.csv"))

@@ -4,9 +4,12 @@
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
-    "name": "qwen2.5-coder",
+    "name": "qwen4:latest",
     "api_key_env": "IGOR_API_KEY",
     "reasoning_effort": "",
+    "temperature": null,
+    "top_p": null,
+    "draft_num_predict": null,
     "context_tokens": 32768
   },
   "http": {

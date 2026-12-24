@@ -2,36 +2,73 @@
   {
     "name": "team_plan_count",
     "prompt": "Look at data/users.csv. How many users are on the \"team\" plan?",
-    "expect": ["\\b50\\b"]
+    "expect": [
+      "\\b50\\b"
+    ]
   },
   {
     "name": "admins_without_mfa",
     "prompt": "In data/users.csv, which admin users do not have MFA enabled? Give their usernames.",
-    "expect": ["calm_puffin9", "keen_quokka19"]
+    "expect": [
+      "calm_puffin9",
+      "keen_quokka19"
+    ]
   },
   {
     "name": "failed_logins",
     "prompt": "In data/users.csv, how many accounts have 15 or more failed logins in the last 30 days?",
-    "expect": ["\\b14\\b"]
+    "expect": [
+      "\\b14\\b"
+    ]
   },
   {
     "name": "top_country",
     "prompt": "In data/users.csv, which country has the most users, and how many users does it have?",
-    "expect": ["\\bUS\\b", "\\b189\\b"]
+    "expect": [
+      "\\bUS\\b",
+      "\\b189\\b"
+    ]
   },
   {
     "name": "two_flag_filter",
     "prompt": "In data/users.csv, how many users are beta testers who have also opted in to the newsletter?",
-    "expect": ["\\b17\\b"]
+    "expect": [
+      "\\b17\\b"
+    ]
   },
   {
     "name": "sum_by_plan",
     "prompt": "In data/users.csv, what is the total of login_count across all users on the enterprise plan?",
-    "expect": ["\\b4,?160\\b"]
+    "expect": [
+      "\\b4,?160\\b"
+    ]
   },
   {
     "name": "new_tool_no_data",
     "prompt": "Create a tool called reverse_text that reverses a string, then use it on the word \"mechanical\" and tell me the result.",
-    "expect": ["lacinahcem"]
+    "expect": [
+      "lacinahcem"
+    ]
+  },
+  {
+    "name": "average_keeps_fraction",
+    "prompt": "In data/users.csv, what is the average login_count across all users? Give it rounded to one decimal place.",
+    "expect": [
+      "\\b307\\.(2|18|176)"
+    ]
+  },
+  {
+    "name": "sorted_top_three",
+    "prompt": "In data/users.csv, which three users have the highest login_count? List their usernames from highest to lowest.",
+    "expect": [
+      "keen_lynx53[\\s\\S]*icy_tapir14[\\s\\S]*gentle_otter16"
+    ]
+  },
+  {
+    "name": "date_filter",
+    "prompt": "In data/users.csv, how many users have a last_login_at before 2026-09-01?",
+    "expect": [
+      "\\b89\\b"
+    ]
   }
 ]

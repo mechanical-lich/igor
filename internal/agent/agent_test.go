@@ -360,7 +360,7 @@ func TestShadowingLetIsReportedOnceWhenThePluginIsWritten(t *testing.T) {
 
 	written := lastToolResult(model.seen[1])
 	for _, want := range []string{
-		"probably contain a bug",
+		WarningHeader,
 		"plugins/find_col.bas: line 10, column 13: LET col inside a FOR loop",
 		"declared on line 7",
 		"            let col = i\n                ^",
@@ -375,7 +375,7 @@ func TestShadowingLetIsReportedOnceWhenThePluginIsWritten(t *testing.T) {
 		t.Errorf("buggy plugin returned %q, want -1 with no repeated warning", got)
 	}
 	// Once fixed, the warning is gone and the answer is right.
-	if got := lastToolResult(model.seen[3]); strings.Contains(got, "bug") {
+	if got := lastToolResult(model.seen[3]); strings.Contains(got, WarningHeader) {
 		t.Errorf("fixed plugin should not warn: %q", got)
 	}
 	if got := lastToolResult(model.seen[4]); got != "1" {
