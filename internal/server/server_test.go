@@ -747,3 +747,13 @@ func TestResumedScheduleRunsAtItsNextUsualTime(t *testing.T) {
 		t.Error("a later edit should pause it again")
 	}
 }
+
+func TestPromptTaskIsStoppedAtItsTimeLimit(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.PromptTimeoutSeconds = 1 })
+	r.model = &scriptedModel{block: true, started: make(chan struct{})} // a model server that has hung
+	id := r.enqueue(promptWork("take for ever"))
+	r.settle()
+	if got := r.task(id); got.Status != tasks.Failed || !strings.Contains(got.Error, "after running for 1s") {
+		t.Errorf("task: %+v", got)
+	}
+}

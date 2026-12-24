@@ -49,6 +49,11 @@ type Tasks struct {
 	// KeepFinished is how many finished task records to keep; older ones
 	// are deleted by the server.
 	KeepFinished int `json:"keep_finished"`
+	// PromptTimeoutSeconds is how long a prompt task may run in all. Requests
+	// to a model have no time limit of their own, because a slow local model
+	// can rightly take many minutes, so without this one stuck request would
+	// hold up every schedule until someone noticed.
+	PromptTimeoutSeconds int `json:"prompt_timeout_seconds"`
 }
 
 // TaskDir is where queued, running and finished tasks and schedules live.
@@ -67,6 +72,7 @@ func (t *Tasks) validate() error {
 		{"min_interval_seconds", t.MinIntervalSeconds, 1},
 		{"max_failures", t.MaxFailures, 1},
 		{"keep_finished", t.KeepFinished, 0},
+		{"prompt_timeout_seconds", t.PromptTimeoutSeconds, 1},
 	} {
 		if s.value < s.min {
 			return fmt.Errorf("tasks.%s must be at least %d, got %d", s.name, s.min, s.value)
@@ -160,6 +166,8 @@ func Default() Config {
 			MaxFailures:        3,
 			ConfirmSchedules:   true,
 			KeepFinished:       200,
+
+			PromptTimeoutSeconds: 7200,
 		},
 	}
 }

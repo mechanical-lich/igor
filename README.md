@@ -109,7 +109,8 @@ for the workspace.
     "min_interval_seconds": 300,
     "max_failures": 3,
     "confirm_schedules": true,
-    "keep_finished": 200
+    "keep_finished": 200,
+    "prompt_timeout_seconds": 7200
   }
 }
 ```
@@ -140,6 +141,7 @@ for the workspace.
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones. |
+| `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
 
 A setting that is `null` in the example above can simply be left out. Unknown
 setting names are rejected, so a misspelt one is reported when igor starts.
@@ -358,7 +360,8 @@ path is shown by `-task`.
 - A task that was running when the server crashed or was killed is marked as
   failed at the next start. It is not run again, because it may have done part
   of its work.
-- A prompt task is stopped after two hours, in case the model server has hung.
+- A prompt task is stopped after `tasks.prompt_timeout_seconds`, two hours by
+  default, in case the model server has hung.
 
 **Resuming.** Once the cause is fixed, ask igor to resume the schedule, or use
 `./igor -unpause <id>`. If the plugin is not the version you approved, you are

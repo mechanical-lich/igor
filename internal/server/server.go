@@ -29,19 +29,12 @@ const (
 	// model sees less than this anyway, and a plugin with more to say should
 	// write a file.
 	maxResult = 50_000
-
-	// maxPromptTime stops a prompt task whose model server has hung. Requests
-	// to a model have no time limit of their own, because a slow local model
-	// can rightly take many minutes, so without this one stuck request would
-	// hold up every schedule until someone noticed.
-	maxPromptTime = 2 * time.Hour
 )
 
 // Why a task was stopped part-way.
 var (
 	errCancelled = errors.New("cancelled by the user")
 	errStopping  = errors.New("interrupted: igor-server was stopped while this task was running")
-	errTooLong   = fmt.Errorf("stopped after running for %s", maxPromptTime)
 )
 
 // errSkip makes an update leave the record as it is.
@@ -438,7 +431,9 @@ You are running as a background task. Nobody is reading along and nobody can ans
 // cmd/igor does for a chat but without the tools that manage tasks, so a
 // background task cannot create more of them.
 func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.Registry) (string, error) {
-	ctx, cancel := context.WithTimeoutCause(ctx, maxPromptTime, errTooLong)
+	limit := time.Duration(s.cfg.Tasks.PromptTimeoutSeconds) * time.Second
+	errTooLong := fmt.Errorf("stopped after running for %s, the limit set by tasks.prompt_timeout_seconds", limit)
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTooLong)
 	defer cancel()
 
 	ag := agent.New(s.newModel(), plugins, s.cfg.Limits, agent.Observer{})

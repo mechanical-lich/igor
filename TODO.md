@@ -12,7 +12,7 @@ Deliberately left for later:
 - Delivering results anywhere beyond the task record: an inbox the chat shows, a notification, a channel
 - Coordination over the single model server. Two conversations alternating on one local model make it re-read each prompt, so a background prompt task slows an active chat. Interactive use should come first, for example by holding prompt tasks while a chat is active
 - Retrying a failed run, or handing the error to the model to fix
-- A setting for the time limit on prompt tasks (fixed at two hours), and a limit on how many background tasks can be queued
+- A limit on how many background tasks can be queued
 - Starting the server at login, and support for Windows, which needs file locking
 
 ## Foundations these depend on
