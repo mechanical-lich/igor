@@ -10,7 +10,7 @@ Deliberately left for later:
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
 - Delivering results anywhere beyond the task record: an inbox the chat shows, a notification, a channel
-- Coordination over the single model server. Two conversations alternating on one local model make it re-read each prompt, so a background prompt task slows an active chat. Interactive use should come first, for example by holding prompt tasks while a chat is active
+- More coordination over the single model server. `tasks.chat_idle_seconds` can hold prompt tasks until chats go quiet, but a task that has already started is not paused when a chat begins. Measure how much the two slow each other down before going further
 - Retrying a failed run, or handing the error to the model to fix
 - Starting the server at login, and support for Windows, which needs file locking
 
@@ -27,7 +27,7 @@ Deliberately left for later:
 - Where results go (today the task record and any files the task writes): a file, a reply on the channel that triggered the task, or an inbox the interactive igor shows.
 - Permissions per trigger: messages from Discord or Slack are untrusted input. Decide which tools a triggered task may use, and whether it may write plugins or schedule further tasks.
 - Decided: the config limits the number of schedules and the minimum interval, and igor asks the user before creating a schedule unless told not to.
-- One model server: a queue, with interactive use taking priority over background work.
+- One model server: background prompts can be made to wait for a quiet chat (off by default). Still open: pausing one between steps when a chat starts.
 
 ## Plugin index
 

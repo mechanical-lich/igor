@@ -31,6 +31,7 @@
     "max_failures": 3,
     "confirm_schedules": true,
     "keep_finished": 200,
-    "prompt_timeout_seconds": 7200
+    "prompt_timeout_seconds": 7200,
+    "chat_idle_seconds": 0
   }
 }

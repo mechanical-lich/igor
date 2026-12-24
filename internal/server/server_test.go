@@ -757,3 +757,46 @@ func TestPromptTaskIsStoppedAtItsTimeLimit(t *testing.T) {
 		t.Errorf("task: %+v", got)
 	}
 }
+
+func TestPromptTasksWaitForAQuietChat(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.ChatIdleSeconds = 300 })
+	r.write("plugins/tick.bas", tick)
+	r.model = &scriptedModel{replies: []llm.Message{say("done")}}
+	first := r.enqueue(promptWork("one"))
+	r.schedule("tick", "", "1m")
+
+	r.store.ChatTurn()()
+	for range 4 {
+		r.advance(time.Minute)
+	}
+	if got := r.task(first); got.Status != tasks.Queued {
+		t.Errorf("the chat was in use four minutes ago: %+v", got)
+	}
+	if got := r.read("ticks.txt"); got != "xxxx" {
+		t.Errorf("schedules should carry on, but ran %d times", len(got))
+	}
+	if n := strings.Count(strings.Join(r.events, "\n"), "is waiting until no chat"); n != 1 {
+		t.Errorf("the wait was reported %d times", n)
+	}
+
+	r.store.ChatTurn()() // another message starts the wait again
+	r.advance(4 * time.Minute)
+	if got := r.task(first); got.Status != tasks.Queued {
+		t.Errorf("the chat was used again: %+v", got)
+	}
+	r.advance(time.Minute)
+	if got := r.task(first); got.Status != tasks.Done {
+		t.Errorf("five quiet minutes have passed: %+v", got)
+	}
+}
+
+func TestPromptTasksDoNotWaitByDefault(t *testing.T) {
+	r := newRig(t, nil)
+	r.model = &scriptedModel{replies: []llm.Message{say("done")}}
+	id := r.enqueue(promptWork("one"))
+	r.store.ChatTurn()()
+	r.settle()
+	if got := r.task(id); got.Status != tasks.Done {
+		t.Errorf("task: %+v", got)
+	}
+}

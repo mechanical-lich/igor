@@ -436,3 +436,33 @@ func TestBackgroundTaskLimitHoldsAcrossPrograms(t *testing.T) {
 		t.Errorf("%d tasks queued, want 7", n)
 	}
 }
+
+func TestChatActivity(t *testing.T) {
+	s, tick := store(t)
+	if s.ChatUsedWithin(time.Hour) {
+		t.Error("no chat has been used yet")
+	}
+	s.ChatTurn()()
+	tick(59 * time.Second)
+	if !s.ChatUsedWithin(time.Minute) {
+		t.Error("a chat was used 59 seconds ago")
+	}
+	tick(time.Second)
+	if s.ChatUsedWithin(time.Minute) {
+		t.Error("the chat has been quiet for a minute")
+	}
+	tick(-time.Hour) // the clock is put back
+	if s.ChatUsedWithin(time.Minute) {
+		t.Error("a mark from the future should not hold tasks up")
+	}
+}
+
+func TestLongTurnStaysMarked(t *testing.T) {
+	s := Open(filepath.Join(t.TempDir(), "tasks"))
+	done := s.ChatTurn()
+	time.Sleep(3 * activityBeat)
+	if !s.ChatUsedWithin(2 * activityBeat) {
+		t.Error("the mark should be renewed while the turn runs")
+	}
+	done()
+}

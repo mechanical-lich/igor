@@ -58,6 +58,11 @@ type Tasks struct {
 	// can rightly take many minutes, so without this one stuck request would
 	// hold up every schedule until someone noticed.
 	PromptTimeoutSeconds int `json:"prompt_timeout_seconds"`
+	// ChatIdleSeconds holds prompt tasks back until no chat has been used for
+	// this long. On a local model a task's requests make the server forget the
+	// chat it has read, so the chat's next turn has to wait while it is read
+	// again. 0, the default, lets tasks start at any time.
+	ChatIdleSeconds int `json:"chat_idle_seconds"`
 }
 
 // TaskDir is where queued, running and finished tasks and schedules live.
@@ -78,6 +83,7 @@ func (t *Tasks) validate() error {
 		{"max_failures", t.MaxFailures, 1},
 		{"keep_finished", t.KeepFinished, 0},
 		{"prompt_timeout_seconds", t.PromptTimeoutSeconds, 1},
+		{"chat_idle_seconds", t.ChatIdleSeconds, 0},
 	} {
 		if s.value < s.min {
 			return fmt.Errorf("tasks.%s must be at least %d, got %d", s.name, s.min, s.value)

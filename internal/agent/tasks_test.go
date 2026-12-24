@@ -316,3 +316,15 @@ func TestBackgroundTaskLimitIsExplained(t *testing.T) {
 		t.Errorf("got %q", results)
 	}
 }
+
+func TestModelIsToldThatPromptTasksWait(t *testing.T) {
+	job := call("1", "start_background_task", map[string]any{"prompt": "Do it", "title": "Job"})
+	results, _ := taskChat(t, func(o *TaskOptions) { o.Limits.ChatIdleSeconds = 300 }, job)
+	if !strings.Contains(results[0], "no chat has been used for 5m0s") {
+		t.Errorf("got %q", results[0])
+	}
+	results, _ = taskChat(t, func(*TaskOptions) {}, job)
+	if strings.Contains(results[0], "no chat has been used") {
+		t.Errorf("the wait is off by default: %q", results[0])
+	}
+}

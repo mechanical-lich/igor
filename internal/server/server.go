@@ -50,6 +50,10 @@ type Server struct {
 	// How often to look for work, and for a request to cancel the task that
 	// is running.
 	poll, cancelPoll time.Duration
+
+	// holding is set while a prompt task is waiting for the chat to go quiet,
+	// so that this is reported once rather than on every step.
+	holding bool
 }
 
 // New returns a server for the tasks in store. newModel supplies the client
@@ -124,14 +128,31 @@ func (s *Server) Recover() {
 }
 
 // Step queues a task for every schedule that is due, then runs the oldest
-// queued task to completion. It reports whether it ran one.
+// queued task that may start to completion. It reports whether it ran one.
 func (s *Server) Step(ctx context.Context) bool {
 	s.fireSchedules()
 	if ctx.Err() != nil {
 		return false
 	}
+	idle := time.Duration(s.cfg.Tasks.ChatIdleSeconds) * time.Second
+	chatInUse := idle > 0 && s.store.ChatUsedWithin(idle)
+	if !chatInUse {
+		s.holding = false
+	}
 	for _, t := range s.store.Unfinished() {
-		if t.Status == tasks.Queued && s.runTask(ctx, t.ID) {
+		if t.Status != tasks.Queued {
+			continue
+		}
+		// Plugin tasks do not use the model, so they go ahead of a prompt
+		// task that is being held.
+		if chatInUse && t.Kind == tasks.KindPrompt {
+			if !s.holding {
+				s.holding = true
+				s.sayf("task %s is waiting until no chat has been used for %s", t.ID, idle)
+			}
+			continue
+		}
+		if s.runTask(ctx, t.ID) {
 			s.store.Prune(s.cfg.Tasks.KeepFinished)
 			return true
 		}

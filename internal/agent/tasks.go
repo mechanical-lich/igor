@@ -212,14 +212,19 @@ func hintID(err error) error {
 // withServerState adds whether anything is there to do the work. Without it
 // the model would tell the user a job is under way when nothing will happen.
 func (t *taskTools) withServerState(text string) string {
-	return strings.TrimRight(text, "\n") + "\n\n" + ServerState(t.ServerRunning())
+	return strings.TrimRight(text, "\n") + "\n\n" + ServerState(t.ServerRunning(), t.Limits)
 }
 
 // ServerState says in a sentence whether igor-server is running and what
 // that means.
-func ServerState(running bool) string {
+func ServerState(running bool, limits config.Tasks) string {
 	if running {
-		return "igor-server is running."
+		state := "igor-server is running."
+		if limits.ChatIdleSeconds > 0 {
+			state += fmt.Sprintf(" Background prompt tasks start only when no chat has been used for %s; scheduled plugins run regardless.",
+				time.Duration(limits.ChatIdleSeconds)*time.Second)
+		}
+		return state
 	}
 	return "igor-server is NOT running, so no task or schedule will run until the user starts it with the igor-server command."
 }

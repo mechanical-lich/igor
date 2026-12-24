@@ -111,7 +111,8 @@ for the workspace.
     "max_failures": 3,
     "confirm_schedules": true,
     "keep_finished": 200,
-    "prompt_timeout_seconds": 7200
+    "prompt_timeout_seconds": 7200,
+    "chat_idle_seconds": 0
   }
 }
 ```
@@ -144,6 +145,7 @@ for the workspace.
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones. |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
+| `tasks.chat_idle_seconds` | Hold background prompt tasks until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
 
 A setting that is `null` in the example above can simply be left out. Unknown
 setting names are rejected, so a misspelt one is reported when igor starts.
@@ -402,7 +404,10 @@ limits on number and interval apply only to schedules igor makes.
   characters of a result.
 - A background prompt task and a chat share the model server. On a local model
   they slow each other down, because the server re-reads each conversation when
-  it switches between them.
+  it switches between them. Set `tasks.chat_idle_seconds` to make prompt tasks
+  wait until you have stopped chatting. Scheduled plugins still run on time. A
+  prompt task that has already started is not paused when you begin to chat, and
+  one that is waiting does not start for as long as you keep chatting.
 - `igor-server` needs macOS, Linux or a BSD. It does not start itself after a
   reboot.
 

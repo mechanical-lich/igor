@@ -51,7 +51,7 @@ func run() error {
 	taskStore := tasks.Open(cfg.TaskDir())
 	serverRunning := func() bool { return server.Running(&cfg) }
 	if *listTasks || *taskID != "" || *cancelID != "" {
-		return manageTasks(taskStore, serverRunning(), *taskID, *cancelID)
+		return manageTasks(taskStore, agent.ServerState(serverRunning(), cfg.Tasks), *taskID, *cancelID)
 	}
 
 	chats := chat.Open(cfg.ChatDir())
@@ -188,10 +188,18 @@ func run() error {
 		logPath = log.Path()
 	}
 
+	send := func(ctx context.Context, text string) (string, error) {
+		if cfg.Tasks.ChatIdleSeconds > 0 {
+			// Lets igor-server see that the model is wanted here.
+			defer taskStore.ChatTurn()()
+		}
+		return ag.Send(ctx, text)
+	}
+
 	if *prompt != "" {
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		defer stop()
-		answer, err := ag.Send(ctx, *prompt)
+		answer, err := send(ctx, *prompt)
 		if err != nil {
 			return err
 		}
@@ -232,7 +240,7 @@ func run() error {
 
 		// Ctrl-C cancels this turn only, then the chat carries on.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		answer, err := ag.Send(ctx, line)
+		answer, err := send(ctx, line)
 		stop()
 		switch {
 		case errors.Is(err, context.Canceled):
@@ -247,7 +255,7 @@ func run() error {
 }
 
 // manageTasks carries out -cancel, -task and -tasks.
-func manageTasks(store *tasks.Store, serverRunning bool, showID, cancelID string) error {
+func manageTasks(store *tasks.Store, serverState, showID, cancelID string) error {
 	switch {
 	case cancelID != "":
 		said, err := store.Cancel(cancelID)
@@ -265,7 +273,7 @@ func manageTasks(store *tasks.Store, serverRunning bool, showID, cancelID string
 	default:
 		fmt.Print(store.Listing())
 	}
-	fmt.Println("\n" + agent.ServerState(serverRunning))
+	fmt.Println("\n" + serverState)
 	return nil
 }
 

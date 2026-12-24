@@ -140,7 +140,7 @@ func TestTaskSettings(t *testing.T) {
 	if def, _, _ := Load(write(t, `{}`)); !def.Tasks.ConfirmSchedules {
 		t.Error("schedules should need confirming unless the config says otherwise")
 	}
-	for _, bad := range []string{`{"max_failures": 0}`, `{"min_interval_seconds": 0}`, `{"max_schedules": -1}`, `{"max_queued": -1}`, `{"keep_finished": -1}`, `{"prompt_timeout_seconds": 0}`} {
+	for _, bad := range []string{`{"max_failures": 0}`, `{"min_interval_seconds": 0}`, `{"max_schedules": -1}`, `{"max_queued": -1}`, `{"keep_finished": -1}`, `{"prompt_timeout_seconds": 0}`, `{"chat_idle_seconds": -1}`} {
 		if _, _, err := Load(write(t, `{"tasks": `+bad+`}`)); err == nil || !strings.Contains(err.Error(), "tasks.") {
 			t.Errorf("%s should be refused, got %v", bad, err)
 		}
