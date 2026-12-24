@@ -2,22 +2,19 @@
 
 ## igor-server
 
-A long-running process that runs igor tasks without someone at the prompt.
+The first version is done: `igor-server` runs one-off background prompts and recurring plugin schedules, and the chat can create, list, inspect and cancel them. See "Background tasks and schedules" in the README.
 
-- Cron jobs / scheduled tasks
-- Scheduled scripts, with no model involved in the repeat runs. When the user asks for something recurring ("generate this report every 12 hours"), igor writes a plugin that produces the report, runs it once to check the result, and schedules that plugin with fixed arguments. Every later run executes the script directly in the sandbox; the model is only needed again if the user asks to change it.
-  - A schedule entry is a plugin name, its arguments, an interval or cron expression, and where the output goes
-  - Runs use the same sandbox and limits as any tool call
-  - Each run is recorded (time, result or error) so the interactive igor can report how a schedule is doing
-  - Record the plugin file's hash when scheduling, so a later edit to the plugin is noticed rather than silently changing what the job does
-  - Decide what happens on failure: retry, pause after repeated failures, and whether to hand the error to the model to fix or only tell the user
-- Long-running background tasks
-- Triggered tasks: responding on Discord, acting as a Slack bot, and similar
+Deliberately left for later:
 
-## Interactive igor and the server
-
-- The igor a user talks to can schedule cron jobs and queue background tasks, through tools such as schedule a plugin, list schedules, and cancel one
-- It can query those tasks to see how they are going
+- Time-of-day and cron-style schedules ("every day at 9:00"). Today there are only fixed intervals, and `1d` means 24 hours, so it moves by an hour when the clocks change
+- Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
+- A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
+- Delivering results anywhere beyond the task record: an inbox the chat shows, a notification, a channel
+- Coordination over the single model server. Two conversations alternating on one local model make it re-read each prompt, so a background prompt task slows an active chat. Interactive use should come first, for example by holding prompt tasks while a chat is active
+- Resuming a paused schedule, with approval again if its plugin changed. Today it has to be removed and made again
+- Retrying a failed run, or handing the error to the model to fix
+- A setting for the time limit on prompt tasks (fixed at two hours), and a limit on how many background tasks can be queued
+- Starting the server at login, and support for Windows, which needs file locking
 
 ## Foundations these depend on
 
@@ -28,10 +25,10 @@ A long-running process that runs igor tasks without someone at the prompt.
 ## Open design questions
 
 - Decided: there are two kinds of task, a full agent run (a prompt, the model decides what to do) and a direct plugin call (no model). Recurring work should be a direct plugin call wherever a script can do it. Still open: whether a third kind is wanted, a script that runs unattended and calls the model only for one step, such as wording a summary of the data it gathered.
-- Workspaces: one shared workspace needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
-- Where results go: a file, a reply on the channel that triggered the task, or an inbox the interactive igor shows.
+- Workspaces (one shared workspace for now): sharing needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
+- Where results go (today the task record and any files the task writes): a file, a reply on the channel that triggered the task, or an inbox the interactive igor shows.
 - Permissions per trigger: messages from Discord or Slack are untrusted input. Decide which tools a triggered task may use, and whether it may write plugins or schedule further tasks.
-- Limits on what the model may schedule: number of tasks, minimum interval, and whether scheduling needs the user's confirmation.
+- Decided: the config limits the number of schedules and the minimum interval, and igor asks the user before creating a schedule unless told not to.
 - One model server: a queue, with interactive use taking priority over background work.
 
 ## Plugin index
@@ -70,4 +67,3 @@ Notes are all loaded into the instructions at the start of every session, which 
 - Switching chats from inside a running session: a terminal UI, or in-chat commands such as `/chats`, `/new` and `/resume <id>`, to start a new chat or open a saved one without restarting igor
 - Streaming replies, line editing and history, other in-chat commands
 - Let igor save notes on its own initiative, once there is a way to review them (today notes are only written when the user asks)
-- Reload plugins when a file they import from `plugins/lib` changes

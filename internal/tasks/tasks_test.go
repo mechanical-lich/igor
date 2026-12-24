@@ -372,7 +372,7 @@ func TestListingAndDetails(t *testing.T) {
 		t.Errorf("%v\n%s", err, detail)
 	}
 	detail, err = s.Details(sch.ID)
-	if err != nil || !strings.Contains(detail, `plugin report with arguments {"n":1}`) || !strings.Contains(detail, "the plugin changed") {
+	if err != nil || !strings.Contains(detail, `Arguments: {"n":1}`) || !strings.Contains(detail, "the plugin changed") {
 		t.Errorf("%v\n%s", err, detail)
 	}
 }

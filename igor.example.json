@@ -23,5 +23,12 @@
     "max_iterations": 1000000,
     "max_tool_output": 6000,
     "max_file_bytes": 1048576
+  },
+  "tasks": {
+    "max_schedules": 20,
+    "min_interval_seconds": 300,
+    "max_failures": 3,
+    "confirm_schedules": true,
+    "keep_finished": 200
   }
 }

@@ -97,17 +97,23 @@ func (s *Store) Details(id string) (string, error) {
 }
 
 func line(b *strings.Builder, label, format string, args ...any) {
-	fmt.Fprintf(b, "%-10s %s\n", label+":", fmt.Sprintf(format, args...))
+	fmt.Fprintf(b, "%-11s%s\n", label+":", fmt.Sprintf(format, args...))
 }
 
-func when(t time.Time) string { return t.Local().Format("2006-01-02 15:04:05") }
+func when(t time.Time) string {
+	if t.IsZero() {
+		return "unknown" // left out of a file written by hand
+	}
+	return t.Local().Format("2006-01-02 15:04:05")
+}
 
 func (w *Work) details(b *strings.Builder) {
 	if w.Title != "" {
 		line(b, "Title", "%s", OneLine(w.Title, 200))
 	}
 	if w.Kind == KindPlugin {
-		line(b, "Runs", "plugin %s with arguments %s", w.Plugin, w.ArgsText())
+		line(b, "Plugin", "%s", w.Plugin)
+		line(b, "Arguments", "%s", w.ArgsText())
 	} else {
 		line(b, "Prompt", "%s", w.Prompt)
 	}

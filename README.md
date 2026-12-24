@@ -25,10 +25,13 @@ needs to support tool calling.
 
 ```bash
 go build -o igor ./cmd/igor
+go build -o igor-server ./cmd/igor-server
 cp igor.example.json igor.json
 ```
 
-Edit `igor.json` to point at your model, then run `./igor`.
+Edit `igor.json` to point at your model, then run `./igor`. `igor-server` is
+only needed for scheduled and background work; see Background tasks and
+schedules.
 
 To work on igor and Mechanical Basic together, uncomment the `replace` line
 in `go.mod`, which points at a checkout of that repository beside this one.
@@ -43,6 +46,9 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor -resume` | Continue the most recent saved chat. |
 | `./igor -chats` | List saved chats with their ids. |
 | `./igor -chat <id>` | Continue a specific saved chat. |
+| `./igor -tasks` | List schedules and recent background tasks. |
+| `./igor -task <id>` | Show one task or schedule in full, with its result or error. |
+| `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
 
 While a turn runs, each tool call and its result are printed as `->` and `<-`
@@ -63,6 +69,8 @@ beside the config file unless you change it:
 | `chats/` | Saved conversations |
 | `logs/` | Session logs |
 | `notes.md` | What you have asked igor to remember |
+| `tasks/` | Schedules, and queued and finished background tasks |
+| `server.lock` | Held by `igor-server` while it runs. Leave it in place. |
 
 Only `workspace/` is reachable by plugins. Add the home folder to
 `.gitignore`, or keep it under its own version control if you want history
@@ -94,6 +102,13 @@ for the workspace.
     "max_iterations": 1000000,
     "max_tool_output": 6000,
     "max_file_bytes": 1048576
+  },
+  "tasks": {
+    "max_schedules": 20,
+    "min_interval_seconds": 300,
+    "max_failures": 3,
+    "confirm_schedules": true,
+    "keep_finished": 200
   }
 }
 ```
@@ -119,6 +134,11 @@ for the workspace.
 | `limits.max_iterations` | Loop iterations a plugin may run in one call. |
 | `limits.max_tool_output` | Characters of a tool result passed to the model; the rest is cut off. |
 | `limits.max_file_bytes` | Largest file a plugin may read or write. |
+| `tasks.max_schedules` | How many schedules may exist at once, paused ones included. |
+| `tasks.min_interval_seconds` | Shortest interval igor may schedule a plugin at. |
+| `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
+| `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
+| `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones. |
 
 A setting that is `null` in the example above can simply be left out. Unknown
 setting names are rejected, so a misspelt one is reported when igor starts.
@@ -207,7 +227,8 @@ statement after `then` that is later closed by an `endif`. Warnings are
 reported to the model once, when the file is written.
 
 Shared code goes in `workspace/plugins/lib/<name>.bas` and is loaded with
-`import "name"`. Files there are not tools themselves.
+`import "name"`. Files there are not tools themselves. Editing one reloads the
+plugins that import it.
 
 ### Built-in tools
 
@@ -285,6 +306,95 @@ session.
 Chats and notes are outside the workspace, so plugins cannot read or change
 them. The model can only change notes through its `remember` and `forget`
 tools.
+
+## Background tasks and schedules
+
+`igor-server` is a second program that does work while nobody is at the
+prompt. Leave it running in a terminal, with the same config file as `igor`:
+
+```bash
+./igor-server
+```
+
+It prints a line for each thing it does. Ctrl-C stops it: a plugin that is
+running finishes first, and a prompt task is interrupted and marked as failed.
+A second Ctrl-C quits at once. Only one server can run per home folder.
+
+There are two kinds of task:
+
+| Kind | What happens | Use it for |
+|---|---|---|
+| Plugin | Runs one plugin with fixed arguments. The model is not involved. | Anything a script can do, above all recurring work |
+| Prompt | Gives a prompt to the model in a new conversation with your notes and igor's usual tools | One-off jobs that need judgement |
+
+**Asking for one.** Ask igor in a chat, for example "generate the sales report
+every 12 hours". igor writes a plugin, runs it once to check it, and schedules
+it. From then on the server runs the plugin directly. For a one-off job, ask
+igor to do it in the background. A background task sees nothing of the chat
+that started it, and cannot schedule or queue further work.
+
+**Approving a schedule.** A schedule keeps acting after the chat has ended, so
+igor asks first, showing the plugin, its arguments and the interval. Only `yes`
+or `y` approves it. With `-p` there is nobody to ask, so igor refuses to create
+schedules unless `tasks.confirm_schedules` is `false`.
+
+**Timing.** Intervals look like `30m`, `12h`, `1h30m` or `1d`. The first run is
+one interval after the schedule is made, and later runs keep to those times. If
+the server was off when runs were due, it does one run when it starts, not all
+the missed ones. Tasks run one at a time, so a long one delays the rest.
+
+**Checking and cancelling.** Ask igor, or use `-tasks`, `-task <id>` and
+`-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,
+but not one that has started. Each prompt task also writes a session log, whose
+path is shown by `-task`.
+
+**When something goes wrong:**
+
+- A failed run is recorded with its error and is not retried. The schedule
+  carries on, and is paused after `tasks.max_failures` failures in a row.
+- A schedule is paused if its plugin, or a script the plugin imports, is edited
+  or deleted after you approved it. The changed code does not run.
+- A task that was running when the server crashed or was killed is marked as
+  failed at the next start. It is not run again, because it may have done part
+  of its work.
+- A prompt task is stopped after two hours, in case the model server has hung.
+
+A paused schedule cannot be resumed. Fix the cause, then remove the schedule and
+ask igor for a new one.
+
+**How it works.** igor and the server never talk to each other. They share the
+JSON files in `tasks/`, so either can be started or stopped at any time, and
+work queued with no server running waits for one. You can write a schedule by
+hand, as `tasks/schedules/s-<date>-<time>-<4 hex digits>.json`:
+
+```json
+{
+  "kind": "plugin",
+  "title": "Sales report",
+  "plugin": "sales_report",
+  "args": {"region": "north"},
+  "every": "12h"
+}
+```
+
+With no `next_run` it runs straight away. Without a `fingerprint`, the server
+records the plugin as it is on the first run and holds the schedule to that. The
+limits on number and interval apply only to schedules igor makes.
+
+**Limits of this version:**
+
+- Intervals only. "Every day at 9:00" and cron expressions are not supported,
+  and `1d` means 24 hours, so it shifts by an hour when the clocks change.
+- Tasks work in the same workspace as your chats and can change the same files
+  at the same time.
+- Results stay in the task's record, and in whatever files the task writes.
+  Nothing tells you when a task finishes. A record keeps the first 50,000
+  characters of a result.
+- A background prompt task and a chat share the model server. On a local model
+  they slow each other down, because the server re-reads each conversation when
+  it switches between them.
+- `igor-server` needs macOS, Linux or a BSD. It does not start itself after a
+  reboot.
 
 ## Conversation memory
 
@@ -392,6 +502,7 @@ text of the answer only, so a model that guesses the right number passes.
 | Path | Purpose |
 |---|---|
 | `cmd/igor` | Command-line entry point |
+| `cmd/igor-server` | Runs background tasks and schedules |
 | `cmd/igor-eval` | Reliability measurement command |
 | `internal/eval` | Task loading, run loop, metrics and report |
 | `eval/` | The shipped tasks and their fixture data |
@@ -403,6 +514,9 @@ text of the answer only, so a model that guesses the right number passes.
 | `internal/sessionlog` | Session log writer |
 | `internal/chat` | Saved conversations |
 | `internal/notes` | The notes file and its limits |
+| `internal/tasks` | The files that hold tasks and schedules |
+| `internal/server` | The loop that runs them |
+| `internal/filelock` | File locks shared by igor and igor-server |
 | `internal/config` | Config loading and defaults |
 
 ## Tests
@@ -419,5 +533,4 @@ The agent tests use a scripted stand-in for the model, so they need no network.
 - To switch to another chat you have to quit and start igor again with `-resume` or `-chat`.
 - Notes are only written when you ask. igor does not decide for itself what is worth remembering.
 - Trimming summarises removed turns mechanically, from your message and igor's final answer; it does not ask the model to write a summary.
-- Editing a file in `plugins/lib` does not reload plugins that import it until the plugin file itself changes.
 - No secrets handling for plugins.
