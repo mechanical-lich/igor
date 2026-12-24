@@ -49,6 +49,7 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor -tasks` | List schedules and recent background tasks. |
 | `./igor -task <id>` | Show one task or schedule in full, with its result or error. |
 | `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
+| `./igor -unpause <id>` | Resume a paused schedule. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
 
 While a turn runs, each tool call and its result are printed as `->` and `<-`
@@ -359,8 +360,12 @@ path is shown by `-task`.
   of its work.
 - A prompt task is stopped after two hours, in case the model server has hung.
 
-A paused schedule cannot be resumed. Fix the cause, then remove the schedule and
-ask igor for a new one.
+**Resuming.** Once the cause is fixed, ask igor to resume the schedule, or use
+`./igor -unpause <id>`. If the plugin is not the version you approved, you are
+asked to approve it again. The failure count starts afresh, and the next run is
+at the schedule's next usual time; missed runs are not made up. Resuming also
+accepts an edited plugin before the server has paused its schedule. To change a
+schedule's arguments or interval, cancel it and make a new one.
 
 **How it works.** igor and the server never talk to each other. They share the
 JSON files in `tasks/`, so either can be started or stopped at any time, and

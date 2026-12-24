@@ -175,7 +175,7 @@ func (s *Server) fireSchedules() {
 			s.pause(sch.ID, "its file has a mistake in it: "+err.Error())
 			continue
 		}
-		next := nextRun(sch.NextRun, gap, now)
+		next := tasks.NextRun(sch.NextRun, gap, now)
 		// Move the schedule on before queuing the run. If the server died
 		// between the two, one run would be missed; the other way round it
 		// would happen twice.
@@ -195,21 +195,6 @@ func (s *Server) fireSchedules() {
 		}
 		s.sayf("schedule %s fired: queued task %s, next run %s", sch.ID, t.ID, next.Local().Format("2006-01-02 15:04:05"))
 	}
-}
-
-// nextRun returns the first time after now that is a whole number of
-// intervals after planned. Keeping to the original times stops a schedule
-// from drifting, and going straight to the future means a server that was
-// down for days does one run on its return rather than all it missed.
-func nextRun(planned time.Time, gap time.Duration, now time.Time) time.Time {
-	missed := now.Sub(planned) / gap
-	next := planned.Add(missed * gap).Add(gap)
-	// A file written by hand may have no next_run at all, or one too long ago
-	// for the sum to work.
-	if !next.After(now) || next.After(now.Add(gap)) {
-		return now.Add(gap)
-	}
-	return next
 }
 
 func (s *Server) pause(id, reason string) {
@@ -416,7 +401,7 @@ func (s *Server) checkSchedule(t *tasks.Task, plugins *plugin.Registry) (notRun 
 		return ""
 	}
 
-	const again = " To carry on, check the plugin, then remove this schedule and make a new one."
+	const again = " To carry on, check the plugin, then resume the schedule."
 	tool, ok := plugins.Lookup(t.Plugin)
 	if !ok {
 		reason := fmt.Sprintf("the plugin %s no longer exists.", t.Plugin)

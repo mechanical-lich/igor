@@ -11,7 +11,6 @@ Deliberately left for later:
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
 - Delivering results anywhere beyond the task record: an inbox the chat shows, a notification, a channel
 - Coordination over the single model server. Two conversations alternating on one local model make it re-read each prompt, so a background prompt task slows an active chat. Interactive use should come first, for example by holding prompt tasks while a chat is active
-- Resuming a paused schedule, with approval again if its plugin changed. Today it has to be removed and made again
 - Retrying a failed run, or handing the error to the model to fix
 - A setting for the time limit on prompt tasks (fixed at two hours), and a limit on how many background tasks can be queued
 - Starting the server at login, and support for Windows, which needs file locking

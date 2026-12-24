@@ -252,8 +252,8 @@ func TestNextRun(t *testing.T) {
 		{now.Add(-1000*time.Hour - time.Minute), now.Add(59 * time.Minute)},
 		{time.Time{}, now.Add(time.Hour)}, // left out of a file written by hand
 	} {
-		if got := nextRun(c.planned, time.Hour, now); !got.Equal(c.want) {
-			t.Errorf("nextRun(%v) = %v, want %v", c.planned, got, c.want)
+		if got := tasks.NextRun(c.planned, time.Hour, now); !got.Equal(c.want) {
+			t.Errorf("NextRun(%v) = %v, want %v", c.planned, got, c.want)
 		}
 	}
 }
@@ -702,5 +702,48 @@ func TestReportEveryTwelveHours(t *testing.T) {
 		if run.Status != tasks.Done || run.Kind != tasks.KindPlugin || run.Result != "total 12" {
 			t.Errorf("run: %+v", run)
 		}
+	}
+}
+
+func TestResumedScheduleRunsAtItsNextUsualTime(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	id := r.schedule("tick", "", "1h")
+	r.write("plugins/tick.bas", tick+"\n")
+	r.advance(time.Hour)
+	if !r.sched(id).Paused {
+		t.Fatal("the plugin changed, so the schedule should be paused")
+	}
+
+	r.advance(5*time.Hour + 20*time.Minute)
+	sb, err := sandbox.New(r.cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Close()
+	reg, err := plugin.NewRegistry(sb, r.cfg.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg.Reload()
+	if _, err := agent.ResumeSchedule(context.Background(), agent.TaskOptions{
+		Store: r.store, Limits: r.cfg.Tasks, ServerRunning: func() bool { return true },
+		Confirm: func(context.Context, string) (bool, error) { return true, nil },
+	}, reg, id); err != nil {
+		t.Fatal(err)
+	}
+
+	r.settle()
+	if r.read("ticks.txt") != "" {
+		t.Error("missed runs should not be made up for")
+	}
+	r.advance(40 * time.Minute)
+	if got := r.read("ticks.txt"); got != "x" || r.sched(id).Paused {
+		t.Errorf("ran %d times: %+v", len(got), r.sched(id))
+	}
+	r.write("plugins/tick.bas", tick+"\n\n")
+	r.advance(time.Hour)
+	if !r.sched(id).Paused {
+		t.Error("a later edit should pause it again")
 	}
 }

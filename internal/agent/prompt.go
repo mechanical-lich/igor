@@ -11,7 +11,7 @@ A separate program, igor-server, does work while nobody is chatting. It runs one
   1. Write a plugin that does the job, or pick one that already does.
   2. Run it once with run_plugin, with the arguments the schedule will use, and check that the result is right.
   3. Call schedule_plugin with the same arguments. The user may be asked to approve it. If they decline, do not try again unless they ask.
-  A schedule stops if its plugin is edited afterwards. To change a scheduled plugin, or how often it runs, cancel the schedule, make and test the change, and schedule it again.
+  A schedule is paused if its plugin is edited afterwards, or if it keeps failing. To change or fix a scheduled plugin, edit it, test it with run_plugin, then call resume_schedule. To change the arguments or how often it runs, cancel the schedule and make a new one.
 - A one-off job that needs your judgement and can be done later: start_background_task. It starts a fresh conversation that sees nothing of this one, so put everything it needs in the prompt. Do not use it for something a plugin can do, or for something you can simply do now.
 - When the user asks how scheduled or background work is going, look with list_tasks or task_status. Do not answer from memory; things change while you are not looking.
 

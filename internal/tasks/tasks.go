@@ -510,6 +510,40 @@ func (s *Store) UpdateSchedule(id string, change func(*Schedule) error) (*Schedu
 	return sch, s.write(id, sch)
 }
 
+// Resume sets a paused schedule going again, held from now on to the plugin
+// with the given fingerprint. It also works on a schedule that is not paused,
+// to accept a new version of its plugin before the server notices the change.
+// Runs that were missed are not made up for.
+func (s *Store) Resume(id, fingerprint string) (*Schedule, error) {
+	return s.UpdateSchedule(id, func(sch *Schedule) error {
+		gap, err := sch.Interval()
+		if err != nil {
+			return err
+		}
+		sch.Paused, sch.PausedReason, sch.Failures = false, "", 0
+		sch.Fingerprint = fingerprint
+		if now := s.now(); !sch.NextRun.After(now) {
+			sch.NextRun = NextRun(sch.NextRun, gap, now)
+		}
+		return nil
+	})
+}
+
+// NextRun returns the first time after now that is a whole number of
+// intervals after planned. Keeping to the original times stops a schedule
+// from drifting, and going straight to the future means a server that was
+// down for days does one run on its return rather than all it missed.
+func NextRun(planned time.Time, gap time.Duration, now time.Time) time.Time {
+	missed := now.Sub(planned) / gap
+	next := planned.Add(missed * gap).Add(gap)
+	// A file written by hand may have no next_run at all, or one too long ago
+	// for the sum to work.
+	if !next.After(now) || next.After(now.Add(gap)) {
+		return now.Add(gap)
+	}
+	return next
+}
+
 // Schedules returns every schedule, oldest first. Unreadable files are skipped.
 func (s *Store) Schedules() []*Schedule {
 	var out []*Schedule

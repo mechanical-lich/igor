@@ -29,7 +29,10 @@ type TaskOptions struct {
 // without a user at the prompt.
 var ErrNobodyToAsk = errors.New("there is nobody to ask")
 
-var taskToolNames = []string{"schedule_plugin", "start_background_task", "list_tasks", "task_status", "cancel_task"}
+// ErrDeclined means the user was asked to approve a schedule and did not.
+var ErrDeclined = errors.New("the user was asked and did not approve it")
+
+var taskToolNames = []string{"schedule_plugin", "start_background_task", "list_tasks", "task_status", "cancel_task", "resume_schedule"}
 
 // ReserveTaskTools stops plugins from taking the names of the task tools.
 // UseTasks does this by itself. A background task does not have the tools but
@@ -125,6 +128,81 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			}
 			return t.withServerState(said), nil
 		})
+
+	a.AddTool("resume_schedule",
+		"Set a paused schedule going again, or accept the new version of a scheduled plugin after editing it. "+
+			"If the plugin changed, the user may be asked to approve it. Fix and test the plugin first. Use this only when the user wants the schedule to carry on.",
+		idParam("The id of the schedule"),
+		func(ctx context.Context, args string) (string, error) {
+			id, err := stringArg(args, "id")
+			if err != nil {
+				return "", err
+			}
+			id = strings.TrimSpace(id)
+			if _, err := t.Store.Schedule(id); err != nil {
+				return "", hintID(err)
+			}
+			return ResumeSchedule(ctx, t.TaskOptions, t.plugins, id)
+		})
+}
+
+// ResumeSchedule sets a paused schedule going again, or accepts an edited
+// plugin for one that is still active. If the plugin is not the version that
+// was approved, the user is asked again, because it is new code that will run
+// unattended. The chat's tool and the igor command both use this.
+func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Registry, id string) (string, error) {
+	t := &taskTools{TaskOptions: opts, plugins: plugins}
+	sch, err := t.Store.Schedule(id)
+	if err != nil {
+		return "", err
+	}
+	if err := sch.Work.Validate(); err != nil {
+		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
+	}
+	if _, err := sch.Interval(); err != nil {
+		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
+	}
+
+	fingerprint := sch.Fingerprint
+	changed := false
+	if sch.Kind == tasks.KindPlugin {
+		tool, ok := plugins.Lookup(sch.Plugin)
+		if !ok {
+			return "", fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or cancel the schedule", sch.Plugin)
+		}
+		_, given, err := objectArg(sch.Args)
+		if err != nil {
+			return "", err
+		}
+		if err := checkRequired(tool, given); err != nil {
+			return "", fmt.Errorf("%w. The arguments of a schedule cannot be changed, so cancel it and make a new one", err)
+		}
+		fingerprint = tool.Fingerprint()
+		changed = fingerprint != sch.Fingerprint
+		if changed && t.Limits.ConfirmSchedules {
+			intro := "igor wants to resume a recurring job. Its plugin is not the version you approved before:"
+			if err := t.confirm(ctx, intro, "the schedule was not resumed: ", tool, &sch.Work, sch.Every); err != nil {
+				return "", err
+			}
+		}
+	}
+	if !sch.Paused && !changed {
+		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, so there is nothing to resume", id)
+	}
+	if sch, err = t.Store.Resume(id, fingerprint); err != nil {
+		return "", err
+	}
+	return t.withServerState(fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, sch.NextRun.Local().Format("2006-01-02 15:04"))), nil
+}
+
+// checkRequired reports an argument the plugin needs that is not there.
+func checkRequired(tool *plugin.Tool, given map[string]json.RawMessage) error {
+	for _, p := range tool.Params {
+		if _, ok := given[p.Name]; p.Required && !ok {
+			return fmt.Errorf("%s needs the argument %q, so every scheduled run would fail", tool.Name, p.Name)
+		}
+	}
+	return nil
 }
 
 func hintID(err error) error {
@@ -171,10 +249,8 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	if err != nil {
 		return "", err
 	}
-	for _, p := range tool.Params {
-		if _, ok := given[p.Name]; p.Required && !ok {
-			return "", fmt.Errorf("%s needs the argument %q, so every scheduled run would fail; put it in args", tool.Name, p.Name)
-		}
+	if err := checkRequired(tool, given); err != nil {
+		return "", fmt.Errorf("%w; put it in args", err)
 	}
 
 	gap, err := tasks.ParseInterval(req.Every)
@@ -194,7 +270,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	every := tasks.OneLine(req.Every, 40)
 	fingerprint := tool.Fingerprint()
 	if t.Limits.ConfirmSchedules {
-		if err := t.confirm(ctx, tool, &work, every); err != nil {
+		if err := t.confirm(ctx, "igor wants to set up a recurring job, starting one interval from now:", "the schedule was not created: ", tool, &work, every); err != nil {
 			return "", err
 		}
 	}
@@ -206,23 +282,23 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		tool.Name, every, sch.ID, sch.NextRun.Local().Format("2006-01-02 15:04"))), nil
 }
 
-// confirm asks the user to approve a schedule. The plugin, its arguments and
+// confirm asks the user to approve a schedule. intro opens the question and
+// refused opens the error if the answer is not a yes. The plugin, its arguments and
 // the interval come before the title, which is only the model's own
 // description of them.
-func (t *taskTools) confirm(ctx context.Context, tool *plugin.Tool, work *tasks.Work, every string) error {
+func (t *taskTools) confirm(ctx context.Context, intro, refused string, tool *plugin.Tool, work *tasks.Work, every string) error {
 	source := "a tool built into igor"
 	if tool.File != "" {
 		source = "the script " + tasks.OneLine(tool.File, 200) + " in the workspace"
 	}
-	question := fmt.Sprintf(`igor wants to set up a recurring job:
+	question := fmt.Sprintf(`%s
   Runs:       %s (%s)
   Arguments:  %s
-  How often:  every %s, starting one interval from now
+  How often:  every %s
   Purpose:    %s
 It will keep running after this chat ends, whenever igor-server is running, until it is cancelled.`,
-		tool.Name, source, work.ArgsText(), every, work.Title)
+		intro, tool.Name, source, work.ArgsText(), every, work.Title)
 
-	const refused = "the schedule was not created: "
 	err := ErrNobodyToAsk
 	approved := false
 	if t.Confirm != nil {
@@ -235,7 +311,7 @@ It will keep running after this chat ends, whenever igor-server is running, unti
 	case err != nil:
 		return fmt.Errorf(refused+"%w", err)
 	case !approved:
-		return errors.New(refused + "the user was asked and did not approve it. Do not try again unless they ask you to")
+		return fmt.Errorf(refused+"%w. Do not try again unless they ask you to", ErrDeclined)
 	}
 	return nil
 }

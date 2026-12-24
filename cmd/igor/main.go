@@ -40,6 +40,7 @@ func run() error {
 	listTasks := flag.Bool("tasks", false, "list schedules and recent background tasks and exit")
 	taskID := flag.String("task", "", "show the task or schedule with this id in full and exit")
 	cancelID := flag.String("cancel", "", "cancel the task, or remove the schedule, with this id and exit")
+	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
 	flag.Parse()
 
 	cfg, found, err := config.Load(*configPath)
@@ -106,6 +107,33 @@ func run() error {
 		return nil
 	}
 
+	// input is only set when there is a user to answer. With -p nobody
+	// can approve anything.
+	var input *lineReader
+	taskOptions := agent.TaskOptions{
+		Store: taskStore, Limits: cfg.Tasks, ServerRunning: serverRunning,
+		Confirm: func(ctx context.Context, question string) (bool, error) {
+			if input == nil {
+				return false, agent.ErrNobodyToAsk
+			}
+			return input.confirm(ctx, os.Stderr, question), nil
+		},
+	}
+	if *unpauseID != "" {
+		input = readLines(os.Stdin)
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		said, err := agent.ResumeSchedule(ctx, taskOptions, plugins, *unpauseID)
+		if errors.Is(err, agent.ErrDeclined) {
+			return errors.New("not approved, so the schedule stays as it was")
+		}
+		if err != nil {
+			return err
+		}
+		fmt.Println(said)
+		return nil
+	}
+
 	model := llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
 	observer := agent.Observer{
 		ToolCall: func(name, args string) {
@@ -127,18 +155,7 @@ func run() error {
 	}
 	ag := agent.New(model, plugins, cfg.Limits, observer)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
-	// input is only set in an interactive chat. With -p there is no user to
-	// approve anything.
-	var input *lineReader
-	ag.UseTasks(agent.TaskOptions{
-		Store: taskStore, Limits: cfg.Tasks, ServerRunning: serverRunning,
-		Confirm: func(ctx context.Context, question string) (bool, error) {
-			if input == nil {
-				return false, agent.ErrNobodyToAsk
-			}
-			return input.confirm(ctx, os.Stderr, question), nil
-		},
-	})
+	ag.UseTasks(taskOptions)
 	// Last, because the instructions say the notes are at the end.
 	ag.UseNotes(notes.Open(cfg.NotesPath()))
 
