@@ -2,3 +2,5 @@
 /logs/
 /igor
 igor.json
+/eval-results/
+/igor-eval

@@ -57,7 +57,8 @@ paths are resolved from the folder containing the config file.
   "model": {
     "base_url": "http://localhost:11434/v1",
     "name": "qwen2.5-coder",
-    "api_key_env": "IGOR_API_KEY"
+    "api_key_env": "IGOR_API_KEY",
+    "reasoning_effort": ""
   },
   "http": {
     "allow_hosts": [],
@@ -69,7 +70,7 @@ paths are resolved from the folder containing the config file.
     "max_steps": 20,
     "tool_timeout_seconds": 60,
     "max_iterations": 1000000,
-    "max_tool_output": 20000,
+    "max_tool_output": 6000,
     "max_file_bytes": 1048576
   }
 }
@@ -82,6 +83,7 @@ paths are resolved from the folder containing the config file.
 | `model.base_url` | Base URL of the chat completions API. |
 | `model.name` | Model to request. |
 | `model.api_key_env` | Name of the environment variable holding the API key, if one is needed. |
+| `model.reasoning_effort` | For thinking models: `"none"` turns thinking off; other values such as `"low"` or `"high"` depend on the model. Empty uses the model's default. |
 | `http.allow_hosts` | Host names plugins may contact. Empty means any public host. |
 | `http.allow_private` | Allow loopback, private-network and link-local addresses. |
 | `http.timeout_seconds`, `http.max_body_bytes` | Limits on each plugin HTTP request. |
@@ -139,8 +141,13 @@ endfunction
   are passed to the model as they are; arrays and maps are sent as JSON.
   Anything the plugin `print`s is included before the return value.
 
-Plugins are rescanned on every step, so a new or edited file takes effect
-immediately. If a plugin fails to load, the error, with the offending line, is
+Plugins are rescanned on every step, so a new or edited file can be run
+immediately. Within the turn that created it, the model calls a new plugin
+through the built-in `run_plugin` tool, giving the plugin's name and
+arguments. From the next turn on the plugin appears in the model's tool list
+like any other. The list is held fixed during a turn because model servers
+cache the prompt they have already read, and changing the tool list discards
+that cache: on a local model it costs tens of seconds per new plugin. If a plugin fails to load, the error, with the offending line, is
 reported to the model alongside the result of the tool call that wrote it.
 
 A plugin that loads can still draw a warning. igor checks each new or edited
@@ -218,11 +225,64 @@ Because tool arguments are stored in full, every version of a plugin the
 model writes can be recovered from the log, including ones it later
 overwrote. The files are readable only by your user account.
 
+## Measuring reliability
+
+A model's output varies from run to run, so one good or bad run proves
+little. `igor-eval` runs a set of tasks several times each and reports how
+often igor got them right and how much trouble it had on the way.
+
+```bash
+go build -o igor-eval ./cmd/igor-eval
+./igor-eval -runs 5
+```
+
+| Flag | Meaning |
+|---|---|
+| `-runs N` | Times to run each task (default 3) |
+| `-task a,b` | Run only the named tasks |
+| `-tasks path` | Task file (default `eval/tasks.json`) |
+| `-fixtures path` | Folder copied into every run's workspace (default `eval/fixtures`) |
+| `-timeout 10m` | Limit for one run |
+| `-out path` | Where results go (default `eval-results/<time>`) |
+| `-config path` | Config file; the model, http and limits settings are used |
+
+Every run gets a fresh workspace, so runs cannot affect each other or your
+own workspace. Ctrl-C stops after the current run and reports what finished.
+
+The report has one row per task:
+
+- **Correct**: the final answer matched the expected values.
+- **Clean**: correct, with no plugin load failures or warnings on the way.
+- **No answer**: the turn ended in an error such as the step limit or a timeout.
+- **Plugin writes, load failures, warnings**: totals across the task's runs.
+
+Below the table it lists the plugin load errors seen, most common first,
+which shows what syntax the model gets wrong, and the folder of every run
+that failed. Each run folder holds that run's session log and workspace,
+including the plugins the model wrote. `results.json` has the raw numbers.
+
+A task is a name, a prompt, and regular expressions that must all match the
+final answer (case-insensitive):
+
+```json
+{
+  "name": "team_plan_count",
+  "prompt": "Look at data/users.csv. How many users are on the \"team\" plan?",
+  "expect": ["\\b50\\b"]
+}
+```
+
+Put `\b` around numbers so that 50 does not match 500. The check is on the
+text of the answer only, so a model that guesses the right number passes.
+
 ## Project layout
 
 | Path | Purpose |
 |---|---|
 | `cmd/igor` | Command-line entry point |
+| `cmd/igor-eval` | Reliability measurement command |
+| `internal/eval` | Task loading, run loop, metrics and report |
+| `eval/` | The shipped tasks and their fixture data |
 | `internal/agent` | The core loop and the system prompt |
 | `internal/llm` | Chat model client |
 | `internal/plugin` | Plugin loading and execution; built-in plugins in `builtin/` |

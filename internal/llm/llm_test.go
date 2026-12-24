@@ -30,6 +30,9 @@ func TestOpenAIChat(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if got.ReasoningEffort != "" {
+		t.Errorf("reasoning_effort should be left out by default, got %q", got.ReasoningEffort)
+	}
 	if got.Model != "qwen" || len(got.Messages) != 1 || len(got.Tools) != 1 || auth != "Bearer k" {
 		t.Errorf("request was not as expected: %+v, auth %q", got, auth)
 	}
@@ -52,5 +55,26 @@ func TestOpenAIErrorStatus(t *testing.T) {
 	_, err := (&OpenAI{BaseURL: srv.URL, Model: "x"}).Chat(context.Background(), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "model not found") {
 		t.Errorf("expected the server's message, got %v", err)
+	}
+}
+
+func TestOpenAISendsReasoningEffortWhenSet(t *testing.T) {
+	var raw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		json.NewDecoder(r.Body).Decode(&raw)
+		w.Write([]byte(`{"choices":[{"message":{"content":"hi"}}]}`))
+	}))
+	defer srv.Close()
+
+	for effort, wantPresent := range map[string]bool{"none": true, "": false} {
+		raw = nil
+		client := &OpenAI{BaseURL: srv.URL, Model: "m", ReasoningEffort: effort}
+		if _, err := client.Chat(context.Background(), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		got, present := raw["reasoning_effort"]
+		if present != wantPresent || (present && got != effort) {
+			t.Errorf("effort %q: request had reasoning_effort=%v (present %v)", effort, got, present)
+		}
 	}
 }

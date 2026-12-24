@@ -73,6 +73,8 @@ func run() error {
 		BaseURL: cfg.Model.BaseURL,
 		Model:   cfg.Model.Name,
 		APIKey:  os.Getenv(cfg.Model.APIKeyEnv),
+
+		ReasoningEffort: cfg.Model.ReasoningEffort,
 	}
 	observer := agent.Observer{
 		ToolCall: func(name, args string) {

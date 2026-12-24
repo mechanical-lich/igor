@@ -100,7 +100,7 @@ func TestBuiltinToolsRoundTrip(t *testing.T) {
 	if got := lastToolResult(model.seen[3]); got != "todo.txt" {
 		t.Errorf("list_files result was %q", got)
 	}
-	want := "delete_file,export_csv,export_json,http_get,list_files,mermaid_to_svg,read_file,svg_to_png,write_file"
+	want := "delete_file,export_csv,export_json,http_get,list_files,mermaid_to_svg,read_file,svg_to_png,write_file,run_plugin"
 	if got := strings.Join(model.tools[0], ","); got != want {
 		t.Errorf("tools offered = %s, want %s", got, want)
 	}
@@ -126,19 +126,68 @@ endfunction
 func TestModelCanWriteAndUseItsOwnPlugin(t *testing.T) {
 	model := &scriptedModel{replies: []llm.Message{
 		call("1", "write_file", map[string]any{"path": "plugins/shout.bas", "content": shoutPlugin}),
-		call("2", "shout", map[string]any{"text": "hi", "times": 2}),
+		call("2", "run_plugin", map[string]any{"name": "shout", "args": map[string]any{"text": "hi", "times": 2}}),
+		// Calling the new plugin directly by name works too.
+		call("3", "shout", map[string]any{"text": "yo"}),
+		// So does passing the arguments as a JSON string.
+		call("4", "run_plugin", map[string]any{"name": "shout", "args": `{"text": "ok"}`}),
 		say("HI!HI!"),
+		say("still here"),
 	}}
 	ag, _ := setup(t, model, nil)
 
 	if _, err := ag.Send(context.Background(), "make a shout tool and use it"); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(strings.Join(model.tools[1], ","), "shout") {
-		t.Errorf("the new plugin was not offered as a tool on the next step: %v", model.tools[1])
+
+	written := lastToolResult(model.seen[1])
+	if !strings.Contains(written, NewToolHeader) || !strings.Contains(written, "- shout (arguments: text, times)") {
+		t.Errorf("the write result should announce the new plugin and how to call it: %q", written)
 	}
-	if got := lastToolResult(model.seen[2]); got != "shouting\nHI!HI!" {
-		t.Errorf("shout result was %q", got)
+	for step, want := range map[int]string{2: "shouting\nHI!HI!", 3: "shouting\nYO!", 4: "shouting\nOK!"} {
+		if got := lastToolResult(model.seen[step]); got != want {
+			t.Errorf("step %d result was %q, want %q", step, got, want)
+		}
+	}
+
+	// The tool list must not change during the turn, or the model server
+	// loses its prompt cache and re-reads the whole conversation.
+	for step := 1; step < 5; step++ {
+		if got, first := strings.Join(model.tools[step], ","), strings.Join(model.tools[0], ","); got != first {
+			t.Errorf("tool list changed at step %d of the turn:\n%s\n%s", step, first, got)
+		}
+	}
+	if strings.Contains(strings.Join(model.tools[4], ","), "shout") {
+		t.Error("a plugin written this turn should not join the tool list until the next turn")
+	}
+
+	// On the next turn it is an ordinary tool.
+	if _, err := ag.Send(context.Background(), "anything else?"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(model.tools[5], ","), "shout") {
+		t.Errorf("the plugin should be in the tool list on the next turn: %v", model.tools[5])
+	}
+}
+
+func TestRunPluginMisuseIsReported(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "run_plugin", map[string]any{}),
+		call("2", "run_plugin", map[string]any{"name": "nope"}),
+		call("3", "run_plugin", map[string]any{"name": "run_plugin"}),
+		call("4", "run_plugin", map[string]any{"name": "list_files"}),
+		call("5", "write_file", map[string]any{"path": "plugins/sneaky.bas", "content": strings.Replace(shoutPlugin, `"shout"`, `"run_plugin"`, 1)}),
+		say("ok"),
+	}}
+	ag, _ := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{`needs a "name"`, `no tool named "nope"`, "cannot call itself", "(empty)", "belongs to a built-in tool"} {
+		if got := lastToolResult(model.seen[i+1]); !strings.Contains(got, want) {
+			t.Errorf("step %d: result %q does not mention %q", i+1, got, want)
+		}
 	}
 }
 
@@ -331,5 +380,66 @@ func TestShadowingLetIsReportedOnceWhenThePluginIsWritten(t *testing.T) {
 	}
 	if got := lastToolResult(model.seen[4]); got != "1" {
 		t.Errorf("fixed plugin returned %q, want 1", got)
+	}
+}
+
+func TestPluginsCanUseCSVParse(t *testing.T) {
+	src := `function manifest()
+    return {"name": "count_pro", "description": "Count pro users.", "params": []}
+endfunction
+
+function run(args)
+    let count = 0
+    for row in csv_parse(file_read("users.csv"))
+        if row["plan"] = "pro" and val(row["logins"]) > 10 then continue endif
+        if row["plan"] == "pro"
+            count++
+        end if
+    next
+    return count
+endfunction
+`
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "users.csv", "content": "name,plan,logins\n\"Lynx, Sly\",pro,3\nb,free,1\nc,pro,50\nd,pro,7\n"}),
+		call("2", "write_file", map[string]any{"path": "plugins/count_pro.bas", "content": src}),
+		call("3", "count_pro", map[string]any{}),
+		say("2"),
+	}}
+	ag, _ := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastToolResult(model.seen[2]); strings.Contains(got, "failed to load") {
+		t.Fatalf("plugin did not load: %s", got)
+	}
+	if got := lastToolResult(model.seen[3]); got != "2" {
+		t.Errorf("count_pro returned %q, want 2", got)
+	}
+}
+
+func TestReadFileInPartsAndTruncationNotice(t *testing.T) {
+	long := strings.Repeat("0123456789", 100) // 1000 characters
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "big.txt", "content": long}),
+		call("2", "read_file", map[string]any{"path": "big.txt"}),
+		call("3", "read_file", map[string]any{"path": "big.txt", "offset": 995}),
+		call("4", "read_file", map[string]any{"path": "big.txt", "offset": 10, "limit": 5}),
+		say("done"),
+	}}
+	ag, _ := setup(t, model, func(c *config.Config) { c.Limits.MaxToolOutput = 200 })
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	whole := lastToolResult(model.seen[2])
+	if !strings.HasPrefix(whole, long[:200]+"\n") || !strings.Contains(whole, "first 200 of 1000 characters") {
+		t.Errorf("long result should be cut off with a notice: %q", whole)
+	}
+	if got := lastToolResult(model.seen[3]); got != "56789" {
+		t.Errorf("offset read returned %q", got)
+	}
+	if got := lastToolResult(model.seen[4]); got != "01234" {
+		t.Errorf("offset and limit read returned %q", got)
 	}
 }

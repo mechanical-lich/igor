@@ -32,6 +32,10 @@ type Model struct {
 	// APIKeyEnv names the environment variable holding the API key, so the
 	// key itself never sits in the config file. May be unset for local models.
 	APIKeyEnv string `json:"api_key_env"`
+	// ReasoningEffort controls how much a thinking model reasons before it
+	// answers: "none" turns thinking off, and other values such as "low" or
+	// "high" depend on the model. Empty leaves the model's own default.
+	ReasoningEffort string `json:"reasoning_effort"`
 }
 
 // HTTP controls what plugins may reach over the network.
@@ -73,7 +77,7 @@ func Default() Config {
 			MaxSteps:           20,
 			ToolTimeoutSeconds: 60,
 			MaxIterations:      1_000_000,
-			MaxToolOutput:      20_000,
+			MaxToolOutput:      6_000,
 			MaxFileBytes:       1 << 20,
 		},
 	}

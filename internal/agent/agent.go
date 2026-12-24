@@ -5,6 +5,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -35,10 +37,36 @@ type Agent struct {
 	limits   config.Limits
 	observer Observer
 	messages []llm.Message
+
+	// turnTools is the tool list sent to the model for the whole of the
+	// current turn. See Send for why it is not refreshed between steps.
+	turnTools []llm.ToolDef
+}
+
+// RunPluginTool is the name of the tool that calls a plugin by name. It is
+// how the model uses a plugin it created during the current turn.
+const RunPluginTool = "run_plugin"
+
+var runPluginDef = llm.ToolDef{
+	Type: "function",
+	Function: llm.FunctionDef{
+		Name: RunPluginTool,
+		Description: "Call a plugin by name. Use this for a plugin you created or changed during the current turn; " +
+			"it is not in your tool list yet, but it is ready to run.",
+		Parameters: map[string]any{
+			"type": "object",
+			"properties": map[string]any{
+				"name": map[string]any{"type": "string", "description": "The plugin's tool name, from its manifest"},
+				"args": map[string]any{"type": "object", "description": "The arguments to pass to the plugin"},
+			},
+			"required": []string{"name"},
+		},
+	},
 }
 
 // New starts a conversation with the system prompt in place.
 func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, observer Observer) *Agent {
+	plugins.Reserve(RunPluginTool)
 	return &Agent{
 		model:    model,
 		plugins:  plugins,
@@ -73,11 +101,20 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 	a.messages = append(a.messages, llm.Message{Role: llm.RoleUser, Content: text})
 	a.record("user", map[string]any{"text": text})
 
+	// The tool list is fixed for the length of the turn. Model servers cache
+	// the prompt they have already read, and the tool list sits at the very
+	// start of it, so adding a tool mid-turn throws the cache away and the
+	// whole conversation is read again: tens of seconds on a local model.
+	// A plugin written during the turn is called through run_plugin instead,
+	// and joins the list at the start of the next turn.
+	a.plugins.Reload()
+	a.turnTools = a.toolDefs()
+
 	for step := 0; step < a.limits.MaxSteps; step++ {
 		// Rescan every step so a plugin written a moment ago is callable now.
 		a.plugins.Reload()
 
-		reply, err := a.model.Chat(ctx, a.messages, a.toolDefs())
+		reply, err := a.model.Chat(ctx, a.messages, a.turnTools)
 		if err != nil {
 			a.record("error", map[string]any{"step": step + 1, "error": err.Error()})
 			rollback()
@@ -110,18 +147,48 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 
 func (a *Agent) toolDefs() []llm.ToolDef {
 	tools := a.plugins.Tools()
-	defs := make([]llm.ToolDef, len(tools))
-	for i, t := range tools {
-		defs[i] = llm.ToolDef{
+	defs := make([]llm.ToolDef, 0, len(tools)+1)
+	for _, t := range tools {
+		defs = append(defs, llm.ToolDef{
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        t.Name,
 				Description: t.Description,
 				Parameters:  t.Schema(),
 			},
+		})
+	}
+	return append(defs, runPluginDef)
+}
+
+// unwrapRunPlugin turns a run_plugin call into the plugin name and JSON
+// arguments it asks for.
+func unwrapRunPlugin(rawArgs string) (name, args string, err error) {
+	var req struct {
+		Name string          `json:"name"`
+		Args json.RawMessage `json:"args"`
+	}
+	if strings.TrimSpace(rawArgs) != "" {
+		if err := json.Unmarshal([]byte(rawArgs), &req); err != nil {
+			return "", "", fmt.Errorf("arguments are not a JSON object: %v", err)
 		}
 	}
-	return defs
+	if req.Name == "" {
+		return "", "", errors.New(`run_plugin needs a "name"`)
+	}
+	if req.Name == RunPluginTool {
+		return "", "", errors.New("run_plugin cannot call itself")
+	}
+	args = strings.TrimSpace(string(req.Args))
+	if args == "null" {
+		args = ""
+	}
+	// Some models send the arguments as a JSON string holding an object.
+	var quoted string
+	if json.Unmarshal(req.Args, &quoted) == nil {
+		args = quoted
+	}
+	return req.Name, args, nil
 }
 
 // runTool executes one tool call and returns the text the model will see.
@@ -133,7 +200,18 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 		a.observer.ToolCall(name, args)
 	}
 
-	result, err := a.plugins.Call(ctx, name, args)
+	// A plugin called directly by name works whether or not it is in this
+	// turn's tool list, so a model that skips run_plugin is still served.
+	var result string
+	var err error
+	if name == RunPluginTool {
+		var inner, innerArgs string
+		if inner, innerArgs, err = unwrapRunPlugin(args); err == nil {
+			result, err = a.plugins.Call(ctx, inner, innerArgs)
+		}
+	} else {
+		result, err = a.plugins.Call(ctx, name, args)
+	}
 	failed := err != nil
 	if failed {
 		result = strings.TrimSpace(result + "\nerror: " + err.Error())
@@ -157,20 +235,39 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 	return result
 }
 
+// Headings for the sections pluginReport can add to a tool result.
+// Exported so the evaluation harness can find them in session records.
+const (
+	LoadFailureHeader = "These plugins failed to load and are not available as tools:"
+	NewToolHeader     = "These plugins loaded and are ready. Call them now with run_plugin, giving the name and an args object:"
+	WarningHeader     = "These plugins loaded, but probably contain a bug. Fix them before relying on their results:"
+)
+
 // pluginReport describes plugins that failed to load, and likely mistakes in
 // ones that were just loaded, as text to append to a tool result.
 func (a *Agent) pluginReport() string {
 	var b strings.Builder
 
 	if errs := a.plugins.Errors(); len(errs) > 0 {
-		b.WriteString("\n\nThese plugins failed to load and are not available as tools:")
+		b.WriteString("\n\n" + LoadFailureHeader)
 		for _, file := range sortedKeys(errs) {
 			fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, errs[file])
 		}
 	}
 
+	if tools := a.plugins.NewTools(); len(tools) > 0 {
+		b.WriteString("\n\n" + NewToolHeader)
+		for _, t := range tools {
+			params := make([]string, len(t.Params))
+			for i, p := range t.Params {
+				params[i] = p.Name
+			}
+			fmt.Fprintf(&b, "\n- %s (arguments: %s)", t.Name, strings.Join(params, ", "))
+		}
+	}
+
 	if warnings := a.plugins.NewWarnings(); len(warnings) > 0 {
-		b.WriteString("\n\nThese plugins loaded, but probably contain a bug. Fix them before relying on their results:")
+		b.WriteString("\n\n" + WarningHeader)
 		for _, file := range sortedKeys(warnings) {
 			for _, w := range warnings[file] {
 				fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, w)
@@ -197,5 +294,6 @@ func truncate(s string, max int) string {
 	for cut > 0 && s[cut]&0xC0 == 0x80 { // do not split a UTF-8 character
 		cut--
 	}
-	return fmt.Sprintf("%s\n... (truncated: %d of %d bytes shown)", s[:cut], cut, len(s))
+	return fmt.Sprintf("%s\n... (cut off: the first %d of %d characters are shown. Do not guess at the rest; "+
+		"to work with all of it, write a plugin that processes it and returns only what is needed)", s[:cut], cut, len(s))
 }

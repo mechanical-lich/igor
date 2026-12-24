@@ -1,0 +1,139 @@
+// Command igor-eval runs a set of tasks against the configured model several
+// times each and reports how often igor got them right.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/eval"
+	"github.com/mechanical-lich/igor/internal/llm"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "igor-eval:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	configPath := flag.String("config", "igor.json", "config file; only the model, http and limits settings are used")
+	tasksPath := flag.String("tasks", "eval/tasks.json", "task definitions")
+	fixtures := flag.String("fixtures", "eval/fixtures", "folder copied into each run's workspace")
+	out := flag.String("out", "", "folder for results (default eval-results/<time>)")
+	runs := flag.Int("runs", 3, "times to run each task")
+	only := flag.String("task", "", "comma-separated task names to run (default all)")
+	timeout := flag.Duration("timeout", 10*time.Minute, "limit for a single run")
+	flag.Parse()
+
+	cfg, _, err := config.Load(*configPath)
+	if err != nil {
+		return err
+	}
+	tasks, err := eval.LoadTasks(*tasksPath)
+	if err != nil {
+		return err
+	}
+	if *only != "" {
+		tasks, err = filter(tasks, strings.Split(*only, ","))
+		if err != nil {
+			return err
+		}
+	}
+
+	outDir := *out
+	if outDir == "" {
+		outDir = filepath.Join("eval-results", time.Now().Format("20060102-150405"))
+	}
+	if outDir, err = filepath.Abs(outDir); err != nil {
+		return err
+	}
+
+	effort := cfg.Model.ReasoningEffort
+	if effort == "" {
+		effort = "model default"
+	}
+	fmt.Fprintf(os.Stderr, "Model %s at %s, reasoning effort: %s, tool output limit: %d\n",
+		cfg.Model.Name, cfg.Model.BaseURL, effort, cfg.Limits.MaxToolOutput)
+	fmt.Fprintf(os.Stderr, "%d task(s) x %d run(s), results in %s\n", len(tasks), *runs, outDir)
+	fmt.Fprintln(os.Stderr, "Ctrl-C stops after the current run and reports what finished.")
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	done, total := 0, len(tasks)**runs
+	results, runErr := eval.Run(ctx, tasks, eval.Options{
+		Config:      cfg,
+		FixturesDir: *fixtures,
+		OutDir:      outDir,
+		Runs:        *runs,
+		Timeout:     *timeout,
+		NewModel: func() llm.Client {
+			return &llm.OpenAI{
+				BaseURL:         cfg.Model.BaseURL,
+				Model:           cfg.Model.Name,
+				APIKey:          os.Getenv(cfg.Model.APIKeyEnv),
+				ReasoningEffort: cfg.Model.ReasoningEffort,
+			}
+		},
+		Progress: func(r eval.Result) {
+			done++
+			status := "wrong"
+			switch {
+			case r.Passed:
+				status = "ok"
+			case r.Error != "":
+				status = "no answer"
+			}
+			fmt.Fprintf(os.Stderr, "[%d/%d] %-22s run %d  %-9s %2d steps, %d plugin writes, %d load failures, %.0fs\n",
+				done, total, r.Task, r.Run, status, r.Steps, r.PluginWrites, r.LoadFailures, r.Seconds)
+		},
+	})
+	if runErr != nil && !errors.Is(runErr, context.Canceled) {
+		return runErr
+	}
+
+	// A run interrupted by Ctrl-C is recorded as an error, but it says
+	// nothing about the model, so leave it out of the report.
+	if n := len(results); errors.Is(runErr, context.Canceled) && n > 0 && strings.Contains(results[n-1].Error, context.Canceled.Error()) {
+		results = results[:len(results)-1]
+	}
+
+	if err := eval.SaveResults(outDir, results); err != nil {
+		fmt.Fprintln(os.Stderr, "could not save results:", err)
+	}
+	report := eval.Report(results)
+	if err := os.WriteFile(filepath.Join(outDir, "report.txt"), []byte(report), 0o644); err != nil {
+		fmt.Fprintln(os.Stderr, "could not save report:", err)
+	}
+	fmt.Println()
+	fmt.Print(report)
+	return nil
+}
+
+func filter(tasks []eval.Task, names []string) ([]eval.Task, error) {
+	var out []eval.Task
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		found := false
+		for _, t := range tasks {
+			if t.Name == name {
+				out = append(out, t)
+				found = true
+			}
+		}
+		if !found {
+			return nil, fmt.Errorf("no task named %q", name)
+		}
+	}
+	return out, nil
+}

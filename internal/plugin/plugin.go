@@ -100,6 +100,9 @@ type Registry struct {
 	user    map[string]*Tool // by file name; reloaded when the file changes
 	errs    map[string]string
 	fresh   map[string][]string // warnings for plugins loaded by the latest Reload
+	loaded  map[string]*Tool    // plugins loaded or reloaded by the latest Reload, by file
+	// reserved holds tool names the host keeps for itself.
+	reserved map[string]bool
 
 	callCtx context.Context // context of the call in progress
 }
@@ -141,6 +144,7 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 func (r *Registry) Reload() {
 	r.errs = map[string]string{}
 	r.fresh = map[string][]string{}
+	r.loaded = map[string]*Tool{}
 
 	names, err := r.sb.List(Dir)
 	if err != nil {
@@ -171,20 +175,24 @@ func (r *Registry) Reload() {
 				continue
 			}
 			tool.hash = hash
+			r.loaded[file] = tool
 			if len(tool.Warnings) > 0 {
 				r.fresh[file] = tool.Warnings
 			}
 		}
 
-		if _, clash := r.builtin[tool.Name]; clash {
+		_, isBuiltin := r.builtin[tool.Name]
+		if isBuiltin || r.reserved[tool.Name] {
 			delete(r.user, file)
 			delete(r.fresh, file)
+			delete(r.loaded, file)
 			r.errs[file] = fmt.Sprintf("tool name %q belongs to a built-in tool; choose another name", tool.Name)
 			continue
 		}
 		if other, clash := claimed[tool.Name]; clash {
 			delete(r.user, file)
 			delete(r.fresh, file)
+			delete(r.loaded, file)
 			r.errs[file] = fmt.Sprintf("tool name %q is already used by %s", tool.Name, other)
 			continue
 		}
@@ -208,6 +216,25 @@ func (r *Registry) Errors() map[string]string { return r.errs }
 // changes, keeps a warning the author chose to ignore from repeating on
 // every step.
 func (r *Registry) NewWarnings() map[string][]string { return r.fresh }
+
+// NewTools returns the plugins that the most recent Reload loaded or
+// reloaded successfully, sorted by name.
+func (r *Registry) NewTools() []*Tool {
+	tools := make([]*Tool, 0, len(r.loaded))
+	for _, t := range r.loaded {
+		tools = append(tools, t)
+	}
+	sort.Slice(tools, func(a, b int) bool { return tools[a].Name < tools[b].Name })
+	return tools
+}
+
+// Reserve stops workspace plugins from using a tool name the host needs.
+func (r *Registry) Reserve(name string) {
+	if r.reserved == nil {
+		r.reserved = map[string]bool{}
+	}
+	r.reserved[name] = true
+}
 
 // Tools returns every loaded tool, sorted by name.
 func (r *Registry) Tools() []*Tool {

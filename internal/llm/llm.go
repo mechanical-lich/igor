@@ -66,7 +66,10 @@ type OpenAI struct {
 	BaseURL string // for example http://localhost:11434/v1
 	Model   string
 	APIKey  string // optional
-	HTTP    *http.Client
+	// ReasoningEffort is sent as reasoning_effort when set; "none" turns a
+	// thinking model's reasoning off. Empty leaves the model's default.
+	ReasoningEffort string
+	HTTP            *http.Client
 }
 
 type chatRequest struct {
@@ -74,6 +77,8 @@ type chatRequest struct {
 	Messages []Message `json:"messages"`
 	Tools    []ToolDef `json:"tools,omitempty"`
 	Stream   bool      `json:"stream"`
+	// Omitted when empty so servers that do not know the field are unaffected.
+	ReasoningEffort string `json:"reasoning_effort,omitempty"`
 }
 
 type chatResponse struct {
@@ -90,7 +95,7 @@ type chatResponse struct {
 
 // Chat implements Client.
 func (c *OpenAI) Chat(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
-	body, err := json.Marshal(chatRequest{Model: c.Model, Messages: messages, Tools: tools})
+	body, err := json.Marshal(chatRequest{Model: c.Model, Messages: messages, Tools: tools, ReasoningEffort: c.ReasoningEffort})
 	if err != nil {
 		return Message{}, err
 	}

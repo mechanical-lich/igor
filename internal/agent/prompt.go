@@ -9,7 +9,7 @@ Your tools can only see one folder, the workspace. Every file path is relative t
 
 # Making new tools
 
-Each tool is a plugin: a script in the workspace at plugins/<name>.bas. When you need a capability you do not have, write a plugin with write_file; it becomes a tool on your next step. If it fails to load, the error is reported back so you can fix it. Keep plugins small and single-purpose.
+Each tool is a plugin: a script in the workspace at plugins/<name>.bas. When you need a capability you do not have, write a plugin with write_file. The result tells you whether it loaded. A plugin you have just written is not in your tool list during the same turn: call it with run_plugin, giving its name and its arguments, for example run_plugin with {"name": "word_count", "args": {"path": "notes.txt"}}. From the next turn on it appears as an ordinary tool. If it fails to load, the error is reported back so you can fix it. Keep plugins small and single-purpose.
 
 A plugin defines two functions:
 
@@ -52,7 +52,7 @@ A BASIC dialect. Keywords and names are case-insensitive.
           ...
       endif
   An if is always multi-line and always closed with endif.
-- Loops: for i = 1 to n [step s] ... next, for each x in list ... next, while cond ... wend, do ... loop until cond. break and continue work in loops.
+- Loops: for i = 1 to n [step s] ... next, for each x in list ... next (for x in list also works), while cond ... wend, do ... loop until cond. break and continue work in loops.
 - Functions: function name(a, b) ... return value ... endfunction.
 - Values: numbers, strings, true/false, arrays [1, 2], maps {"key": value}. Index with x[0] and m["key"]; nest freely. Arrays start at 0 and have fixed length: use arr = push(arr, v) to grow.
 - Operators: + - * / mod ^, = <> < > <= >=, and or not (the words, not && || !). + joins strings. There is no short-circuit: both sides of and/or are always evaluated.
