@@ -1,0 +1,411 @@
+// Package plugin turns BASIC scripts into tools the model can call.
+//
+// A plugin is one .bas file that defines two functions:
+//
+//	manifest() returns a map describing the tool:
+//	    {"name": ..., "description": ..., "params": [{"name", "type", "description", "required"}]}
+//	run(args)  does the work. args is a map of the parameters the model sent.
+//
+// Built-in plugins are compiled into igor. Further plugins are read from the
+// workspace's plugins folder on every Reload, so a plugin the model writes
+// becomes a tool on the next step. Shared code goes in plugins/lib and is
+// pulled in with IMPORT "name".
+package plugin
+
+import (
+	"context"
+	"crypto/sha256"
+	"embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/sandbox"
+	basic "github.com/mechanical-lich/mechanical-basic/pkg/basic"
+)
+
+//go:embed builtin/*.bas
+var builtinFS embed.FS
+
+// Dir is the workspace folder that holds user and model-written plugins.
+const Dir = "plugins"
+
+// LibDir holds scripts that plugins IMPORT. They are not tools themselves.
+const LibDir = Dir + "/lib"
+
+var nameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
+
+// Param describes one argument of a tool.
+type Param struct {
+	Name        string
+	Type        string // JSON schema type: string, number, integer, boolean, array, object
+	Description string
+	Required    bool
+}
+
+// Tool is a loaded plugin.
+type Tool struct {
+	Name        string
+	Description string
+	Params      []Param
+	Builtin     bool
+
+	mb     *basic.MechBasic
+	hash   [32]byte
+	output *strings.Builder // collects PRINT output during a call
+}
+
+// Schema returns the tool's parameters as a JSON schema object.
+func (t *Tool) Schema() map[string]any {
+	props := map[string]any{}
+	required := []string{}
+	for _, p := range t.Params {
+		prop := map[string]any{"type": p.Type}
+		if p.Description != "" {
+			prop["description"] = p.Description
+		}
+		props[p.Name] = prop
+		if p.Required {
+			required = append(required, p.Name)
+		}
+	}
+	return map[string]any{"type": "object", "properties": props, "required": required}
+}
+
+// Registry loads plugins and runs them.
+type Registry struct {
+	sb     *sandbox.Sandbox
+	limits config.Limits
+
+	builtin map[string]*Tool // by tool name; loaded once
+	user    map[string]*Tool // by file name; reloaded when the file changes
+	errs    map[string]string
+
+	callCtx context.Context // context of the call in progress
+}
+
+// NewRegistry loads the built-in plugins. A broken built-in is a bug in igor,
+// so it is returned as an error rather than skipped.
+func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
+	r := &Registry{
+		sb:      sb,
+		limits:  limits,
+		builtin: map[string]*Tool{},
+		user:    map[string]*Tool{},
+		errs:    map[string]string{},
+		callCtx: context.Background(),
+	}
+
+	entries, err := builtinFS.ReadDir("builtin")
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range entries {
+		src, err := builtinFS.ReadFile("builtin/" + e.Name())
+		if err != nil {
+			return nil, err
+		}
+		tool, err := r.load(strings.TrimSuffix(e.Name(), ".bas"), string(src))
+		if err != nil {
+			return nil, fmt.Errorf("built-in plugin %s: %w", e.Name(), err)
+		}
+		tool.Builtin = true
+		r.builtin[tool.Name] = tool
+	}
+	return r, nil
+}
+
+// Reload rescans the workspace plugins folder. Unchanged files keep their
+// loaded state; new and edited files are loaded; deleted ones are dropped.
+// Files that fail to load are recorded in Errors instead of stopping igor.
+func (r *Registry) Reload() {
+	r.errs = map[string]string{}
+
+	names, err := r.sb.List(Dir)
+	if err != nil {
+		// No plugins folder yet is normal.
+		r.user = map[string]*Tool{}
+		return
+	}
+
+	seen := map[string]bool{}
+	claimed := map[string]string{} // tool name -> file that owns it
+	for _, file := range names {
+		if !strings.HasSuffix(file, ".bas") {
+			continue
+		}
+		src, err := r.sb.ReadFile(Dir + "/" + file)
+		if err != nil {
+			r.errs[file] = err.Error()
+			continue
+		}
+
+		hash := sha256.Sum256([]byte(src))
+		tool, loaded := r.user[file]
+		if !loaded || tool.hash != hash {
+			tool, err = r.load(strings.TrimSuffix(file, ".bas"), src)
+			if err != nil {
+				delete(r.user, file)
+				r.errs[file] = err.Error()
+				continue
+			}
+			tool.hash = hash
+		}
+
+		if _, clash := r.builtin[tool.Name]; clash {
+			delete(r.user, file)
+			r.errs[file] = fmt.Sprintf("tool name %q belongs to a built-in tool; choose another name", tool.Name)
+			continue
+		}
+		if other, clash := claimed[tool.Name]; clash {
+			delete(r.user, file)
+			r.errs[file] = fmt.Sprintf("tool name %q is already used by %s", tool.Name, other)
+			continue
+		}
+		claimed[tool.Name] = file
+		r.user[file] = tool
+		seen[file] = true
+	}
+
+	for file := range r.user {
+		if !seen[file] {
+			delete(r.user, file)
+		}
+	}
+}
+
+// Errors returns the load failure for each plugin file that has one.
+func (r *Registry) Errors() map[string]string { return r.errs }
+
+// Tools returns every loaded tool, sorted by name.
+func (r *Registry) Tools() []*Tool {
+	tools := make([]*Tool, 0, len(r.builtin)+len(r.user))
+	for _, t := range r.builtin {
+		tools = append(tools, t)
+	}
+	for _, t := range r.user {
+		tools = append(tools, t)
+	}
+	sort.Slice(tools, func(a, b int) bool { return tools[a].Name < tools[b].Name })
+	return tools
+}
+
+func (r *Registry) find(name string) *Tool {
+	if t, ok := r.builtin[name]; ok {
+		return t
+	}
+	for _, t := range r.user {
+		if t.Name == name {
+			return t
+		}
+	}
+	return nil
+}
+
+// newInterpreter builds an interpreter wired to the sandbox.
+func (r *Registry) newInterpreter(output *strings.Builder) *basic.MechBasic {
+	mb := basic.NewMechanicalBasic()
+	mb.SetMaxIterations(r.limits.MaxIterations)
+	mb.SetMaxCallDepth(500)
+	mb.SetPrintFunc(func(v any) {
+		fmt.Fprintln(output, toText(v))
+	})
+	mb.SetImportResolver(func(name string) (string, error) {
+		if !nameRE.MatchString(name) {
+			return "", fmt.Errorf("import names may only use letters, digits, _ and -")
+		}
+		return r.sb.ReadFile(LibDir + "/" + name + ".bas")
+	})
+	r.sb.Register(mb, func() context.Context { return r.callCtx })
+	return mb
+}
+
+func (r *Registry) timeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, time.Duration(r.limits.ToolTimeoutSeconds)*time.Second)
+}
+
+// load compiles a plugin and reads its manifest.
+func (r *Registry) load(defaultName, src string) (*Tool, error) {
+	tool := &Tool{output: &strings.Builder{}}
+	tool.mb = r.newInterpreter(tool.output)
+
+	ctx, cancel := r.timeout(context.Background())
+	defer cancel()
+	r.callCtx = ctx
+	defer func() { r.callCtx = context.Background() }()
+
+	if err := tool.mb.LoadContext(ctx, src); err != nil {
+		return nil, withSourceLine(err, src)
+	}
+	if !tool.mb.HasFunction("manifest") {
+		return nil, errors.New("plugin must define a manifest() function")
+	}
+	if !tool.mb.HasFunction("run") {
+		return nil, errors.New("plugin must define a run(args) function")
+	}
+
+	raw, err := tool.mb.CallContext(ctx, "manifest")
+	if err != nil {
+		return nil, fmt.Errorf("manifest(): %w", err)
+	}
+	manifest, ok := raw.(map[string]any)
+	if !ok {
+		return nil, errors.New("manifest() must return a map")
+	}
+
+	tool.Name = defaultName
+	if name, ok := manifest["name"].(string); ok && name != "" {
+		tool.Name = name
+	}
+	if !nameRE.MatchString(tool.Name) {
+		return nil, fmt.Errorf("tool name %q may only use letters, digits, _ and - (64 at most)", tool.Name)
+	}
+	tool.Description, _ = manifest["description"].(string)
+	if tool.Description == "" {
+		return nil, errors.New(`manifest() must include a "description"`)
+	}
+
+	if params, ok := manifest["params"].([]any); ok {
+		for idx, rawParam := range params {
+			pm, ok := rawParam.(map[string]any)
+			if !ok {
+				return nil, fmt.Errorf("manifest params[%d] must be a map", idx)
+			}
+			p := Param{Type: "string"}
+			p.Name, _ = pm["name"].(string)
+			if p.Name == "" {
+				return nil, fmt.Errorf(`manifest params[%d] needs a "name"`, idx)
+			}
+			if typ, ok := pm["type"].(string); ok && typ != "" {
+				p.Type = typ
+			}
+			p.Description, _ = pm["description"].(string)
+			p.Required, _ = pm["required"].(bool)
+			tool.Params = append(tool.Params, p)
+		}
+	}
+
+	tool.output.Reset()
+	return tool, nil
+}
+
+var syntaxErrorRE = regexp.MustCompile(`^line (\d+), column (\d+): `)
+
+// withSourceLine adds the offending line of source to a syntax error, with a
+// caret under the column. A bare line and column number leaves the model
+// guessing what the parser objected to; seeing the line usually settles it.
+// Only errors in the plugin's own file start with a position, so errors from
+// imported files and runtime errors pass through unchanged.
+func withSourceLine(err error, src string) error {
+	m := syntaxErrorRE.FindStringSubmatch(err.Error())
+	if m == nil {
+		return err
+	}
+	lineNo, _ := strconv.Atoi(m[1])
+	col, _ := strconv.Atoi(m[2])
+	lines := strings.Split(src, "\n")
+	if lineNo < 1 || lineNo > len(lines) {
+		return err
+	}
+	line := strings.TrimRight(lines[lineNo-1], "\r")
+	if len(line) > 200 {
+		return err
+	}
+	// Tabs would throw the caret off, so show them as single spaces.
+	line = strings.ReplaceAll(line, "\t", " ")
+	caret := ""
+	if col >= 1 && col <= len(line)+1 {
+		caret = "\n    " + strings.Repeat(" ", col-1) + "^"
+	}
+	return fmt.Errorf("%w\n    %s%s", err, line, caret)
+}
+
+// Call runs a tool with the JSON arguments the model supplied and returns
+// its result as text. Anything the plugin PRINTs comes before the return value.
+func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, error) {
+	tool := r.find(name)
+	if tool == nil {
+		return "", fmt.Errorf("no tool named %q", name)
+	}
+
+	args := map[string]any{}
+	if strings.TrimSpace(argsJSON) != "" {
+		dec := json.NewDecoder(strings.NewReader(argsJSON))
+		dec.UseNumber()
+		if err := dec.Decode(&args); err != nil {
+			return "", fmt.Errorf("arguments are not a JSON object: %v", err)
+		}
+	}
+	for _, p := range tool.Params {
+		if _, ok := args[p.Name]; p.Required && !ok {
+			return "", fmt.Errorf("missing required argument %q", p.Name)
+		}
+	}
+
+	ctx, cancel := r.timeout(ctx)
+	defer cancel()
+	r.callCtx = ctx
+	defer func() { r.callCtx = context.Background() }()
+
+	tool.output.Reset()
+	result, err := tool.mb.CallContext(ctx, "run", normalize(args))
+	printed := tool.output.String()
+	tool.output.Reset()
+
+	if err != nil {
+		var limit *basic.LimitError
+		if errors.As(err, &limit) && errors.Is(err, context.DeadlineExceeded) {
+			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
+		}
+		return printed, err
+	}
+	return printed + toText(result), nil
+}
+
+// normalize converts decoded JSON into the value types scripts expect:
+// whole numbers become ints, everything else passes through.
+func normalize(v any) any {
+	switch val := v.(type) {
+	case json.Number:
+		if n, err := val.Int64(); err == nil && n >= math.MinInt && n <= math.MaxInt {
+			return int(n)
+		}
+		f, _ := val.Float64()
+		return f
+	case map[string]any:
+		for k, item := range val {
+			val[k] = normalize(item)
+		}
+		return val
+	case []any:
+		for i, item := range val {
+			val[i] = normalize(item)
+		}
+		return val
+	}
+	return v
+}
+
+// toText renders a script value for the model: strings as they are, nothing
+// for null, JSON for everything structured.
+func toText(v any) string {
+	switch val := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return val
+	case map[string]any, []any:
+		out, err := json.MarshalIndent(val, "", "  ")
+		if err == nil {
+			return string(out)
+		}
+	}
+	return fmt.Sprint(v)
+}

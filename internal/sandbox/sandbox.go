@@ -1,0 +1,82 @@
+// Package sandbox is the only way plugins touch the outside world. It exposes
+// a small set of file and HTTP functions to the BASIC interpreter and enforces
+// igor's isolation rules in Go, where a script cannot get around them:
+//
+//   - Files: every path is resolved inside the workspace through os.Root,
+//     which refuses ".." traversal and symlinks that lead outside.
+//   - Network: requests are checked against the host allowlist, and the
+//     address actually dialled is checked so private and loopback addresses
+//     stay unreachable even through redirects or DNS tricks.
+package sandbox
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"os"
+
+	"github.com/mechanical-lich/igor/internal/config"
+)
+
+// Sandbox holds the workspace root and the restricted HTTP client.
+type Sandbox struct {
+	root         *os.Root
+	client       *http.Client
+	httpCfg      config.HTTP
+	maxFileBytes int64
+}
+
+// New opens the workspace, creating it if needed.
+func New(cfg config.Config) (*Sandbox, error) {
+	if err := os.MkdirAll(cfg.Workspace, 0o755); err != nil {
+		return nil, fmt.Errorf("create workspace: %w", err)
+	}
+	root, err := os.OpenRoot(cfg.Workspace)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace: %w", err)
+	}
+	return &Sandbox{
+		root:         root,
+		client:       newHTTPClient(cfg.HTTP),
+		httpCfg:      cfg.HTTP,
+		maxFileBytes: cfg.Limits.MaxFileBytes,
+	}, nil
+}
+
+// Close releases the workspace handle.
+func (s *Sandbox) Close() error { return s.root.Close() }
+
+// Registrar is the part of the interpreter the sandbox needs.
+type Registrar interface {
+	RegisterFunc(name string, function func(args ...any) (any, error))
+}
+
+// Register adds every sandboxed function to an interpreter. ctx is asked for
+// the context of the tool call in progress, so a cancelled call also cancels
+// its in-flight HTTP request.
+func (s *Sandbox) Register(r Registrar, ctx func() context.Context) {
+	s.registerFiles(r)
+	s.registerHTTP(r, ctx)
+}
+
+// -----------------------------------------------------------------------------
+// Argument helpers
+// -----------------------------------------------------------------------------
+
+func wantArgs(name string, args []any, min, max int) error {
+	if len(args) < min || len(args) > max {
+		if min == max {
+			return fmt.Errorf("%s expects %d argument(s), got %d", name, min, len(args))
+		}
+		return fmt.Errorf("%s expects %d to %d arguments, got %d", name, min, max, len(args))
+	}
+	return nil
+}
+
+func wantString(name string, arg any) (string, error) {
+	s, ok := arg.(string)
+	if !ok {
+		return "", fmt.Errorf("%s expects a string, got %T", name, arg)
+	}
+	return s, nil
+}

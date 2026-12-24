@@ -1,0 +1,22 @@
+{
+  "workspace": "./workspace",
+  "log_dir": "./logs",
+  "model": {
+    "base_url": "http://localhost:11434/v1",
+    "name": "qwen2.5-coder",
+    "api_key_env": "IGOR_API_KEY"
+  },
+  "http": {
+    "allow_hosts": [],
+    "allow_private": false,
+    "timeout_seconds": 30,
+    "max_body_bytes": 1048576
+  },
+  "limits": {
+    "max_steps": 20,
+    "tool_timeout_seconds": 60,
+    "max_iterations": 1000000,
+    "max_tool_output": 20000,
+    "max_file_bytes": 1048576
+  }
+}

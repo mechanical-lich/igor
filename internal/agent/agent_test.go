@@ -1,0 +1,279 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/sandbox"
+)
+
+// scriptedModel plays back a fixed list of replies and records what it was sent.
+type scriptedModel struct {
+	replies []llm.Message
+	seen    [][]llm.Message
+	tools   [][]string
+}
+
+func (m *scriptedModel) Chat(ctx context.Context, messages []llm.Message, tools []llm.ToolDef) (llm.Message, error) {
+	if len(m.replies) == 0 {
+		return llm.Message{}, errors.New("scripted model ran out of replies")
+	}
+	m.seen = append(m.seen, append([]llm.Message(nil), messages...))
+	var names []string
+	for _, t := range tools {
+		names = append(names, t.Function.Name)
+	}
+	m.tools = append(m.tools, names)
+
+	reply := m.replies[0]
+	m.replies = m.replies[1:]
+	reply.Role = llm.RoleAssistant
+	return reply, nil
+}
+
+func call(id, name string, args map[string]any) llm.Message {
+	raw, _ := json.Marshal(args)
+	return llm.Message{ToolCalls: []llm.ToolCall{{
+		ID: id, Type: "function", Function: llm.FunctionCall{Name: name, Arguments: string(raw)},
+	}}}
+}
+
+func say(text string) llm.Message { return llm.Message{Content: text} }
+
+func setup(t *testing.T, model llm.Client, edit func(*config.Config)) (*Agent, string) {
+	t.Helper()
+	cfg := config.Default()
+	cfg.Workspace = filepath.Join(t.TempDir(), "workspace")
+	if edit != nil {
+		edit(&cfg)
+	}
+	sb, err := sandbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { sb.Close() })
+	reg, err := plugin.NewRegistry(sb, cfg.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return New(model, reg, cfg.Limits, Observer{}), cfg.Workspace
+}
+
+func lastToolResult(msgs []llm.Message) string {
+	for i := len(msgs) - 1; i >= 0; i-- {
+		if msgs[i].Role == llm.RoleTool {
+			return msgs[i].Content
+		}
+	}
+	return ""
+}
+
+func TestBuiltinToolsRoundTrip(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "notes/todo.txt", "content": "buy milk"}),
+		call("2", "read_file", map[string]any{"path": "notes/todo.txt"}),
+		call("3", "list_files", map[string]any{"path": "notes"}),
+		say("done"),
+	}}
+	ag, workspace := setup(t, model, nil)
+
+	answer, err := ag.Send(context.Background(), "save my todo")
+	if err != nil || answer != "done" {
+		t.Fatalf("got %q, %v", answer, err)
+	}
+
+	data, _ := os.ReadFile(filepath.Join(workspace, "notes", "todo.txt"))
+	if string(data) != "buy milk" {
+		t.Errorf("file contains %q", data)
+	}
+	if got := lastToolResult(model.seen[2]); got != "buy milk" {
+		t.Errorf("read_file result was %q", got)
+	}
+	if got := lastToolResult(model.seen[3]); got != "todo.txt" {
+		t.Errorf("list_files result was %q", got)
+	}
+	want := "delete_file,http_get,list_files,read_file,write_file"
+	if got := strings.Join(model.tools[0], ","); got != want {
+		t.Errorf("tools offered = %s, want %s", got, want)
+	}
+}
+
+const shoutPlugin = `
+function manifest()
+    return {"name": "shout", "description": "Upper-case some text.",
+            "params": [{"name": "text", "type": "string", "required": true},
+                       {"name": "times", "type": "integer"}]}
+endfunction
+
+function run(args)
+    let out = ""
+    for i = 1 to get(args, "times", 1)
+        out = out + upper(args["text"]) + "!"
+    next
+    print "shouting"
+    return out
+endfunction
+`
+
+func TestModelCanWriteAndUseItsOwnPlugin(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "plugins/shout.bas", "content": shoutPlugin}),
+		call("2", "shout", map[string]any{"text": "hi", "times": 2}),
+		say("HI!HI!"),
+	}}
+	ag, _ := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "make a shout tool and use it"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(model.tools[1], ","), "shout") {
+		t.Errorf("the new plugin was not offered as a tool on the next step: %v", model.tools[1])
+	}
+	if got := lastToolResult(model.seen[2]); got != "shouting\nHI!HI!" {
+		t.Errorf("shout result was %q", got)
+	}
+}
+
+func TestBrokenPluginIsReportedToTheModel(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "plugins/bad.bas", "content": "function run(args)\n return 1\n"}),
+		call("2", "write_file", map[string]any{"path": "plugins/read_file.bas", "content": strings.Replace(shoutPlugin, `"shout"`, `"read_file"`, 1)}),
+		call("3", "bad", map[string]any{}),
+		say("gave up"),
+	}}
+	ag, _ := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastToolResult(model.seen[1]); !strings.Contains(got, "plugins/bad.bas") || !strings.Contains(got, "ENDFUNCTION") {
+		t.Errorf("load error was not reported: %q", got)
+	}
+	if got := lastToolResult(model.seen[2]); !strings.Contains(got, "built-in") {
+		t.Errorf("shadowing a built-in was not reported: %q", got)
+	}
+	if got := lastToolResult(model.seen[3]); !strings.Contains(got, `no tool named "bad"`) {
+		t.Errorf("calling a missing tool should be reported: %q", got)
+	}
+}
+
+func TestToolFailuresGoBackToTheModel(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "read_file", map[string]any{"path": "../../etc/passwd"}),
+		call("2", "read_file", map[string]any{}),
+		call("3", "http_get", map[string]any{"url": "http://127.0.0.1:1/"}),
+		say("ok"),
+	}}
+	ag, _ := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	for i, want := range []string{"error:", `missing required argument "path"`, "non-public address"} {
+		if got := lastToolResult(model.seen[i+1]); !strings.Contains(got, want) {
+			t.Errorf("step %d: result %q does not mention %q", i+1, got, want)
+		}
+	}
+}
+
+func TestRunawayPluginIsStopped(t *testing.T) {
+	loop := strings.Replace(shoutPlugin, "let out = \"\"", "while true\n    wend\n    let out = \"\"", 1)
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "plugins/shout.bas", "content": loop}),
+		call("2", "shout", map[string]any{"text": "x"}),
+		say("ok"),
+	}}
+	ag, _ := setup(t, model, func(c *config.Config) {
+		c.Limits.ToolTimeoutSeconds = 1
+		c.Limits.MaxIterations = 1 << 40
+	})
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastToolResult(model.seen[2]); !strings.Contains(got, "timed out") {
+		t.Errorf("expected a timeout, got %q", got)
+	}
+}
+
+func TestStepLimitAndRollback(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "list_files", map[string]any{}),
+		call("2", "list_files", map[string]any{}),
+		call("3", "list_files", map[string]any{}),
+	}}
+	ag, _ := setup(t, model, func(c *config.Config) { c.Limits.MaxSteps = 2 })
+
+	if _, err := ag.Send(context.Background(), "loop forever"); err == nil {
+		t.Fatal("expected the step limit to stop the turn")
+	}
+
+	// A model failure must leave the conversation as it was before the turn.
+	before := len(ag.Messages())
+	model.replies = nil
+	if _, err := ag.Send(context.Background(), "again"); err == nil {
+		t.Fatal("expected an error from the model")
+	}
+	if len(ag.Messages()) != before {
+		t.Errorf("conversation grew from %d to %d messages after a failed turn", before, len(ag.Messages()))
+	}
+}
+
+type memoryRecorder struct{ events []map[string]any }
+
+func (m *memoryRecorder) Record(event string, fields map[string]any) {
+	entry := map[string]any{"event": event}
+	for k, v := range fields {
+		entry[k] = v
+	}
+	m.events = append(m.events, entry)
+}
+
+func TestRecorderKeepsOverwrittenPluginSource(t *testing.T) {
+	broken := "function run(args)\n if 1 andalso 2 then\n endif\nendfunction"
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "plugins/shout.bas", "content": broken}),
+		call("2", "write_file", map[string]any{"path": "plugins/shout.bas", "content": shoutPlugin}),
+		say("fixed"),
+	}}
+	ag, _ := setup(t, model, nil)
+	rec := &memoryRecorder{}
+	ag.SetRecorder(rec)
+
+	if _, err := ag.Send(context.Background(), "make a tool"); err != nil {
+		t.Fatal(err)
+	}
+
+	var kinds []string
+	for _, e := range rec.events {
+		kinds = append(kinds, e["event"].(string))
+	}
+	want := "user,assistant,tool_result,assistant,tool_result,assistant"
+	if got := strings.Join(kinds, ","); got != want {
+		t.Fatalf("events = %s, want %s", got, want)
+	}
+
+	// The first, broken attempt must be recoverable even though it was overwritten.
+	first := rec.events[1]["tool_calls"].([]llm.ToolCall)[0]
+	if !strings.Contains(first.Function.Arguments, "andalso") {
+		t.Errorf("the failed plugin source is not in the log: %s", first.Function.Arguments)
+	}
+	result := rec.events[2]["result"].(string)
+	if !strings.Contains(result, "if 1 andalso 2 then\n          ^") {
+		t.Errorf("the load error should quote the source line with a caret: %q", result)
+	}
+	if rec.events[2]["failed"] != false || !strings.Contains(result, "expected THEN") {
+		t.Errorf("the load error is not in the logged result: %q", result)
+	}
+	if rec.events[5]["content"] != "fixed" {
+		t.Errorf("final answer not logged: %v", rec.events[5])
+	}
+}
