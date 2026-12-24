@@ -23,6 +23,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/agent"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/sandbox"
 	"github.com/mechanical-lich/igor/internal/sessionlog"
@@ -207,6 +208,9 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 	ag := agent.New(opts.NewModel(), plugins, cfg.Limits, agent.Observer{})
 	ag.SetRecorder(rec)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
+	// Give each run the same tools a real session has, with its own empty
+	// notes file, so the tool list and prompt match what users get.
+	ag.UseNotes(notes.Open(filepath.Join(res.Dir, "notes.md")))
 
 	runCtx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()

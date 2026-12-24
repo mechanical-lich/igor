@@ -101,6 +101,9 @@ func run() error {
 		ToolCall: func(name, args string) {
 			fmt.Fprintf(os.Stderr, "  -> %s %s\n", name, oneLine(args, 200))
 		},
+		Retrying: func(attempt int, reason string) {
+			fmt.Fprintf(os.Stderr, "  (the model server failed, trying again: %s)\n", oneLine(reason, 160))
+		},
 		Trimmed: func(summary string) {
 			fmt.Fprintf(os.Stderr, "  (conversation trimmed to fit the model's memory, %s)\n", summary)
 		},

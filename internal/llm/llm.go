@@ -219,10 +219,27 @@ func post(ctx context.Context, client *http.Client, endpoint, apiKey string, req
 	return data, resp.StatusCode, nil
 }
 
+// StatusError is a reply from the model server with a failure status code.
+type StatusError struct {
+	Code   int
+	Detail string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("model returned status %d: %s", e.Code, e.Detail)
+}
+
+// Retryable reports whether sending the same request again could succeed.
+// A 5xx status means the server failed, not that the request was wrong. A
+// common cause with local models is the model writing a tool call the server
+// cannot parse; since output varies from one attempt to the next, a second
+// try usually produces a valid one.
+func (e *StatusError) Retryable() bool { return e.Code >= 500 }
+
 // statusError reports a failed request, keeping only the start of a long body.
 func statusError(status int, detail string) error {
 	if len(detail) > 500 {
 		detail = detail[:500] + "..."
 	}
-	return fmt.Errorf("model returned status %d: %s", status, detail)
+	return &StatusError{Code: status, Detail: detail}
 }

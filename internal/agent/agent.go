@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
@@ -21,6 +22,9 @@ import (
 type Observer struct {
 	ToolCall   func(name, args string)
 	ToolResult func(name, result string, failed bool)
+	// Retrying is called when the model server failed and the request is
+	// about to be sent again.
+	Retrying func(attempt int, reason string)
 	// Trimmed is called when the conversation was shortened to fit the
 	// model's context window, with a one-line description of what was cut.
 	Trimmed func(summary string)
@@ -191,7 +195,7 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 		a.fitContext()
 
 		sent := a.messages
-		reply, err := a.model.Chat(ctx, sent, a.turnTools)
+		reply, err := a.chat(ctx, sent, step+1)
 		if err != nil {
 			a.record("error", map[string]any{"step": step + 1, "error": err.Error()})
 			rollback()
@@ -228,6 +232,38 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 
 	a.record("error", map[string]any{"error": "step limit reached", "max_steps": a.limits.MaxSteps})
 	return "", fmt.Errorf("stopped after %d steps without a final answer", a.limits.MaxSteps)
+}
+
+// maxAttempts is how many times one model request is tried before the turn
+// is given up. retryDelay is the pause before each further attempt.
+const maxAttempts = 3
+
+var retryDelay = time.Second
+
+// chat sends one request to the model, trying again if the server fails in
+// a way that another attempt could fix. Without this, one malformed tool
+// call from the model, rejected by the server, would end the whole turn.
+func (a *Agent) chat(ctx context.Context, messages []llm.Message, step int) (llm.Message, error) {
+	for attempt := 1; ; attempt++ {
+		reply, err := a.model.Chat(ctx, messages, a.turnTools)
+		if err == nil {
+			return reply, nil
+		}
+		var status *llm.StatusError
+		if attempt >= maxAttempts || !errors.As(err, &status) || !status.Retryable() || ctx.Err() != nil {
+			return reply, err
+		}
+
+		a.record("retry", map[string]any{"step": step, "attempt": attempt, "error": err.Error()})
+		if a.observer.Retrying != nil {
+			a.observer.Retrying(attempt, err.Error())
+		}
+		select {
+		case <-time.After(retryDelay * time.Duration(attempt)):
+		case <-ctx.Done():
+			return reply, ctx.Err()
+		}
+	}
 }
 
 // fitContext trims the conversation if the next request would crowd the

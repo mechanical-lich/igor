@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,6 +56,13 @@ func TestOpenAIErrorStatus(t *testing.T) {
 	_, err := (&OpenAI{BaseURL: srv.URL, Model: "x"}).Chat(context.Background(), nil, nil)
 	if err == nil || !strings.Contains(err.Error(), "model not found") {
 		t.Errorf("expected the server's message, got %v", err)
+	}
+	var status *StatusError
+	if !errors.As(err, &status) || status.Code != 404 || status.Retryable() {
+		t.Errorf("expected a non-retryable StatusError with code 404, got %#v", err)
+	}
+	if !(&StatusError{Code: 500}).Retryable() || !(&StatusError{Code: 503}).Retryable() {
+		t.Error("server failures should be retryable")
 	}
 }
 

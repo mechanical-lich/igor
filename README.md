@@ -328,6 +328,7 @@ JSON object per line. Every entry has a `time` and an `event`:
 | `user` | Your message |
 | `assistant` | The model's reply and any tool calls, with full arguments, plus the server's token counts for the request when it reports them |
 | `tool_result` | The result exactly as the model saw it, and whether the tool failed |
+| `retry` | The model server failed and the request was sent again |
 | `trim` | The conversation was shortened to fit the context window, with sizes before and after |
 | `error` | A failed or cancelled turn |
 

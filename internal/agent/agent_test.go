@@ -483,3 +483,81 @@ func TestDisabledBuiltinsAreHiddenAndStayReserved(t *testing.T) {
 		t.Errorf("a plugin should not be able to take a hidden tool's name: %q", got)
 	}
 }
+
+// flakyModel fails with the given errors, in order, before replying normally.
+type flakyModel struct {
+	scriptedModel
+	failures []error
+	calls    int
+}
+
+func (m *flakyModel) Chat(ctx context.Context, messages []llm.Message, tools []llm.ToolDef) (llm.Message, error) {
+	m.calls++
+	if len(m.failures) > 0 {
+		err := m.failures[0]
+		m.failures = m.failures[1:]
+		return llm.Message{}, err
+	}
+	return m.scriptedModel.Chat(ctx, messages, tools)
+}
+
+func TestServerFailuresAreRetried(t *testing.T) {
+	retryDelay = 0
+	malformed := &llm.StatusError{Code: 500, Detail: `invalid arguments in call to tool "run_plugin": unexpected end of JSON input`}
+
+	// Two failures, then success: the turn completes.
+	model := &flakyModel{failures: []error{malformed, malformed}}
+	model.replies = []llm.Message{say("done")}
+	ag, _ := setup(t, model, nil)
+	rec := &memoryRecorder{}
+	ag.SetRecorder(rec)
+	var notices []int
+	ag.observer.Retrying = func(attempt int, _ string) { notices = append(notices, attempt) }
+
+	answer, err := ag.Send(context.Background(), "go")
+	if err != nil || answer != "done" {
+		t.Fatalf("expected the turn to recover: %q, %v", answer, err)
+	}
+	if model.calls != 3 || len(notices) != 2 {
+		t.Errorf("made %d requests and %d retry notices, want 3 and 2", model.calls, len(notices))
+	}
+	retries := 0
+	for _, e := range rec.events {
+		if e["event"] == "retry" {
+			retries++
+		}
+	}
+	if retries != 2 {
+		t.Errorf("logged %d retries, want 2", retries)
+	}
+
+	// Three failures in a row: give up, and leave the conversation as it was.
+	stuck := &flakyModel{failures: []error{malformed, malformed, malformed}}
+	ag2, _ := setup(t, stuck, nil)
+	before := len(ag2.Messages())
+	if _, err := ag2.Send(context.Background(), "go"); err == nil || !strings.Contains(err.Error(), "status 500") {
+		t.Errorf("expected the server error after the last attempt, got %v", err)
+	}
+	if stuck.calls != maxAttempts || len(ag2.Messages()) != before {
+		t.Errorf("made %d requests (want %d); conversation has %d messages (want %d)", stuck.calls, maxAttempts, len(ag2.Messages()), before)
+	}
+}
+
+func TestOnlyServerFailuresAreRetried(t *testing.T) {
+	retryDelay = 0
+	for label, failure := range map[string]error{
+		"a bad request":     &llm.StatusError{Code: 400, Detail: "unknown model"},
+		"a missing model":   &llm.StatusError{Code: 404, Detail: "model not found"},
+		"a network failure": errors.New("model request failed: connection refused"),
+	} {
+		model := &flakyModel{failures: []error{failure}}
+		model.replies = []llm.Message{say("done")}
+		ag, _ := setup(t, model, nil)
+		if _, err := ag.Send(context.Background(), "go"); err == nil {
+			t.Errorf("%s should end the turn, not be retried", label)
+		}
+		if model.calls != 1 {
+			t.Errorf("%s: made %d requests, want 1", label, model.calls)
+		}
+	}
+}
