@@ -34,7 +34,15 @@ run receives the arguments as a map and returns the result (a string, number, ar
 
 A BASIC dialect. Keywords and names are case-insensitive.
 
-- Variables: let x = 5 declares; x = 6 reassigns. Also += -= ++ --.
+- Variables: let x = 5 declares a new variable; x = 6 changes an existing one. Also x += 1, x -= 1, x++, x-- (never with let).
+  Use let once, then plain assignment. A let inside a for loop or a function makes a separate variable that vanishes when the loop or function ends, leaving the outer one unchanged:
+      let found = -1
+      for i = 0 to len(items) - 1
+          if items[i] = wanted then
+              found = i          ' correct: changes the outer found
+          endif
+      next
+  Writing "let found = i" there would be a bug: found would still be -1 after the loop.
 - Conditions use a single = for equality and <> for inequality, and need then:
       if name = "igor" and count <> 0 then
           ...
