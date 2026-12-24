@@ -49,6 +49,61 @@ type Agent struct {
 	// contextTokens is the model's context window; 0 turns trimming off.
 	contextTokens int
 	meter         meter
+
+	// native holds tools implemented in Go rather than as plugins, for things
+	// that must work outside the sandbox, such as igor's own notes.
+	native      map[string]nativeTool
+	nativeOrder []string
+}
+
+// ToolFunc runs a native tool with the JSON arguments the model sent and
+// returns the text the model will see.
+type ToolFunc func(ctx context.Context, args string) (string, error)
+
+type nativeTool struct {
+	def llm.ToolDef
+	run ToolFunc
+}
+
+// AddTool gives the model a tool implemented by the host. Unlike a plugin it
+// is not confined to the workspace, so it should do one narrow thing. A
+// workspace plugin cannot take the same name.
+func (a *Agent) AddTool(name, description string, parameters map[string]any, run ToolFunc) {
+	if a.native == nil {
+		a.native = map[string]nativeTool{}
+	}
+	if _, exists := a.native[name]; !exists {
+		a.nativeOrder = append(a.nativeOrder, name)
+	}
+	a.native[name] = nativeTool{
+		def: llm.ToolDef{Type: "function", Function: llm.FunctionDef{Name: name, Description: description, Parameters: parameters}},
+		run: run,
+	}
+	a.plugins.Reserve(name)
+}
+
+// AddToSystemPrompt appends a section to the system prompt. Call it before
+// the first Send: changing the start of the prompt later makes the model
+// server re-read the whole conversation.
+func (a *Agent) AddToSystemPrompt(section string) {
+	if strings.TrimSpace(section) != "" {
+		a.messages[0].Content += "\n\n" + section
+	}
+}
+
+// Restore replaces the conversation with a saved one, so a chat can be
+// resumed. The saved system prompt is dropped in favour of the current one,
+// which may have newer instructions and notes.
+func (a *Agent) Restore(messages []llm.Message) {
+	restored := []llm.Message{a.messages[0]}
+	for i, m := range messages {
+		if i == 0 && m.Role == llm.RoleSystem {
+			continue
+		}
+		restored = append(restored, m)
+	}
+	a.messages = restored
+	a.meter = newMeter()
 }
 
 // RunPluginTool is the name of the tool that calls a plugin by name. It is
@@ -229,6 +284,9 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 			},
 		})
 	}
+	for _, name := range a.nativeOrder {
+		defs = append(defs, a.native[name].def)
+	}
 	return append(defs, runPluginDef)
 }
 
@@ -280,6 +338,8 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 		if inner, innerArgs, err = unwrapRunPlugin(args); err == nil {
 			result, err = a.plugins.Call(ctx, inner, innerArgs)
 		}
+	} else if tool, ok := a.native[name]; ok {
+		result, err = tool.run(ctx, args)
 	} else {
 		result, err = a.plugins.Call(ctx, name, args)
 	}

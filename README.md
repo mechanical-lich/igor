@@ -40,21 +40,37 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor` | Start an interactive chat. Ctrl-C stops the current turn, Ctrl-D quits. |
 | `./igor -p "..."` | Run one prompt, print the answer and exit. |
 | `./igor -tools` | List the loaded tools and any plugins that failed to load. |
+| `./igor -resume` | Continue the most recent saved chat. |
+| `./igor -chats` | List saved chats with their ids. |
+| `./igor -chat <id>` | Continue a specific saved chat. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
 
 While a turn runs, each tool call and its result are printed as `->` and `<-`
-lines. The conversation is kept for the length of the session and is not
-restored on the next run.
+lines. Every chat is saved after each turn and can be continued later; see Chats
+and notes.
 
 ## Configuration
 
 All settings are optional; anything left out uses the default shown. Relative
 paths are resolved from the folder containing the config file.
 
+Everything igor creates goes in one folder, its home, which is `igor-home`
+beside the config file unless you change it:
+
+| In the home folder | Contents |
+|---|---|
+| `workspace/` | The files plugins can read and write, including `plugins/` |
+| `chats/` | Saved conversations |
+| `logs/` | Session logs |
+| `notes.md` | What you have asked igor to remember |
+
+Only `workspace/` is reachable by plugins. Add the home folder to
+`.gitignore`, or keep it under its own version control if you want history
+for the workspace.
+
 ```json
 {
-  "workspace": "./workspace",
-  "log_dir": "./logs",
+  "home": "./igor-home",
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
@@ -84,8 +100,9 @@ paths are resolved from the folder containing the config file.
 
 | Setting | Meaning |
 |---|---|
-| `workspace` | The one folder plugins can read and write. Created if missing. |
-| `log_dir` | Where session logs go. Must be outside the workspace. `""` turns logging off. |
+| `home` | igor's working folder, holding the workspace, chats, logs and notes. Created if missing. It must not be inside the workspace. |
+| `workspace` | Optional. Puts the one folder plugins can read and write somewhere other than `workspace` in the home folder. |
+| `log_dir` | Optional. Puts session logs somewhere other than `logs` in the home folder. Must be outside the workspace. `""` turns logging off. |
 | `model.api` | `"openai"` (the default) for any OpenAI-compatible server, including Ollama, or `"ollama"` for Ollama's own API, which accepts settings the other ignores. |
 | `model.base_url` | Base URL of the server's API. For Ollama the same `/v1` address works with either `model.api`. |
 | `model.name` | Model to request. |
@@ -242,6 +259,33 @@ Plus everything in Mechanical Basic's own library: strings, maps, arrays, JSON
 and math. See its
 [extended language reference](https://github.com/mechanical-lich/mechanical-basic/blob/main/docs/extended-language.md).
 
+## Chats and notes
+
+**Chats.** Each conversation is saved to `chats/` in the home folder after
+every completed turn, so quitting or a crash loses at most the turn in
+progress. `./igor -chats` lists them, most recently used first, with an id,
+the number of turns and how each one started. `./igor -resume` continues the
+latest and `./igor -chat <id>` a particular one. A resumed chat uses igor's
+current instructions and notes, not the ones it was saved with. A chat that
+was trimmed to fit the model's memory is saved in its trimmed form; the
+session logs still hold the full text.
+
+**Notes.** igor remembers nothing from one chat to the next except notes.
+Ask it to remember something ("remember that reports go in the reports
+folder") and it saves a one-line note; ask it to forget something and it
+removes the matching note. Notes are loaded into the instructions of every
+new session. igor is told to save a note only when you ask, never on its own
+initiative, because a wrong note would mislead every later session.
+
+Notes are kept in `notes.md` in the home folder, one per line, and you can
+edit the file by hand. A single note is limited to 500 characters and the
+file to 6,000, since all of it is read by the model at the start of every
+session.
+
+Chats and notes are outside the workspace, so plugins cannot read or change
+them. The model can only change notes through its `remember` and `forget`
+tools.
+
 ## Conversation memory
 
 A model can only read a fixed amount at once, its context window. When a
@@ -356,6 +400,8 @@ text of the answer only, so a model that guesses the right number passes.
 | `internal/svgpng` | SVG to PNG conversion |
 | `internal/sandbox` | File and HTTP functions exposed to plugins |
 | `internal/sessionlog` | Session log writer |
+| `internal/chat` | Saved conversations |
+| `internal/notes` | The notes file and its limits |
 | `internal/config` | Config loading and defaults |
 
 ## Tests
@@ -369,7 +415,8 @@ The agent tests use a scripted stand-in for the model, so they need no network.
 ## Known limits
 
 - Replies are not streamed; the answer appears when the model finishes.
-- Conversations are not saved between runs.
+- To switch to another chat you have to quit and start igor again with `-resume` or `-chat`.
+- Notes are only written when you ask. igor does not decide for itself what is worth remembering.
 - Trimming summarises removed turns mechanically, from your message and igor's final answer; it does not ask the model to write a summary.
 - Editing a file in `plugins/lib` does not reload plugins that import it until the plugin file itself changes.
 - No secrets handling for plugins.

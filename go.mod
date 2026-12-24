@@ -3,7 +3,7 @@ module github.com/mechanical-lich/igor
 go 1.26.0
 
 require (
-	github.com/mechanical-lich/mechanical-basic v1.4.0
+	github.com/mechanical-lich/mechanical-basic v1.4.1
 	github.com/srwiley/oksvg v0.1.0
 	github.com/srwiley/rasterx v0.0.0-20261128041338-3ef3aeed05cd
 	github.com/zkrebbekx/go-mermaid v0.4.3

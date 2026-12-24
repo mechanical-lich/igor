@@ -13,8 +13,10 @@ import (
 	"strings"
 
 	"github.com/mechanical-lich/igor/internal/agent"
+	"github.com/mechanical-lich/igor/internal/chat"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/sandbox"
 	"github.com/mechanical-lich/igor/internal/sessionlog"
@@ -31,11 +33,36 @@ func run() error {
 	configPath := flag.String("config", "igor.json", "path to the config file")
 	prompt := flag.String("p", "", "run one prompt and exit instead of starting a chat")
 	listTools := flag.Bool("tools", false, "list the available tools and exit")
+	listChats := flag.Bool("chats", false, "list saved chats and exit")
+	resume := flag.Bool("resume", false, "continue the most recent saved chat")
+	chatID := flag.String("chat", "", "continue the saved chat with this id (see -chats)")
 	flag.Parse()
 
 	cfg, found, err := config.Load(*configPath)
 	if err != nil {
 		return err
+	}
+
+	chats := chat.Open(cfg.ChatDir())
+	if *listChats {
+		return printChats(chats)
+	}
+
+	// Find the chat to continue before doing anything slower, so a mistyped
+	// id is reported straight away.
+	var current *chat.Chat
+	switch {
+	case *chatID != "":
+		if current, err = chats.Load(*chatID); err != nil {
+			return err
+		}
+	case *resume:
+		if current, err = chats.Latest(); err != nil {
+			return err
+		}
+		if current == nil {
+			return errors.New("there is no saved chat to resume")
+		}
 	}
 
 	sb, err := sandbox.New(cfg)
@@ -87,6 +114,21 @@ func run() error {
 	}
 	ag := agent.New(model, plugins, cfg.Limits, observer)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
+	ag.UseNotes(notes.Open(cfg.NotesPath()))
+
+	resumed := current != nil
+	if resumed {
+		ag.Restore(current.Messages)
+	} else {
+		current = chats.New(cfg.Model.Name)
+	}
+	// save keeps the chat on disk up to date. A failure to save must not
+	// end the conversation, so it is reported and the chat carries on.
+	save := func() {
+		if err := chats.Save(current, ag.Messages()); err != nil {
+			fmt.Fprintln(os.Stderr, "warning: could not save this chat:", err)
+		}
+	}
 
 	logPath := ""
 	if cfg.LogDir != "" {
@@ -95,7 +137,10 @@ func run() error {
 			return err
 		}
 		defer log.Close()
-		log.Record("session", map[string]any{"model": cfg.Model.Name, "base_url": cfg.Model.BaseURL, "workspace": cfg.Workspace})
+		log.Record("session", map[string]any{
+			"model": cfg.Model.Name, "base_url": cfg.Model.BaseURL, "workspace": cfg.Workspace,
+			"chat": current.ID, "resumed": resumed,
+		})
 		ag.SetRecorder(log)
 		logPath = log.Path()
 	}
@@ -107,6 +152,7 @@ func run() error {
 		if err != nil {
 			return err
 		}
+		save()
 		fmt.Println(answer)
 		return nil
 	}
@@ -117,6 +163,14 @@ func run() error {
 	fmt.Fprintf(os.Stderr, "igor: model %s at %s, workspace %s\n", cfg.Model.Name, cfg.Model.BaseURL, cfg.Workspace)
 	if logPath != "" {
 		fmt.Fprintln(os.Stderr, "Session log:", logPath)
+	}
+	if resumed {
+		fmt.Fprintf(os.Stderr, "Resumed chat %s (%d turns so far): %s\n", current.ID, current.Turns(), current.Title)
+		if last := lastAnswer(current.Messages); last != "" {
+			fmt.Fprintf(os.Stderr, "Last answer: %s\n", oneLine(last, 300))
+		}
+	} else {
+		fmt.Fprintf(os.Stderr, "New chat %s. Continue it later with: igor -resume\n", current.ID)
 	}
 	fmt.Fprintln(os.Stderr, "Type a message. Ctrl-C stops the current turn; Ctrl-D quits.")
 
@@ -143,9 +197,38 @@ func run() error {
 		case err != nil:
 			fmt.Fprintln(os.Stderr, "error:", err)
 		default:
+			save()
 			fmt.Println(answer)
 		}
 	}
+}
+
+// printChats lists saved chats, most recently used first.
+func printChats(chats *chat.Store) error {
+	all, err := chats.List()
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		fmt.Println("No saved chats yet.")
+		return nil
+	}
+	fmt.Printf("%-17s  %-16s  %5s  %s\n", "ID", "LAST USED", "TURNS", "STARTED WITH")
+	for _, c := range all {
+		fmt.Printf("%-17s  %-16s  %5d  %s\n", c.ID, c.Updated.Format("2006-01-02 15:04"), c.Turns(), c.Title)
+	}
+	fmt.Println("\nContinue one with: igor -chat <ID>    or the most recent with: igor -resume")
+	return nil
+}
+
+// lastAnswer returns igor's most recent reply to the user in a saved chat.
+func lastAnswer(messages []llm.Message) string {
+	for i := len(messages) - 1; i >= 0; i-- {
+		if m := messages[i]; m.Role == llm.RoleAssistant && m.Content != "" && len(m.ToolCalls) == 0 {
+			return m.Content
+		}
+	}
+	return ""
 }
 
 func oneLine(s string, max int) string {

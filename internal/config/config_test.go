@@ -26,14 +26,18 @@ func TestLoadAppliesDefaultsAndResolvesPaths(t *testing.T) {
 	if cfg.Model.Name != "qwen4" || cfg.Model.BaseURL == "" || cfg.Limits.MaxSteps != 20 {
 		t.Errorf("defaults not applied: %+v", cfg)
 	}
-	if cfg.Workspace != filepath.Join(dir, "workspace") || cfg.LogDir != filepath.Join(dir, "logs") {
-		t.Errorf("paths not resolved beside the config: %s, %s", cfg.Workspace, cfg.LogDir)
+	home := filepath.Join(dir, "igor-home")
+	if cfg.Home != home || cfg.Workspace != filepath.Join(home, "workspace") || cfg.LogDir != filepath.Join(home, "logs") {
+		t.Errorf("folders should default to places inside home beside the config: %s, %s, %s", cfg.Home, cfg.Workspace, cfg.LogDir)
+	}
+	if cfg.ChatDir() != filepath.Join(home, "chats") || cfg.NotesPath() != filepath.Join(home, "notes.md") {
+		t.Errorf("chats and notes should live in home: %s, %s", cfg.ChatDir(), cfg.NotesPath())
 	}
 }
 
 func TestLogDirInsideWorkspaceIsRefused(t *testing.T) {
 	for _, logDir := range []string{"./workspace/logs", "./workspace", "./other/../workspace/x"} {
-		_, _, err := Load(write(t, `{"log_dir": "`+logDir+`"}`))
+		_, _, err := Load(write(t, `{"workspace": "./workspace", "log_dir": "`+logDir+`"}`))
 		if err == nil || !strings.Contains(err.Error(), "inside the workspace") {
 			t.Errorf("log_dir %q should be refused, got %v", logDir, err)
 		}
@@ -94,5 +98,32 @@ func TestDraftNumPredictNeedsOllamaAPI(t *testing.T) {
 	}
 	if _, _, err := Load(write(t, `{"model": {"api": "ollama"}}`)); err != nil {
 		t.Errorf("api ollama should not need draft_num_predict: %v", err)
+	}
+}
+
+func TestHomeAndExplicitFolders(t *testing.T) {
+	// A config that pins the workspace keeps it, while logs follow home.
+	path := write(t, `{"home": "./state", "workspace": "./work"}`)
+	cfg, _, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(path)
+	if cfg.Workspace != filepath.Join(dir, "work") || cfg.LogDir != filepath.Join(dir, "state", "logs") {
+		t.Errorf("got workspace %s, logs %s", cfg.Workspace, cfg.LogDir)
+	}
+
+	// Chats and notes sit directly in home, so home must not be reachable
+	// by plugins.
+	for _, bad := range []string{
+		`{"home": "./work/state", "workspace": "./work"}`,
+		`{"home": "./work", "workspace": "./work"}`,
+	} {
+		if _, _, err := Load(write(t, bad)); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+			t.Errorf("%s should be refused, got %v", bad, err)
+		}
+	}
+	if _, _, err := Load(write(t, `{"home": ""}`)); err == nil {
+		t.Error("an empty home should be refused")
 	}
 }

@@ -14,11 +14,16 @@ import (
 // Config is everything igor needs to run. Zero values are replaced by the
 // defaults from Default, so a config file only has to list what it changes.
 type Config struct {
-	// Workspace is the one folder igor's plugins may read and write.
+	// Home is igor's working folder. Everything igor creates lives in it:
+	// the workspace, session logs, saved chats and notes. Keeping it in one
+	// place makes it easy to back up, move or exclude from version control.
+	Home string `json:"home"`
+	// Workspace is the one folder igor's plugins may read and write. Left
+	// out, it is the "workspace" folder inside Home.
 	Workspace string `json:"workspace"`
 	// LogDir is where session logs are written. It must be outside the
-	// workspace so plugins can neither read nor alter them. Empty disables
-	// logging.
+	// workspace so plugins can neither read nor alter them. Left out, it is
+	// the "logs" folder inside Home; set to "" it disables logging.
 	LogDir string `json:"log_dir"`
 	Model  Model  `json:"model"`
 	HTTP   HTTP   `json:"http"`
@@ -84,8 +89,7 @@ type Limits struct {
 // Default returns the settings used when no config file overrides them.
 func Default() Config {
 	return Config{
-		Workspace: "./workspace",
-		LogDir:    "./logs",
+		Home: "./igor-home",
 		Model: Model{
 			API:       APIOpenAI,
 			BaseURL:   "http://localhost:11434/v1",
@@ -115,7 +119,7 @@ func Load(path string) (cfg Config, found bool, err error) {
 
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return cfg, false, cfg.resolve(".")
+		return cfg, false, cfg.resolve(".", false)
 	}
 	if err != nil {
 		return cfg, false, err
@@ -126,18 +130,52 @@ func Load(path string) (cfg Config, found bool, err error) {
 	if err := dec.Decode(&cfg); err != nil {
 		return cfg, true, fmt.Errorf("%s: %w", path, err)
 	}
-	return cfg, true, cfg.resolve(filepath.Dir(path))
+
+	// An empty log_dir means "no logging", which is different from leaving
+	// it out, so find out which the file did.
+	var present map[string]json.RawMessage
+	_ = json.Unmarshal(data, &present)
+	_, logDirSet := present["log_dir"]
+
+	return cfg, true, cfg.resolve(filepath.Dir(path), logDirSet)
 }
 
-// resolve makes the workspace and log paths absolute, relative to the config
-// file, and checks that the log folder is not inside the workspace.
-func (c *Config) resolve(baseDir string) error {
-	if c.Workspace == "" {
-		return errors.New("workspace must not be empty")
+// ChatDir is where saved conversations are kept.
+func (c *Config) ChatDir() string { return filepath.Join(c.Home, "chats") }
+
+// NotesPath is the file holding what the user has asked igor to remember.
+func (c *Config) NotesPath() string { return filepath.Join(c.Home, "notes.md") }
+
+// inside reports whether path is dir itself or somewhere beneath it.
+func inside(dir, path string) bool {
+	rel, err := filepath.Rel(dir, path)
+	return err == nil && filepath.IsLocal(rel)
+}
+
+// resolve fills in the folders that default to places inside Home, makes
+// every path absolute relative to the config file, and checks that nothing
+// igor needs to keep from plugins sits inside the workspace. logDirSet says
+// whether the config file gave log_dir explicitly.
+func (c *Config) resolve(baseDir string, logDirSet bool) error {
+	if c.Home == "" {
+		return errors.New("home must not be empty")
 	}
 	var err error
-	if c.Workspace, err = absolute(baseDir, c.Workspace); err != nil {
+	if c.Home, err = absolute(baseDir, c.Home); err != nil {
 		return err
+	}
+	if c.Workspace == "" {
+		c.Workspace = filepath.Join(c.Home, "workspace")
+	} else if c.Workspace, err = absolute(baseDir, c.Workspace); err != nil {
+		return err
+	}
+	// Plugins can read and write everything in the workspace, so chats and
+	// notes, which live directly in Home, must not be reachable from it.
+	if inside(c.Workspace, c.Home) {
+		return fmt.Errorf("home %s is inside the workspace %s; plugins could read saved chats and notes there", c.Home, c.Workspace)
+	}
+	if !logDirSet && c.LogDir == "" {
+		c.LogDir = filepath.Join(c.Home, "logs")
 	}
 	if t := c.Model.Temperature; t != nil && (*t < 0 || *t > 2) {
 		return fmt.Errorf("model.temperature must be between 0 and 2, got %v", *t)
@@ -165,7 +203,7 @@ func (c *Config) resolve(baseDir string) error {
 	if c.LogDir, err = absolute(baseDir, c.LogDir); err != nil {
 		return err
 	}
-	if rel, err := filepath.Rel(c.Workspace, c.LogDir); err == nil && filepath.IsLocal(rel) {
+	if inside(c.Workspace, c.LogDir) {
 		return fmt.Errorf("log_dir %s is inside the workspace; plugins could read and change the logs there", c.LogDir)
 	}
 	return nil

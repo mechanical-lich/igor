@@ -1,6 +1,5 @@
 {
-  "workspace": "./workspace",
-  "log_dir": "./logs",
+  "home": "./igor-home",
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
