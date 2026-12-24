@@ -18,7 +18,7 @@ functions, each of which enforces the sandbox rules in Go.
 
 ## Setup
 
-Requires Go 1.25 or newer and an OpenAI-compatible chat endpoint such as
+Requires Go 1.26 or newer and an OpenAI-compatible chat endpoint such as
 [Ollama](https://ollama.com), LM Studio or a hosted provider. The model needs
 to support tool calling.
 
@@ -133,7 +133,8 @@ endfunction
 ```
 
 - `manifest()` returns the tool's name, a description for the model, and its
-  parameters. `type` is a JSON schema type and defaults to `string`.
+  parameters. `type` is a JSON schema type, or an array of them if several are
+  accepted, and defaults to `string`.
 - `run(args)` receives the arguments as a map and returns the result. Strings
   are passed to the model as they are; arrays and maps are sent as JSON.
   Anything the plugin `print`s is included before the return value.
@@ -153,8 +154,30 @@ Shared code goes in `workspace/plugins/lib/<name>.bas` and is loaded with
 ### Built-in tools
 
 These are compiled into igor and cannot be replaced by a workspace plugin of
-the same name: `read_file`, `write_file`, `list_files`, `delete_file`,
-`http_get`.
+the same name:
+
+| Tool | What it does |
+|---|---|
+| `read_file`, `write_file`, `list_files`, `delete_file` | Work with workspace files |
+| `http_get` | Fetch a URL |
+| `mermaid_to_svg` | Convert a Mermaid diagram, given as text or as a file, to an SVG file |
+| `svg_to_png` | Convert an SVG file to a PNG file, optionally scaled |
+| `export_csv` | Write rows of data to a CSV file |
+| `export_json` | Write data to a JSON file |
+
+The conversions are done inside igor; no browser, Node or other program is
+needed. Mermaid diagrams are drawn by
+[go-mermaid](https://github.com/zkrebbekx/go-mermaid), an independent
+implementation, so the layout differs from mermaid.js.
+
+`svg_to_png` covers shapes, paths, text, gradients, arrowheads and simple CSS.
+It does not support embedded images, filters, masks, clipping, patterns or
+HTML inside an SVG, and it uses its own fonts, which have no Chinese, Japanese,
+Korean or emoji characters. Anything left out is named in the tool's result.
+
+`export_csv` and `export_json` write keys in alphabetical order, because maps
+do not keep the order they were written in. For CSV, pass `columns` to choose
+the order.
 
 ### Functions available to plugins
 
@@ -169,6 +192,10 @@ the same name: `read_file`, `write_file`, `list_files`, `delete_file`,
 | `dir_create(path)` | Creates a folder and any missing parents |
 | `http_get(url)` | Response body; fails unless the status is 2xx |
 | `http_request(method, url, body, headers)` | `{"status", "body", "headers"}`; `body` and `headers` are optional |
+| `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
+| `csv_stringify(rows [, columns])` | CSV text from an array of maps, or of arrays; `columns` sets which columns and their order |
+| `mermaid_to_svg(text [, theme])` | SVG text; the theme is `default`, `dark`, `neutral`, `forest` or `base` |
+| `svg_to_png(svg [, scale])` | `{"data", "width", "height", "skipped"}`; pass `data` to `file_write` |
 
 Plus everything in Mechanical Basic's own library: strings, maps, arrays, JSON
 and math. See its
@@ -199,6 +226,7 @@ overwrote. The files are readable only by your user account.
 | `internal/agent` | The core loop and the system prompt |
 | `internal/llm` | Chat model client |
 | `internal/plugin` | Plugin loading and execution; built-in plugins in `builtin/` |
+| `internal/svgpng` | SVG to PNG conversion |
 | `internal/sandbox` | File and HTTP functions exposed to plugins |
 | `internal/sessionlog` | Session log writer |
 | `internal/config` | Config loading and defaults |

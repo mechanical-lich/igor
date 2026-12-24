@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -45,7 +46,7 @@ var nameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 // Param describes one argument of a tool.
 type Param struct {
 	Name        string
-	Type        string // JSON schema type: string, number, integer, boolean, array, object
+	Types       []string // JSON schema types: string, number, integer, boolean, array, object
 	Description string
 	Required    bool
 }
@@ -70,7 +71,15 @@ func (t *Tool) Schema() map[string]any {
 	props := map[string]any{}
 	required := []string{}
 	for _, p := range t.Params {
-		prop := map[string]any{"type": p.Type}
+		prop := map[string]any{"type": p.Types}
+		if len(p.Types) == 1 {
+			prop["type"] = p.Types[0]
+		}
+		if slices.Contains(p.Types, "array") {
+			// Some model providers reject an array that does not describe its
+			// items. Empty means anything is allowed.
+			prop["items"] = map[string]any{}
+		}
 		if p.Description != "" {
 			prop["description"] = p.Description
 		}
@@ -240,6 +249,7 @@ func (r *Registry) newInterpreter(output *strings.Builder) *basic.MechBasic {
 		return r.sb.ReadFile(LibDir + "/" + name + ".bas")
 	})
 	r.sb.Register(mb, func() context.Context { return r.callCtx })
+	registerDataLib(mb, func() context.Context { return r.callCtx })
 	return mb
 }
 
@@ -299,13 +309,26 @@ func (r *Registry) load(defaultName, src string) (*Tool, error) {
 			if !ok {
 				return nil, fmt.Errorf("manifest params[%d] must be a map", idx)
 			}
-			p := Param{Type: "string"}
+			p := Param{Types: []string{"string"}}
 			p.Name, _ = pm["name"].(string)
 			if p.Name == "" {
 				return nil, fmt.Errorf(`manifest params[%d] needs a "name"`, idx)
 			}
-			if typ, ok := pm["type"].(string); ok && typ != "" {
-				p.Type = typ
+			switch typ := pm["type"].(type) {
+			case string:
+				if typ != "" {
+					p.Types = []string{typ}
+				}
+			case []any: // a parameter that accepts several types
+				var types []string
+				for _, t := range typ {
+					if name, ok := t.(string); ok && name != "" {
+						types = append(types, name)
+					}
+				}
+				if len(types) > 0 {
+					p.Types = types
+				}
 			}
 			p.Description, _ = pm["description"].(string)
 			p.Required, _ = pm["required"].(bool)

@@ -65,6 +65,14 @@ Built-in functions:
 - Strings (positions start at 1): len mid left right upper lower trim instr replace split join startswith endswith contains str val chr asc
 - Collections: len push keys values has get remove contains isnull typeof
 - JSON: json_parse(text), json_stringify(value)
+- CSV: csv_parse(text) returns an array with one map per data row, keyed by the header names. Every value is a string, so use val() for numbers. Always use it for CSV files instead of split, and refer to columns by name:
+      for each row in csv_parse(file_read("data.csv"))
+          if row["plan"] = "pro" and val(row["logins"]) > 10 then
+              count++
+          endif
+      next
+  csv_stringify(rows, columns) is the reverse: it takes an array of maps and returns CSV text. columns is an array of names giving the column order.
+- Images: mermaid_to_svg(text) returns SVG text; svg_to_png(svg, scale) returns {"data", "width", "height", "skipped"}, and file_write(path, image["data"]) saves it.
 - Math: abs sqr pow int rnd sin cos tan atn exp log
 - Files: file_read(path) file_write(path, text) file_append(path, text) file_exists(path) file_list(path) file_delete(path) dir_create(path)
 - Network: http_get(url) returns the body and fails on a non-2xx status; http_request(method, url, body, headers) returns {"status", "body", "headers"}

@@ -100,7 +100,7 @@ func TestBuiltinToolsRoundTrip(t *testing.T) {
 	if got := lastToolResult(model.seen[3]); got != "todo.txt" {
 		t.Errorf("list_files result was %q", got)
 	}
-	want := "delete_file,http_get,list_files,read_file,write_file"
+	want := "delete_file,export_csv,export_json,http_get,list_files,mermaid_to_svg,read_file,svg_to_png,write_file"
 	if got := strings.Join(model.tools[0], ","); got != want {
 		t.Errorf("tools offered = %s, want %s", got, want)
 	}
