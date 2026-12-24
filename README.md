@@ -142,6 +142,11 @@ Plugins are rescanned on every step, so a new or edited file takes effect
 immediately. If a plugin fails to load, the error, with the offending line, is
 reported to the model alongside the result of the tool call that wrote it.
 
+A plugin that loads can still draw a warning. igor checks each new or edited
+plugin for a `let` inside a `for` loop that re-declares a variable from the
+surrounding code, which silently leaves the outer variable unchanged, and
+reports it to the model once, when the file is written.
+
 Shared code goes in `workspace/plugins/lib/<name>.bas` and is loaded with
 `import "name"`. Files there are not tools themselves.
 

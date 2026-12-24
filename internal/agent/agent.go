@@ -146,20 +146,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 	// The call may have written or changed a plugin. Load it now so any
 	// problem is reported in this result, while the model still has context.
 	a.plugins.Reload()
-	if errs := a.plugins.Errors(); len(errs) > 0 {
-		files := make([]string, 0, len(errs))
-		for file := range errs {
-			files = append(files, file)
-		}
-		sort.Strings(files)
-		var b strings.Builder
-		b.WriteString(result)
-		b.WriteString("\n\nThese plugins failed to load and are not available as tools:")
-		for _, file := range files {
-			fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, errs[file])
-		}
-		result = b.String()
-	}
+	result += a.pluginReport()
 
 	// Logged exactly as the model will see it, plugin load errors included.
 	a.record("tool_result", map[string]any{"id": call.ID, "name": name, "failed": failed, "result": result})
@@ -168,6 +155,38 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 		a.observer.ToolResult(name, result, failed)
 	}
 	return result
+}
+
+// pluginReport describes plugins that failed to load, and likely mistakes in
+// ones that were just loaded, as text to append to a tool result.
+func (a *Agent) pluginReport() string {
+	var b strings.Builder
+
+	if errs := a.plugins.Errors(); len(errs) > 0 {
+		b.WriteString("\n\nThese plugins failed to load and are not available as tools:")
+		for _, file := range sortedKeys(errs) {
+			fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, errs[file])
+		}
+	}
+
+	if warnings := a.plugins.NewWarnings(); len(warnings) > 0 {
+		b.WriteString("\n\nThese plugins loaded, but probably contain a bug. Fix them before relying on their results:")
+		for _, file := range sortedKeys(warnings) {
+			for _, w := range warnings[file] {
+				fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, w)
+			}
+		}
+	}
+	return b.String()
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func truncate(s string, max int) string {

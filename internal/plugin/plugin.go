@@ -56,6 +56,9 @@ type Tool struct {
 	Description string
 	Params      []Param
 	Builtin     bool
+	// Warnings are likely mistakes found when the plugin was loaded. The
+	// plugin still works as a tool; these are for whoever wrote it.
+	Warnings []string
 
 	mb     *basic.MechBasic
 	hash   [32]byte
@@ -87,6 +90,7 @@ type Registry struct {
 	builtin map[string]*Tool // by tool name; loaded once
 	user    map[string]*Tool // by file name; reloaded when the file changes
 	errs    map[string]string
+	fresh   map[string][]string // warnings for plugins loaded by the latest Reload
 
 	callCtx context.Context // context of the call in progress
 }
@@ -127,6 +131,7 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 // Files that fail to load are recorded in Errors instead of stopping igor.
 func (r *Registry) Reload() {
 	r.errs = map[string]string{}
+	r.fresh = map[string][]string{}
 
 	names, err := r.sb.List(Dir)
 	if err != nil {
@@ -157,15 +162,20 @@ func (r *Registry) Reload() {
 				continue
 			}
 			tool.hash = hash
+			if len(tool.Warnings) > 0 {
+				r.fresh[file] = tool.Warnings
+			}
 		}
 
 		if _, clash := r.builtin[tool.Name]; clash {
 			delete(r.user, file)
+			delete(r.fresh, file)
 			r.errs[file] = fmt.Sprintf("tool name %q belongs to a built-in tool; choose another name", tool.Name)
 			continue
 		}
 		if other, clash := claimed[tool.Name]; clash {
 			delete(r.user, file)
+			delete(r.fresh, file)
 			r.errs[file] = fmt.Sprintf("tool name %q is already used by %s", tool.Name, other)
 			continue
 		}
@@ -183,6 +193,12 @@ func (r *Registry) Reload() {
 
 // Errors returns the load failure for each plugin file that has one.
 func (r *Registry) Errors() map[string]string { return r.errs }
+
+// NewWarnings returns the warnings for plugins that the most recent Reload
+// loaded or reloaded, by file name. Reporting them once, when the file
+// changes, keeps a warning the author chose to ignore from repeating on
+// every step.
+func (r *Registry) NewWarnings() map[string][]string { return r.fresh }
 
 // Tools returns every loaded tool, sorted by name.
 func (r *Registry) Tools() []*Tool {
@@ -243,6 +259,11 @@ func (r *Registry) load(defaultName, src string) (*Tool, error) {
 
 	if err := tool.mb.LoadContext(ctx, src); err != nil {
 		return nil, withSourceLine(err, src)
+	}
+	if warnings, err := tool.mb.Lint(src); err == nil {
+		for _, w := range warnings {
+			tool.Warnings = append(tool.Warnings, quoteSource(w.String(), src, w.Line, w.Column))
+		}
 	}
 	if !tool.mb.HasFunction("manifest") {
 		return nil, errors.New("plugin must define a manifest() function")
@@ -310,13 +331,23 @@ func withSourceLine(err error, src string) error {
 	}
 	lineNo, _ := strconv.Atoi(m[1])
 	col, _ := strconv.Atoi(m[2])
+	quoted := quoteSource(err.Error(), src, lineNo, col)
+	if quoted == err.Error() {
+		return err
+	}
+	return errors.New(quoted)
+}
+
+// quoteSource appends line lineNo of src to msg, with a caret under col.
+// It returns msg unchanged if the position is out of range.
+func quoteSource(msg, src string, lineNo, col int) string {
 	lines := strings.Split(src, "\n")
 	if lineNo < 1 || lineNo > len(lines) {
-		return err
+		return msg
 	}
 	line := strings.TrimRight(lines[lineNo-1], "\r")
 	if len(line) > 200 {
-		return err
+		return msg
 	}
 	// Tabs would throw the caret off, so show them as single spaces.
 	line = strings.ReplaceAll(line, "\t", " ")
@@ -324,7 +355,7 @@ func withSourceLine(err error, src string) error {
 	if col >= 1 && col <= len(line)+1 {
 		caret = "\n    " + strings.Repeat(" ", col-1) + "^"
 	}
-	return fmt.Errorf("%w\n    %s%s", err, line, caret)
+	return msg + "\n    " + line + caret
 }
 
 // Call runs a tool with the JSON arguments the model supplied and returns

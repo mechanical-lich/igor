@@ -277,3 +277,59 @@ func TestRecorderKeepsOverwrittenPluginSource(t *testing.T) {
 		t.Errorf("final answer not logged: %v", rec.events[5])
 	}
 }
+
+// The plugin qwen4 actually wrote: LET inside the FOR leaves the outer col at -1.
+const shadowPlugin = `function manifest()
+    return {"name": "find_col", "description": "Find a column.", "params": []}
+endfunction
+
+function run(args)
+    let header = ["id", "plan"]
+    let col = -1
+    for i = 0 to len(header) - 1
+        if header[i] = "plan" then
+            let col = i
+        endif
+    next
+    return col
+endfunction
+`
+
+func TestShadowingLetIsReportedOnceWhenThePluginIsWritten(t *testing.T) {
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "plugins/find_col.bas", "content": shadowPlugin}),
+		call("2", "find_col", map[string]any{}),
+		call("3", "write_file", map[string]any{"path": "plugins/find_col.bas", "content": strings.Replace(shadowPlugin, "let col = i", "col = i", 1)}),
+		call("4", "find_col", map[string]any{}),
+		say("done"),
+	}}
+	ag, _ := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+
+	written := lastToolResult(model.seen[1])
+	for _, want := range []string{
+		"probably contain a bug",
+		"plugins/find_col.bas: line 10, column 13: LET col inside a FOR loop",
+		"declared on line 7",
+		"            let col = i\n                ^",
+	} {
+		if !strings.Contains(written, want) {
+			t.Errorf("write_file result does not contain %q:\n%s", want, written)
+		}
+	}
+
+	// The plugin still loaded and runs, showing the bug the warning describes.
+	if got := lastToolResult(model.seen[2]); got != "-1" {
+		t.Errorf("buggy plugin returned %q, want -1 with no repeated warning", got)
+	}
+	// Once fixed, the warning is gone and the answer is right.
+	if got := lastToolResult(model.seen[3]); strings.Contains(got, "bug") {
+		t.Errorf("fixed plugin should not warn: %q", got)
+	}
+	if got := lastToolResult(model.seen[4]); got != "1" {
+		t.Errorf("fixed plugin returned %q, want 1", got)
+	}
+}

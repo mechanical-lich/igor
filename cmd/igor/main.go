@@ -61,6 +61,11 @@ func run() error {
 		for file, msg := range plugins.Errors() {
 			fmt.Fprintf(os.Stderr, "failed to load %s/%s: %s\n", plugin.Dir, file, msg)
 		}
+		for file, warnings := range plugins.NewWarnings() {
+			for _, w := range warnings {
+				fmt.Fprintf(os.Stderr, "warning in %s/%s: %s\n", plugin.Dir, file, w)
+			}
+		}
 		return nil
 	}
 
