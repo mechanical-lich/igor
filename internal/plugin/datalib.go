@@ -23,6 +23,7 @@ import (
 // ctx is asked for the context of the tool call in progress, so the slower
 // conversions stop when the call is cancelled or times out.
 func registerDataLib(r sandbox.Registrar, ctx func() context.Context) {
+	registerDates(r)
 	r.RegisterFunc("csv_parse", csvParse)
 	r.RegisterFunc("csv_stringify", csvStringify)
 	r.RegisterFunc("mermaid_to_svg", func(args ...any) (any, error) {

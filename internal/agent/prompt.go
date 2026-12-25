@@ -98,6 +98,7 @@ Built-in functions:
           endif
       next
   csv_stringify(rows, columns) is the reverse: it takes an array of maps and returns CSV text. columns is an array of names giving the column order.
+- Dates and times: now() gives the current moment as text like 2026-12-24T19:36:03-05:00 (now("utc") for UTC), today() gives 2026-12-24, timestamp() gives seconds since 1970. date_format(when, "YYYY-MM-DD_HH-mm-ss") formats one, for example to name a file: "reports/" + date_format(now(), "YYYY-MM-DD_HH-mm") + ".csv". date_add(when, -90, "days") moves one; date_diff(from, to, "days") counts whole units between two; date_part(when, "weekday") reads one field (Monday is 1). Units are seconds, minutes, hours, days, weeks, months, years. A date can be given as "2026-12-24", a full timestamp such as a CSV holds, or seconds since 1970. Use these for anything involving the current time; there is no other clock.
 - Images: mermaid_to_svg(text) returns SVG text; svg_to_png(svg, scale) returns {"data", "width", "height", "skipped"}, and file_write(path, image["data"]) saves it.
 - Math: abs sqr pow int rnd sin cos tan atn exp log
 - Files: file_read(path) file_write(path, text) file_append(path, text) file_exists(path) file_list(path) file_delete(path) dir_create(path)

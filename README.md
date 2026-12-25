@@ -283,9 +283,21 @@ the order.
 | `http_get(url)` | Response body; fails unless the status is 2xx |
 | `http_request(method, url, body, headers)` | `{"status", "body", "headers"}`; `body` and `headers` are optional |
 | `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
+| `now()`, `now("utc")` | The current moment as text, such as `2026-12-24T19:36:03-05:00` |
+| `today()` | The local date, such as `2026-12-24` |
+| `timestamp()`, `timestamp(when)` | Seconds since 1970, now or for a given moment |
+| `date_format(when, pattern)` | A moment as text. The pattern uses `YYYY MM DD HH mm ss`, plus `YY`, `MMM`, `MMMM`, `ddd`, `dddd`; text in `[brackets]` is copied as it is |
+| `date_add(when, amount, unit)` | The moment that many units later, or earlier if negative. Months and years follow the calendar: a month after 31 January is the last day of February |
+| `date_diff(from, to, unit)` | Whole units between two moments, negative if `to` is earlier |
+| `date_part(when, part)` | One field as a number: `year`, `month`, `day`, `hour`, `minute`, `second` or `weekday` (Monday is 1, Sunday is 7) |
 | `csv_stringify(rows [, columns])` | CSV text from an array of maps, or of arrays; `columns` sets which columns and their order |
 | `mermaid_to_svg(text [, theme])` | SVG text; the theme is `default`, `dark`, `neutral`, `forest` or `base` |
 | `svg_to_png(svg [, scale])` | `{"data", "width", "height", "skipped"}`; pass `data` to `file_write` |
+
+Wherever a date is expected, a function accepts a date (`2026-12-24`), a date
+and time with or without a zone (`2026-12-24T19:36:03Z`, `2026-12-24 19:36`), or
+seconds since 1970. A time without a zone is read as local time. Units are
+`seconds`, `minutes`, `hours`, `days`, `weeks`, `months` and `years`.
 
 Plus everything in Mechanical Basic's own library: strings, maps, arrays, JSON
 and math. See its
