@@ -116,7 +116,8 @@ func (c *OpenAI) Stream(ctx context.Context, messages []Message, tools []ToolDef
 		}
 	}
 	if !plain {
-		return readEvents(ctx, body, onDelta)
+		msg, err := readEvents(ctx, body, onDelta)
+		return msg, advised(err, resp.Header)
 	}
 
 	// A failure, or a server that ignores the stream setting.
@@ -126,7 +127,7 @@ func (c *OpenAI) Stream(ctx context.Context, messages []Message, tools []ToolDef
 	}
 	msg, thinking, err := parseChat(data, resp.StatusCode)
 	if err != nil {
-		return Message{}, err
+		return Message{}, advised(err, resp.Header)
 	}
 	report(onDelta, Delta{Kind: DeltaThinking, Text: thinking})
 	report(onDelta, Delta{Kind: DeltaContent, Text: msg.Content})
@@ -157,6 +158,7 @@ func startsWithObject(body *bufio.Reader) (bool, error) {
 func readEvents(ctx context.Context, body *bufio.Reader, onDelta func(Delta)) (Message, error) {
 	var content strings.Builder
 	var calls callAssembler
+	var thoughts thoughtReader
 	var usage *Usage
 	started, finished := false, false
 	other := false // something that is not part of a stream of events
@@ -196,7 +198,7 @@ func readEvents(ctx context.Context, body *bufio.Reader, onDelta func(Delta)) (M
 				choice := chunk.Choices[0]
 				finished = finished || choice.FinishReason != ""
 				content.WriteString(choice.Delta.Content)
-				report(onDelta, Delta{Kind: DeltaThinking, Text: choice.Delta.text()})
+				report(onDelta, Delta{Kind: DeltaThinking, Text: thoughts.next(choice.Delta.reasoning)})
 				report(onDelta, Delta{Kind: DeltaContent, Text: choice.Delta.Content})
 				for _, fragment := range choice.Delta.ToolCalls {
 					report(onDelta, calls.add(fragment))
@@ -217,6 +219,25 @@ func readEvents(ctx context.Context, body *bufio.Reader, onDelta func(Delta)) (M
 		return Message{}, errNoChoices
 	}
 	return Message{Role: RoleAssistant, Content: content.String(), ToolCalls: fillIn(calls.calls), Usage: usage}, nil
+}
+
+// thoughtReader takes the thinking out of a stream. A server may send the same
+// text both plainly and as details, and not always in the same event, so
+// whichever comes first is the one that is read to the end.
+type thoughtReader struct{ plain, details bool }
+
+func (t *thoughtReader) next(r reasoning) string {
+	if plain := r.plain(); plain != "" && !t.details {
+		t.plain = true
+		return plain
+	}
+	// Pieces of one text, so nothing goes between them.
+	details := strings.Join(r.ReasoningDetails, "")
+	if details == "" || t.plain {
+		return ""
+	}
+	t.details = true
+	return details
 }
 
 // eventField reports whether a line other than data belongs in a stream of
@@ -320,7 +341,8 @@ func (c *Ollama) Stream(ctx context.Context, messages []Message, tools []ToolDef
 		if err != nil {
 			return Message{}, err
 		}
-		return parseOllama(data, resp.StatusCode)
+		msg, err := parseOllama(data, resp.StatusCode)
+		return msg, advised(err, resp.Header)
 	}
 
 	var content strings.Builder
@@ -345,7 +367,7 @@ func (c *Ollama) Stream(ctx context.Context, messages []Message, tools []ToolDef
 			return Message{}, broken(ctx, err)
 		}
 		if piece.Error != "" {
-			return Message{}, statusError(0, piece.Error)
+			return Message{}, advised(statusError(0, piece.Error), resp.Header)
 		}
 		if whole.Message == nil {
 			whole.Message = piece.Message

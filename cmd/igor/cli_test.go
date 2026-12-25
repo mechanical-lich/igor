@@ -359,3 +359,15 @@ func TestThinkingGoesToStandardError(t *testing.T) {
 		t.Errorf("without -thinking: stdout %q, stderr %q, request %.100s", stdout, stderr, c.requests[0])
 	}
 }
+
+// Thinking can repeat what a file or web page said, so nothing in it may
+// control the terminal.
+func TestThinkingCannotControlTheTerminal(t *testing.T) {
+	t.Parallel()
+	c := newCommand(t)
+	c.script(stream(`{"reasoning":"a\u001b[2Jb\rc\nd"}`, `{"content":"Hi"}`) + "data: [DONE]\n\n")
+	_, stderr, _ := c.run("", "-thinking", "-p", "hello")
+	if want := "  | a␛[2Jb␍c\n  | d\n"; !strings.Contains(stderr, want) || strings.ContainsAny(stderr, "\x1b\r") {
+		t.Errorf("printed %q", stderr)
+	}
+}

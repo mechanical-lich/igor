@@ -8,6 +8,7 @@
     "reasoning_effort": "",
     "temperature": null,
     "top_p": null,
+    "extra_body": {},
     "draft_num_predict": null,
     "num_batch": null,
     "keep_alive": "",

@@ -79,6 +79,12 @@ func uncapitalised(s string) string {
 	return string(unicode.ToLower(first)) + s[size:]
 }
 
+// capitalised makes a phrase into a line of its own.
+func capitalised(s string) string {
+	first, size := utf8.DecodeRuneInString(s)
+	return string(unicode.ToUpper(first)) + s[size:]
+}
+
 // turnRule is the text on the line above the input box during a turn, at most w
 // cells wide. below, about lines further down, is kept whatever else has to go.
 func (m *model) turnRule(w int, now time.Time, below string) string {

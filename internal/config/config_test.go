@@ -170,3 +170,36 @@ func TestKeepAliveAndNumBatch(t *testing.T) {
 		}
 	}
 }
+
+func TestExtraBody(t *testing.T) {
+	const provider = `{"data_collection": "deny", "order": ["b", "a"], "n": 12345678901234567890}`
+	cfg, _, err := Load(write(t, `{"model": {"extra_body": {"provider": `+provider+`, "reasoning": {"effort": "low"}}}}`))
+	if err != nil || len(cfg.Model.ExtraBody) != 2 || string(cfg.Model.ExtraBody["provider"]) != provider {
+		t.Errorf("got %s, %v", cfg.Model.ExtraBody, err)
+	}
+	for field, want := range map[string]string{
+		"model": "model.name", "messages": "fills in itself", "tools": "fills in itself", "stream": "fills in itself", "stream_options": "fills in itself",
+		"reasoning_effort": "model.reasoning_effort", "temperature": "model.temperature", "top_p": "model.top_p",
+		"Model": "model.name", "Temperature": "model.temperature", // the same to a server that ignores case
+	} {
+		_, _, err := Load(write(t, `{"model": {"extra_body": {"provider": {}, "`+field+`": null}}}`))
+		if err == nil || !strings.Contains(err.Error(), `"`+field+`"`) || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s should be refused, got %v", field, err)
+		}
+	}
+	if _, _, err := Load(write(t, `{"model": {"api": "ollama", "extra_body": {"provider": {}}}}`)); err == nil || !strings.Contains(err.Error(), `set model.api to "openai"`) {
+		t.Errorf("Ollama's own API should be refused with a hint, got %v", err)
+	}
+	// As in the example config, where there is nothing to misunderstand.
+	for _, empty := range []string{"{}", "null"} {
+		if _, _, err := Load(write(t, `{"model": {"api": "ollama", "extra_body": `+empty+`}}`)); err != nil {
+			t.Errorf("%s: %v", empty, err)
+		}
+	}
+	if _, _, err := Load(write(t, `{"model": {"extra_body": [1]}}`)); err == nil {
+		t.Error("a list should be refused")
+	}
+	if _, _, err := Load("../../igor.example.json"); err != nil {
+		t.Errorf("the example config: %v", err)
+	}
+}

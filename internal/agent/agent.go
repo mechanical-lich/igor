@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"sort"
 	"strings"
 	"time"
@@ -33,8 +34,8 @@ type Observer struct {
 	ToolCall   func(name, args string)
 	ToolResult func(name, result string, failed bool)
 	// Retrying is called when the model server failed and the request is
-	// about to be sent again.
-	Retrying func(attempt int, reason string)
+	// about to be sent again, after a wait. notice says all of that in words.
+	Retrying func(attempt int, wait time.Duration, notice string)
 	// Trimmed is called when the conversation was shortened to fit the
 	// model's context window, with a one-line description of what was cut.
 	Trimmed func(summary string)
@@ -265,10 +266,55 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 }
 
 // maxAttempts is how many times one model request is tried before the turn
-// is given up. retryDelay is the pause before each further attempt.
-const maxAttempts = 3
+// is given up. maxRetryWait is the longest wait a server can ask for between
+// two of them: enough for a limit that counts by the minute, but not so long
+// that igor seems to hang.
+const (
+	maxAttempts  = 3
+	maxRetryWait = time.Minute
+)
 
-var retryDelay = time.Second
+// Variables so that tests need not wait.
+var (
+	retryDelay = time.Second
+	pause      = func(ctx context.Context, wait time.Duration) error {
+		timer := time.NewTimer(wait)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+)
+
+// retryWait is how long to wait after a failed attempt. If the server does not
+// say, it is longer each time, and longer for a rate limit, which takes more
+// than a moment to pass. The random part keeps a chat and a background task that
+// were refused together from coming back together.
+func retryWait(failure *llm.StatusError, attempt int) time.Duration {
+	if failure.RetryAfter > 0 {
+		return failure.RetryAfter
+	}
+	wait := retryDelay * time.Duration(attempt)
+	if failure.RateLimited() {
+		wait *= 5
+	}
+	return wait + time.Duration(rand.Float64()*float64(wait)/2)
+}
+
+// retryNotice tells the user why nothing is happening.
+func retryNotice(failure *llm.StatusError, wait time.Duration) string {
+	in := fmt.Sprintf("trying again in %s: %s", max(wait.Round(time.Second), time.Second), failure)
+	switch {
+	case failure.RateLimited():
+		return "rate limited by the model server, " + in
+	case failure.RetryAfter > 0:
+		return "the model server failed and asked for a wait, " + in
+	}
+	return "the model server failed, trying again: " + failure.Error()
+}
 
 // chat sends one request to the model, trying again if the server fails in
 // a way that another attempt could fix. Without this, one malformed tool
@@ -284,14 +330,18 @@ func (a *Agent) chat(ctx context.Context, messages []llm.Message, step int) (llm
 			return reply, err
 		}
 
-		a.record("retry", map[string]any{"step": step, "attempt": attempt, "error": err.Error()})
-		if a.observer.Retrying != nil {
-			a.observer.Retrying(attempt, err.Error())
+		wait := retryWait(status, attempt)
+		if wait > maxRetryWait {
+			return reply, fmt.Errorf("%w (the server asked for a wait of %s before another attempt, and igor waits %s at most)",
+				err, wait.Round(time.Second), maxRetryWait)
 		}
-		select {
-		case <-time.After(retryDelay * time.Duration(attempt)):
-		case <-ctx.Done():
-			return reply, ctx.Err()
+		notice := retryNotice(status, wait)
+		a.record("retry", map[string]any{"step": step, "attempt": attempt, "error": err.Error(), "notice": notice, "wait_seconds": wait.Seconds()})
+		if a.observer.Retrying != nil {
+			a.observer.Retrying(attempt, wait, notice)
+		}
+		if err := pause(ctx, wait); err != nil {
+			return reply, err
 		}
 	}
 }

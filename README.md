@@ -179,6 +179,7 @@ for the workspace.
     "reasoning_effort": "",
     "temperature": null,
     "top_p": null,
+    "extra_body": {},
     "draft_num_predict": null,
     "num_batch": null,
     "keep_alive": "",
@@ -222,6 +223,7 @@ for the workspace.
 | `model.api_key_env` | Name of the environment variable holding the API key, if one is needed. |
 | `model.reasoning_effort` | For thinking models: `"none"` turns thinking off; other values such as `"low"` or `"high"` depend on the model. Empty uses the model's default. |
 | `model.temperature`, `model.top_p` | How varied the model's output is; lower is more repeatable. Left out or `null` uses the server's defaults. |
+| `model.extra_body` | Further fields for the top level of every request to the model, for options of a server or provider that igor has no setting for. The values are sent exactly as written; see Using OpenRouter for examples. It cannot contain `model`, `messages`, `tools`, `stream` or `stream_options`, which igor fills in, nor `reasoning_effort`, `temperature` or `top_p`, which have settings of their own. Needs `model.api` set to `"openai"`, because Ollama's own API expects options in another place; anything else is an error. |
 | `model.draft_num_predict` | How many tokens the model guesses ahead (speculative decoding). Needs `model.api` set to `"ollama"`; anything else is an error. `0` turns guessing off. The best value depends on the hardware, and too high is slower than none. Left out or `null` uses the model's default. |
 | `model.num_batch` | How many prompt tokens Ollama reads at once. Larger reads long text faster but uses more memory and slows the start of each task, because Ollama reads about one batch of the cached instructions again. The two can cancel out, so measure with `igor-eval` before changing it. Needs `model.api` set to `"ollama"`. Left out or `null` uses the model's default. |
 | `model.keep_alive` | How long Ollama keeps the model loaded after a request: a duration such as `"30m"`, `"0"` to unload at once, or `"-1"` to keep it loaded until the server restarts. A loaded model answers sooner after a break but holds its memory the whole time. Needs `model.api` set to `"ollama"`. Empty uses the server's default, normally 5 minutes. |
@@ -264,6 +266,55 @@ Measure rather than guess: `igor-eval` runs the same tasks under any config
 file and reports average time per run, so two configs can be compared
 directly. See Measuring reliability. Results are only comparable when nothing
 else is using the model server at the same time.
+
+### Using OpenRouter
+
+[OpenRouter](https://openrouter.ai) offers many hosted models behind one
+OpenAI-compatible API. This section follows its documentation; igor has not been
+tested against the live service.
+
+Two things differ in kind from a server of your own:
+
+- **Your data goes to a third party.** Every request sends igor's instructions,
+  your notes, the conversation so far and the contents of any file a tool
+  returned to OpenRouter, and on to the provider that runs the model.
+- **You pay for every token.** That includes scheduled and background prompts,
+  which run with nobody watching. igor has no spending cap, so set one with
+  OpenRouter, for example a credit limit on the key.
+
+```json
+"model": {
+  "api": "openai",
+  "base_url": "https://openrouter.ai/api/v1",
+  "name": "<provider>/<model>",
+  "api_key_env": "OPENROUTER_API_KEY",
+  "context_tokens": 131072,
+  "extra_body": {
+    "provider": {"data_collection": "deny"},
+    "reasoning": {"effort": "low"}
+  }
+}
+```
+
+- `api_key_env` is the name of the environment variable that holds the key, not
+  the key itself. Set it for `igor-server` too.
+- Pick a model that supports tool calling; igor cannot work without it. Set
+  `context_tokens` to that model's context window. As every token read is paid
+  for, a lower value also limits what a long chat costs per request.
+- Remove `draft_num_predict`, `num_batch` and `keep_alive` if you have set them.
+  They are for Ollama only, and igor refuses them with `"api": "openai"`.
+- `provider` controls where requests may go. `{"data_collection": "deny"}` leaves
+  out providers that may keep your data, and `{"zdr": true}` allows only those
+  that promise to retain none.
+- `reasoning` is OpenRouter's own form of the thinking setting: an `effort` of
+  `max`, `xhigh`, `high`, `medium`, `low`, `minimal` or `none`. Use it in place of
+  `model.reasoning_effort`, which igor sends in OpenAI's form, not together with
+  it.
+
+If a server limits how often it may be asked, igor waits as long as the server
+says, or some seconds if it does not say, and tries again, three attempts in all.
+If the server asks for more than a minute, the turn ends with an error that says
+how long. Running out of credit ends the turn at once.
 
 ## The sandbox
 
@@ -644,7 +695,7 @@ first message you send in it. Every entry has a `time` and an `event`:
 | `user` | Your message |
 | `assistant` | The model's reply and any tool calls, with full arguments, plus the server's token counts for the request when it reports them |
 | `tool_result` | The result exactly as the model saw it, and whether the tool failed |
-| `retry` | The model server failed and the request was sent again |
+| `retry` | The model server failed or refused because of a rate limit, and the request is to be sent again; with the reason and how long igor waits first |
 | `trim` | The conversation was shortened to fit the context window, with sizes before and after |
 | `error` | A failed or cancelled turn |
 

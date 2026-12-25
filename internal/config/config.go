@@ -7,8 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
@@ -123,6 +126,11 @@ type Model struct {
 	// values make it more repeatable. Unset leaves the server's own defaults.
 	Temperature *float64 `json:"temperature"`
 	TopP        *float64 `json:"top_p"`
+	// ExtraBody is added to the top level of every chat request, for options of
+	// a server or provider that igor has no setting for. The values are passed
+	// on as they are. It needs API to be APIOpenAI, and cannot hold the fields
+	// igor fills in itself.
+	ExtraBody map[string]json.RawMessage `json:"extra_body"`
 	// DraftNumPredict is how many tokens Ollama guesses ahead with speculative
 	// decoding; 0 turns guessing off. It needs API to be APIOllama. Unset
 	// leaves the model's default.
@@ -142,6 +150,29 @@ type Model struct {
 	// the server: too high and the server silently drops the oldest text,
 	// too low and igor forgets sooner than it needs to. 0 turns trimming off.
 	ContextTokens int `json:"context_tokens"`
+}
+
+// checkExtraBody refuses extra fields that would fight with igor's own. Two
+// values for one field would leave it to the server which of them counts.
+func (m *Model) checkExtraBody() error {
+	if len(m.ExtraBody) == 0 {
+		return nil
+	}
+	if m.API != APIOpenAI {
+		return fmt.Errorf("model.extra_body only works with OpenAI-compatible servers: set model.api to %q, or remove extra_body", APIOpenAI)
+	}
+	for _, name := range slices.Sorted(maps.Keys(m.ExtraBody)) {
+		// Some servers do not tell upper case from lower.
+		switch field := strings.ToLower(name); field {
+		case "model":
+			return fmt.Errorf("model.extra_body cannot contain %q: use the setting model.name instead", name)
+		case "reasoning_effort", "temperature", "top_p":
+			return fmt.Errorf("model.extra_body cannot contain %q: use the setting model.%s instead", name, field)
+		case "messages", "tools", "stream", "stream_options":
+			return fmt.Errorf("model.extra_body cannot contain %q, which igor fills in itself", name)
+		}
+	}
+	return nil
 }
 
 // HTTP controls what plugins may reach over the network.
@@ -296,6 +327,9 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 		if s.set && c.Model.API != APIOllama {
 			return fmt.Errorf("model.%s only works with Ollama's own API: set model.api to %q, or remove %s", s.name, APIOllama, s.name)
 		}
+	}
+	if err := c.Model.checkExtraBody(); err != nil {
+		return err
 	}
 	if d := c.Model.DraftNumPredict; d != nil && *d < 0 {
 		return fmt.Errorf("model.draft_num_predict must not be negative, got %d", *d)

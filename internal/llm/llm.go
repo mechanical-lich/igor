@@ -84,7 +84,10 @@ type OpenAI struct {
 	// Temperature and TopP are sent when set; nil leaves the server's defaults.
 	Temperature *float64
 	TopP        *float64
-	HTTP        *http.Client
+	// ExtraBody holds further fields for the top level of every request, as
+	// JSON. It must not name any that chatRequest has; config checks that.
+	ExtraBody map[string]json.RawMessage
+	HTTP      *http.Client
 }
 
 type chatRequest struct {
@@ -98,6 +101,24 @@ type chatRequest struct {
 	ReasoningEffort string   `json:"reasoning_effort,omitempty"`
 	Temperature     *float64 `json:"temperature,omitempty"`
 	TopP            *float64 `json:"top_p,omitempty"`
+
+	extra map[string]json.RawMessage
+}
+
+// MarshalJSON adds the extra fields after the others, with their values just as
+// they were given.
+func (r chatRequest) MarshalJSON() ([]byte, error) {
+	type fields chatRequest // without this method
+	body, err := json.Marshal(fields(r))
+	if err != nil || len(r.extra) == 0 {
+		return body, err
+	}
+	extra, err := json.Marshal(r.extra)
+	if err != nil {
+		return nil, err
+	}
+	body[len(body)-1] = ','
+	return append(body, extra[1:]...), nil
 }
 
 type chatResponse struct {
@@ -113,17 +134,58 @@ type chatResponse struct {
 }
 
 // reasoning is where servers put a model's thinking. They do not agree on the
-// name, and some send it under both.
+// name, and some send it under more than one.
 type reasoning struct {
-	Reasoning        string `json:"reasoning"`
-	ReasoningContent string `json:"reasoning_content"`
+	Reasoning        string           `json:"reasoning"`
+	ReasoningContent string           `json:"reasoning_content"`
+	ReasoningDetails reasoningDetails `json:"reasoning_details"`
 }
 
+// text returns the thinking under one of its names, so that none of it is there
+// twice.
 func (r reasoning) text() string {
+	if plain := r.plain(); plain != "" {
+		return plain
+	}
+	return strings.Join(r.ReasoningDetails, "\n")
+}
+
+func (r reasoning) plain() string {
 	if r.ReasoningContent != "" {
 		return r.ReasoningContent
 	}
 	return r.Reasoning
+}
+
+// reasoningDetails is the readable text of OpenRouter's list of pieces of
+// thinking. Pieces that are encrypted are not for showing and are left out.
+type reasoningDetails []string
+
+// UnmarshalJSON never fails: thinking is only for show, so a form of it that
+// igor does not know must not cost the reply that it came with.
+func (d *reasoningDetails) UnmarshalJSON(data []byte) error {
+	*d = nil
+	var items []struct {
+		Type    string `json:"type"`
+		Text    string `json:"text"`
+		Summary string `json:"summary"`
+	}
+	if json.Unmarshal(data, &items) != nil {
+		return nil
+	}
+	for _, item := range items {
+		text := ""
+		switch item.Type {
+		case "reasoning.text":
+			text = item.Text
+		case "reasoning.summary":
+			text = item.Summary
+		}
+		if text != "" {
+			*d = append(*d, text)
+		}
+	}
+	return nil
 }
 
 type tokenCounts struct {
@@ -190,6 +252,7 @@ func FromConfig(m config.Model, apiKey string) Client {
 		ReasoningEffort: m.ReasoningEffort,
 		Temperature:     m.Temperature,
 		TopP:            m.TopP,
+		ExtraBody:       m.ExtraBody,
 	}
 }
 
@@ -205,17 +268,18 @@ func (c *OpenAI) request(messages []Message, tools []ToolDef) chatRequest {
 		ReasoningEffort: c.ReasoningEffort,
 		Temperature:     c.Temperature,
 		TopP:            c.TopP,
+		extra:           c.ExtraBody,
 	}
 }
 
 // Chat implements Client.
 func (c *OpenAI) Chat(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
-	data, status, err := post(ctx, c.HTTP, c.endpoint(), c.APIKey, c.request(messages, tools))
+	data, resp, err := post(ctx, c.HTTP, c.endpoint(), c.APIKey, c.request(messages, tools))
 	if err != nil {
 		return Message{}, err
 	}
-	msg, _, err := parseChat(data, status)
-	return msg, err
+	msg, _, err := parseChat(data, resp.StatusCode)
+	return msg, advised(err, resp.Header)
 }
 
 var errNoChoices = errors.New("model response has no choices")
@@ -292,43 +356,14 @@ func send(ctx context.Context, client *http.Client, endpoint, apiKey string, req
 	return resp, nil
 }
 
-// post sends request as JSON and returns the response body and status code.
-func post(ctx context.Context, client *http.Client, endpoint, apiKey string, request any) ([]byte, int, error) {
+// post sends request as JSON and returns the response and its body, which has
+// been read and closed.
+func post(ctx context.Context, client *http.Client, endpoint, apiKey string, request any) ([]byte, *http.Response, error) {
 	resp, err := send(ctx, client, endpoint, apiKey, request)
 	if err != nil {
-		return nil, 0, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close()
 	data, err := readAll(resp.Body)
-	return data, resp.StatusCode, err
-}
-
-// StatusError is a failure reported by the model server.
-type StatusError struct {
-	// Code is the status code. It is 0 if the server had already answered with
-	// a success and then failed, without giving a code, while replying.
-	Code   int
-	Detail string
-}
-
-func (e *StatusError) Error() string {
-	if e.Code == 0 {
-		return "model reply failed: " + e.Detail
-	}
-	return fmt.Sprintf("model returned status %d: %s", e.Code, e.Detail)
-}
-
-// Retryable reports whether sending the same request again could succeed.
-// A 5xx status means the server failed, not that the request was wrong. A
-// common cause with local models is the model writing a tool call the server
-// cannot parse; since output varies from one attempt to the next, a second
-// try usually produces a valid one.
-func (e *StatusError) Retryable() bool { return e.Code == 0 || e.Code >= 500 }
-
-// statusError reports a failed request, keeping only the start of a long body.
-func statusError(status int, detail string) error {
-	if len(detail) > 500 {
-		detail = detail[:500] + "..."
-	}
-	return &StatusError{Code: status, Detail: detail}
+	return data, resp, err
 }

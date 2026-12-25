@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -65,6 +66,11 @@ func run() error {
 	}
 	fmt.Fprintf(os.Stderr, "Model %s at %s, reasoning effort: %s, tool output limit: %d\n",
 		cfg.Model.Name, cfg.Model.BaseURL, effort, cfg.Limits.MaxToolOutput)
+	if len(cfg.Model.ExtraBody) > 0 {
+		// It can hold the reasoning effort too, in a provider's own form.
+		extra, _ := json.Marshal(cfg.Model.ExtraBody)
+		fmt.Fprintf(os.Stderr, "Extra request fields: %s\n", extra)
+	}
 	if *without != "" {
 		fmt.Fprintf(os.Stderr, "Hidden built-in tools: %s\n", *without)
 	}

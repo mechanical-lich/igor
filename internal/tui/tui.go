@@ -393,8 +393,9 @@ func (m *model) turnEvent(msg turnMsg) tea.Cmd {
 		m.say(itemNotice, "The conversation was trimmed to fit the model's memory: "+e.Text)
 	case app.Retrying:
 		m.discardReply()
-		m.progress.doing, m.progress.heard = waiting, time.Now()
-		m.say(itemNotice, "The model server failed, trying again: "+oneLine(e.Text))
+		// The model is not doing anything until the wait is over.
+		m.progress.doing, m.progress.heard = waiting, time.Now().Add(e.Wait)
+		m.say(itemNotice, capitalised(oneLine(e.Text)))
 	case app.SaveFailed:
 		m.say(itemError, "This chat could not be saved: "+e.Err.Error())
 	case app.Answer:

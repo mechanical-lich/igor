@@ -23,7 +23,7 @@ const (
 	ToolCall    EventKind = iota // igor is about to run the tool Name with the arguments in Text
 	ToolResult                   // the tool Name returned Text; Failed says whether it went wrong
 	Trimmed                      // the conversation was shortened to fit; Text says what was cut
-	Retrying                     // the model server failed, for the reason in Text, and is being tried again
+	Retrying                     // the model server failed and is to be tried again after Wait, as Text says in words
 	SaveFailed                   // the turn worked but the chat could not be saved; see Err
 	Answer                       // the turn is over and Text is igor's answer
 	TurnFailed                   // the turn is over without an answer; see Err
@@ -48,6 +48,7 @@ type Event struct {
 	Step   int
 	Failed bool
 	Err    error
+	Wait   time.Duration
 }
 
 // ErrBusy means a chat is in the middle of a turn.
@@ -134,9 +135,9 @@ func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
 			report(Event{Kind: ToolResult, Name: name, Text: result, Failed: failed})
 		},
 		Trimmed: func(summary string) { report(Event{Kind: Trimmed, Text: summary}) },
-		Retrying: func(_ int, reason string) {
+		Retrying: func(_ int, wait time.Duration, notice string) {
 			s.coming = comingCall{}
-			report(Event{Kind: Retrying, Text: reason})
+			report(Event{Kind: Retrying, Text: notice, Wait: wait})
 		},
 	}
 	if a.streaming {

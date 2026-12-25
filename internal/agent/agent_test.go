@@ -513,7 +513,7 @@ func TestServerFailuresAreRetried(t *testing.T) {
 	rec := &memoryRecorder{}
 	ag.SetRecorder(rec)
 	var notices []int
-	ag.observer.Retrying = func(attempt int, _ string) { notices = append(notices, attempt) }
+	ag.observer.Retrying = func(attempt int, _ time.Duration, _ string) { notices = append(notices, attempt) }
 
 	answer, err := ag.Send(context.Background(), "go")
 	if err != nil || answer != "done" {

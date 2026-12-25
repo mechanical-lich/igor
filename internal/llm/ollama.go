@@ -105,11 +105,12 @@ func (c *Ollama) request(messages []Message, tools []ToolDef) ollamaRequest {
 
 // Chat implements Client.
 func (c *Ollama) Chat(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
-	data, status, err := post(ctx, c.HTTP, c.endpoint(), c.APIKey, c.request(messages, tools))
+	data, resp, err := post(ctx, c.HTTP, c.endpoint(), c.APIKey, c.request(messages, tools))
 	if err != nil {
 		return Message{}, err
 	}
-	return parseOllama(data, status)
+	msg, err := parseOllama(data, resp.StatusCode)
+	return msg, advised(err, resp.Header)
 }
 
 // parseOllama reads a whole reply.

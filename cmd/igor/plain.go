@@ -59,7 +59,7 @@ func (p *progressPrinter) print(e app.Event) {
 	case app.Trimmed:
 		fmt.Fprintf(p.out, "  (conversation trimmed to fit the model's memory, %s)\n", e.Text)
 	case app.Retrying:
-		fmt.Fprintf(p.out, "  (the model server failed, trying again: %s)\n", oneLine(e.Text, 160))
+		fmt.Fprintf(p.out, "  (%s)\n", oneLine(e.Text, 240))
 	case app.SaveFailed:
 		fmt.Fprintln(p.out, "warning: could not save this chat:", e.Err)
 	}
@@ -70,7 +70,7 @@ func (p *progressPrinter) think(text string) {
 	if !p.showThinking {
 		return
 	}
-	for _, line := range strings.SplitAfter(text, "\n") {
+	for _, line := range strings.SplitAfter(safetext.Clean(text), "\n") {
 		if !p.midLine {
 			if strings.TrimSpace(line) == "" {
 				continue
