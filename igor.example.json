@@ -9,6 +9,8 @@
     "temperature": null,
     "top_p": null,
     "draft_num_predict": null,
+    "num_batch": null,
+    "keep_alive": "",
     "context_tokens": 32768
   },
   "http": {

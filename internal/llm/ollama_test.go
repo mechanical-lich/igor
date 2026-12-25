@@ -109,3 +109,37 @@ func TestOllamaErrorStatus(t *testing.T) {
 		t.Errorf("expected the server's message, got %v", err)
 	}
 }
+
+func TestOllamaSendsBatchAndKeepAlive(t *testing.T) {
+	var raw map[string]any
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw = nil
+		json.NewDecoder(r.Body).Decode(&raw)
+		w.Write([]byte(`{"message":{"role":"assistant","content":"hi"}}`))
+	}))
+	defer srv.Close()
+
+	batch := 2048
+	for keep, want := range map[string]any{"30m": "30m", "0": 0.0, "-1": -1.0} {
+		client := FromConfig(config.Model{API: config.APIOllama, BaseURL: srv.URL, NumBatch: &batch, KeepAlive: keep}, "")
+		if _, err := client.Chat(context.Background(), nil, nil); err != nil {
+			t.Fatal(err)
+		}
+		if got, ok := raw["keep_alive"]; !ok || got != want {
+			t.Errorf("keep_alive %q sent as %v (present %v), want %v", keep, got, ok, want)
+		}
+		if got := raw["options"].(map[string]any)["num_batch"]; got != 2048.0 {
+			t.Errorf("num_batch sent as %v", got)
+		}
+	}
+
+	if _, err := (&Ollama{BaseURL: srv.URL}).Chat(context.Background(), nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := raw["keep_alive"]; ok {
+		t.Error("keep_alive should be omitted when unset")
+	}
+	if _, ok := raw["options"].(map[string]any)["num_batch"]; ok {
+		t.Error("num_batch should be omitted when unset")
+	}
+}
