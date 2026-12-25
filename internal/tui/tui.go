@@ -71,14 +71,16 @@ type model struct {
 	turn      *app.Turn
 	turnBegan time.Time
 	stopping  bool
+	progress  progress
 	afterTurn func() tea.Cmd // what to do once it has ended
 
-	title     string // of the chat; the turn's goroutine may be writing the original
-	items     []*item
-	top       int // first line of the transcript on the screen
-	following bool
-	browsing  bool // choosing a step to open, rather than typing
-	step      int  // the chosen one
+	title        string // of the chat; the turn's goroutine may be writing the original
+	items        []*item
+	showThinking bool
+	top          int // first line of the transcript on the screen
+	following    bool
+	browsing     bool // choosing a step to open, rather than typing
+	step         int  // the chosen one
 
 	input     textarea.Model
 	typed     []string // earlier messages, oldest first
@@ -119,19 +121,21 @@ type (
 // Run opens the interface on the chat that open returns, and returns when the
 // user quits. By then the turn in progress has been stopped and the terminal is
 // as it was.
-func Run(a *app.App, open func() (*app.Session, error), configPath string) error {
-	return run(a, open, configPath, os.Stderr)
+func Run(a *app.App, open func() (*app.Session, error), configPath string, showThinking bool) error {
+	return run(a, open, configPath, showThinking, os.Stderr)
 }
 
-func run(a *app.App, open func() (*app.Session, error), configPath string, out io.Writer, options ...tea.ProgramOption) error {
+func run(a *app.App, open func() (*app.Session, error), configPath string, showThinking bool, out io.Writer, options ...tea.ProgramOption) error {
 	approver := &approver{questions: make(chan question)}
 	a.SetApprover(approver)
+	a.SetStreaming(true)
 	session, err := open()
 	if err != nil {
 		return err
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m := newModel(ctx, a, session, approver)
+	m.showThinking = showThinking
 	if !a.ConfigFound() {
 		m.say(itemNotice, "No "+configPath+" found; using defaults.")
 	}
@@ -342,7 +346,7 @@ func (m *model) send() tea.Cmd {
 		m.complain(err)
 		return nil
 	}
-	m.turn, m.turnBegan, m.stopping = turn, time.Now(), false
+	m.turn, m.turnBegan, m.stopping, m.progress = turn, time.Now(), false, progress{heard: time.Now()}
 	m.say(itemUser, text)
 	m.typed = append(m.typed, text)
 	m.typedAt, m.unsent = len(m.typed), ""
@@ -364,8 +368,21 @@ func (m *model) turnEvent(msg turnMsg) tea.Cmd {
 	}
 	e := msg.event
 	switch e.Kind {
+	case app.StepStarted:
+		m.progress = progress{step: e.Step, heard: time.Now()}
+	case app.Thinking:
+		m.addThinking(e.Text)
+		return followSlowly(msg.turn)
+	case app.Writing:
+		m.addDraft(e.Text)
+		return followSlowly(msg.turn)
+	case app.Preparing:
+		m.progress.doing, m.progress.action = preparing, uncapitalised(oneLine(e.Label))
+	case app.Said:
+		m.settle(itemRemark, e.Text)
 	case app.ToolCall:
-		m.items = append(m.items, &item{kind: itemStep, name: e.Name, args: e.Text})
+		m.progress.doing, m.progress.action = running, uncapitalised(oneLine(e.Label))
+		m.items = append(m.items, &item{kind: itemStep, label: e.Label, name: e.Name, args: e.Text})
 	case app.ToolResult:
 		// Tools run one at a time, so this belongs to the last call.
 		if last := m.nextStep(len(m.items), -1); last >= 0 {
@@ -375,16 +392,20 @@ func (m *model) turnEvent(msg turnMsg) tea.Cmd {
 	case app.Trimmed:
 		m.say(itemNotice, "The conversation was trimmed to fit the model's memory: "+e.Text)
 	case app.Retrying:
+		m.discardReply()
+		m.progress.doing, m.progress.heard = waiting, time.Now()
 		m.say(itemNotice, "The model server failed, trying again: "+oneLine(e.Text))
 	case app.SaveFailed:
 		m.say(itemError, "This chat could not be saved: "+e.Err.Error())
 	case app.Answer:
-		m.say(itemAnswer, e.Text)
+		m.settle(itemAnswer, e.Text)
 		return m.turnEnded()
 	case app.TurnFailed:
 		if errors.Is(e.Err, context.Canceled) {
+			// What is there of an answer stays, since the user may want it.
 			m.say(itemNotice, "Stopped. igor will not remember this message. The Up key brings it back.")
 		} else {
+			m.discardReply()
 			m.say(itemError, "Error: "+e.Err.Error())
 		}
 		return m.turnEnded()
@@ -597,6 +618,9 @@ func (m *model) chatKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	case "pgdown":
 		m.scroll(page)
+		return nil
+	case "ctrl+r":
+		m.toggleThinking()
 		return nil
 	case "ctrl+o":
 		if m.browsing = !m.browsing; m.browsing {

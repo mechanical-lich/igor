@@ -66,14 +66,21 @@ type ollamaToolCall struct {
 }
 
 type ollamaResponse struct {
-	Message         *ollamaMessage `json:"message"`
-	PromptEvalCount int            `json:"prompt_eval_count"`
-	EvalCount       int            `json:"eval_count"`
-	Error           string         `json:"error"`
+	Message *struct {
+		ollamaMessage
+		Thinking string `json:"thinking"`
+	} `json:"message"`
+	Done            *bool  `json:"done"` // false in every piece of a stream but the last
+	PromptEvalCount int    `json:"prompt_eval_count"`
+	EvalCount       int    `json:"eval_count"`
+	Error           string `json:"error"`
 }
 
-// Chat implements Client.
-func (c *Ollama) Chat(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
+func (c *Ollama) endpoint() string {
+	return strings.TrimSuffix(strings.TrimRight(c.BaseURL, "/"), "/v1") + "/api/chat"
+}
+
+func (c *Ollama) request(messages []Message, tools []ToolDef) ollamaRequest {
 	request := ollamaRequest{
 		Model:    c.Model,
 		Messages: toOllama(messages),
@@ -93,16 +100,23 @@ func (c *Ollama) Chat(ctx context.Context, messages []Message, tools []ToolDef) 
 	default:
 		request.Think = c.ReasoningEffort
 	}
+	return request
+}
 
-	root := strings.TrimSuffix(strings.TrimRight(c.BaseURL, "/"), "/v1")
-	data, status, err := post(ctx, c.HTTP, root+"/api/chat", c.APIKey, request)
+// Chat implements Client.
+func (c *Ollama) Chat(ctx context.Context, messages []Message, tools []ToolDef) (Message, error) {
+	data, status, err := post(ctx, c.HTTP, c.endpoint(), c.APIKey, c.request(messages, tools))
 	if err != nil {
 		return Message{}, err
 	}
+	return parseOllama(data, status)
+}
 
+// parseOllama reads a whole reply.
+func parseOllama(data []byte, status int) (Message, error) {
 	var parsed ollamaResponse
 	jsonErr := json.Unmarshal(data, &parsed)
-	if status < 200 || status > 299 {
+	if !succeeded(status) {
 		detail := parsed.Error
 		if jsonErr != nil || detail == "" {
 			detail = strings.TrimSpace(string(data))
@@ -110,32 +124,33 @@ func (c *Ollama) Chat(ctx context.Context, messages []Message, tools []ToolDef) 
 		return Message{}, statusError(status, detail)
 	}
 	if jsonErr != nil {
-		return Message{}, fmt.Errorf("model response is not valid JSON: %w", jsonErr)
+		return Message{}, notJSON(jsonErr)
 	}
-	if parsed.Error != "" {
-		return Message{}, fmt.Errorf("model returned an error: %s", parsed.Error)
+	return parsed.toMessage()
+}
+
+func (r *ollamaResponse) toMessage() (Message, error) {
+	if r.Error != "" {
+		return Message{}, statusError(0, r.Error)
 	}
-	if parsed.Message == nil {
+	if r.Message == nil {
 		return Message{}, fmt.Errorf("model response has no message")
 	}
 
-	msg := Message{Role: RoleAssistant, Content: parsed.Message.Content}
-	for i, call := range parsed.Message.ToolCalls {
-		id := call.ID
-		if id == "" {
-			id = fmt.Sprintf("call_%d", i)
-		}
+	msg := Message{Role: RoleAssistant, Content: r.Message.Content}
+	for _, call := range r.Message.ToolCalls {
 		args := string(call.Function.Arguments)
 		if args == "" || args == "null" {
 			args = "{}"
 		}
 		msg.ToolCalls = append(msg.ToolCalls, ToolCall{
-			ID: id, Type: "function",
+			ID:       call.ID,
 			Function: FunctionCall{Name: call.Function.Name, Arguments: args},
 		})
 	}
-	if parsed.PromptEvalCount > 0 {
-		msg.Usage = &Usage{PromptTokens: parsed.PromptEvalCount, CompletionTokens: parsed.EvalCount}
+	msg.ToolCalls = fillIn(msg.ToolCalls)
+	if r.PromptEvalCount > 0 {
+		msg.Usage = &Usage{PromptTokens: r.PromptEvalCount, CompletionTokens: r.EvalCount}
 	}
 	return msg, nil
 }

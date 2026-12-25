@@ -53,16 +53,21 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
 | `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `./igor -unpause <id>` | Resume a paused schedule. |
+| `./igor -thinking` | Show the model's thinking as well. Goes with any kind of chat and with `-p`. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
 
-While a turn runs, each tool call and its result are shown as `->` and `<-`
-lines. Every chat is saved after each turn and can be continued later; see Chats
+While a turn runs, each step igor takes is shown in words, such as
+`-> Writing plugin haiku_writer`, with its result on a `<-` line below. Writing a
+plugin again is `Changing plugin haiku_writer`, or `Fixing plugin haiku_writer`
+if it had failed to load or run earlier in the turn. Every chat is saved after each turn and can be continued later; see Chats
 and notes.
 
 `-resume` and `-chat` work with the screen, with `-plain` and with `-p`. The
 line-by-line chat is also what you get when input or output is not a terminal,
 so piping into igor works, and when `TERM` is `dumb`. It writes the answers to
-standard output and everything else to standard error.
+standard output and everything else to standard error: the steps, what the model
+says alongside them and, with `-thinking`, its thinking on lines that start with
+`|`. An answer is printed once, when it is complete.
 
 ## The screen
 
@@ -73,7 +78,7 @@ move between the views:
 
 | View | What it is for |
 |---|---|
-| Chat | Talk to igor. Tool steps appear as they happen, one line each. |
+| Chat | Talk to igor. Steps appear as they happen, one line each, and the answer as it is written. |
 | Chats | Your saved chats, most recently used first. Type to find one by its title. Open or delete one, or start another with New chat at the top. |
 | Tasks | Background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
 | Schedules | What is set to run, repeatedly or once. When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. The chosen one also shows the start of its latest output. |
@@ -97,9 +102,34 @@ up by itself.
 | Ctrl-J, Alt-Enter or Shift-Enter | New line in the message. Shift-Enter works only in some terminals |
 | Up, Down | Earlier and later messages, or move in a list |
 | Page Up, Page Down | Scroll |
-| Ctrl-O | Choose a tool step with Up and Down; Enter opens it to show everything, `a` opens all |
+| Ctrl-O | Choose a tool step with Up and Down; Enter opens it to show the tool's name, its arguments and its result in full, `a` opens all |
+| Ctrl-R | Show or hide the model's thinking |
 | `x` or Ctrl-X | Delete a note, cancel a task or remove a schedule, after asking. In Chats, Ctrl-X only |
 | `r` | Resume a paused schedule |
+
+While igor works, the line above the input box says which step it is on, what it
+is doing and how long the whole turn has taken so far, for example `step 3,
+writing plugin haiku_writer, 41s. Esc stops it.` A step is one request to the
+model and the tools it asks for. igor can be waiting for the model, thinking,
+answering, preparing the next action or running a tool.
+
+Some servers, Ollama included, send nothing at all while the model is writing a
+tool call, and then the whole call at once. When a plugin is being written that
+can take many seconds. igor cannot know which tool or plugin it will be, so after
+a pause in the middle of a reply it says `preparing the next action (probably
+writing code)`, or `probably writing code` where there is less room. With a server that does send tool calls as they are written, it
+gives the name as soon as that has arrived.
+
+If the model does not say or think anything before the call, there is no reply to
+go by. After 5 seconds without one, `waiting for the model` becomes `waiting for
+the model (it may be writing code)`, or `waiting (may be writing code)` where
+there is less room. The model may also still be reading the conversation; igor
+cannot tell the two apart.
+
+Thinking is hidden until you press Ctrl-R, or start igor with `-thinking`. Only
+some models think, and not every server passes it on. It is there only to be
+looked at: igor does not send it back to the model or save it, so it is gone when
+you open the chat again.
 
 A stopped or failed turn is not remembered by igor, and the Up key brings the
 message back so you can change it. Opening another chat while igor is working
@@ -685,7 +715,7 @@ text of the answer only, so a model that guesses the right number passes.
 | `internal/app` | igor without a face: what both kinds of chat and the flags are built on |
 | `internal/tui` | The screen, built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) |
 | `internal/agent` | The core loop and the system prompt |
-| `internal/llm` | Chat model client |
+| `internal/llm` | Chat model client, with and without streaming |
 | `internal/plugin` | Plugin loading and execution; built-in plugins in `builtin/` |
 | `internal/svgpng` | SVG to PNG conversion |
 | `internal/sandbox` | File and HTTP functions exposed to plugins |
@@ -708,7 +738,8 @@ The tests use a scripted stand-in for the model, so they need no network.
 
 ## Known limits
 
-- Replies are not streamed; the answer appears when the model finishes.
+- With Ollama and some other servers, igor cannot show which plugin is being written until the model has finished writing it. See The screen.
+- The line-by-line chat and `-p` print the answer when it is complete, not as it is written.
 - Finding a chat searches titles, not what was said in it.
 - Notes are only written when you ask. igor does not decide for itself what is worth remembering.
 - Trimming summarises removed turns mechanically, from your message and igor's final answer; it does not ask the model to write a summary.

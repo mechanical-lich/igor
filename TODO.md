@@ -67,7 +67,7 @@ The first version of the full-screen interface is done. Left for later:
 
 - Mouse support: scrolling with the wheel and clicking a view. Many terminals send the wheel as Up and Down, which goes through earlier messages in the Chat view
 - Searching what was said in saved chats, not only their titles, and renaming a chat
-- Showing what the model says alongside a tool call. Neither kind of chat does, though it is in the session log
+- ~~Showing what the model says alongside a tool call~~ done, in both kinds of chat
 - Copying an answer to the clipboard, and opening a session log from the Tasks view
 - Fuller Markdown, such as tables that line up. The renderer that was tried drops text that looks like HTML
 - Keeping the history of typed messages from one chat to the next
@@ -78,5 +78,5 @@ The first version of the full-screen interface is done. Left for later:
 - Random numbers in plugins: the model wrote `rnd` without parentheses, got "undefined variable", wrongly concluded that random numbers were unavailable and worked around it with the clock. Show the call as `rnd()` in the language notes, or make the error suggest it
 - ~~Switching chats from inside a running session~~ done: the full-screen interface. See "The screen" in the README
 - ~~Line editing and history~~ done, on the screen. The line-by-line chat has neither
-- Streaming replies: show the answer as the model writes it. `llm.Client.Chat` returns a whole message today
+- ~~Streaming replies~~ done, on the screen: the answer as it is written, the current step and, with Ctrl-R, the model's thinking. The line-by-line chat streams only the thinking, with `-thinking`. Still open: naming the plugin while it is being written on servers that send a tool call only when it is complete, as Ollama does
 - Let igor save notes on its own initiative, once there is a way to review them (today notes are only written when the user asks)

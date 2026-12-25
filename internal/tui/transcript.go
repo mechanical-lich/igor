@@ -3,6 +3,7 @@ package tui
 import (
 	"strings"
 
+	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/llm"
 )
 
@@ -11,7 +12,9 @@ type itemKind int
 const (
 	itemUser itemKind = iota
 	itemAnswer
-	itemStep // a tool call and its result
+	itemStep     // a tool call and its result
+	itemRemark   // what the model said alongside the tool calls that follow
+	itemThinking // shown only if the user wants it, and never saved
 	itemNotice
 	itemError
 )
@@ -21,7 +24,8 @@ type item struct {
 	kind itemKind
 	text string
 
-	// For itemStep.
+	// For itemStep. The label is what it does in words.
+	label                  string
 	name, args, result     string
 	finished, failed, open bool
 
@@ -33,6 +37,11 @@ type item struct {
 type drawnAs struct {
 	width                     int
 	finished, open, on, valid bool
+}
+
+// set changes the text, and has it laid out again.
+func (it *item) set(kind itemKind, text string) {
+	it.kind, it.text, it.drawn = kind, text, drawnAs{}
 }
 
 // render lays the item out. on says that it is the selected step.
@@ -51,6 +60,10 @@ func (it *item) layOut(w int, on bool) []string {
 		return append([]string{""}, styleAll(indent(wrap(clean(it.text), w-2), "> ", "  "), bold)...)
 	case itemAnswer:
 		return append([]string{""}, markdown(it.text, w)...)
+	case itemRemark:
+		return append([]string{""}, styleAll(indent(wrap(clean(strings.TrimSpace(it.text)), w-2), "  ", "  "), faint)...)
+	case itemThinking:
+		return append([]string{""}, styleAll(indent(wrap(clean(strings.TrimSpace(it.text)), w-4), "  │ ", "  │ "), faint)...)
 	case itemNotice:
 		return append([]string{""}, styleAll(wrap(clean(it.text), w), faint)...)
 	case itemError:
@@ -69,13 +82,14 @@ func (it *item) layOut(w int, on bool) []string {
 		}
 	}
 	if !it.open {
-		lines := []string{style.Render(fit(mark+"-> "+oneLine(it.name)+" "+oneLine(it.args), w))}
+		lines := []string{style.Render(fit(mark+"-> "+oneLine(it.label), w))}
 		if it.finished {
 			lines = append(lines, resultStyle.Render(fit("  "+arrow+oneLine(it.result), w)))
 		}
 		return lines
 	}
-	lines := []string{style.Render(fit(mark+"-> "+oneLine(it.name), w))}
+	lines := []string{style.Render(fit(mark+"-> "+oneLine(it.label), w))}
+	lines = append(lines, indent(wrapExact("tool: "+oneLine(it.name), w-5), "     ", "     ")...)
 	lines = append(lines, indent(wrapExact(clean(arguments(it.args)), w-5), "     ", "     ")...)
 	if it.finished {
 		lines = append(lines, resultStyle.Render("  "+strings.TrimSpace(arrow)))
@@ -87,6 +101,8 @@ func (it *item) layOut(w int, on bool) []string {
 // transcriptOf rebuilds the transcript of a saved chat, and lists what the user
 // typed in it.
 func transcriptOf(messages []llm.Message) (items []*item, typed []string) {
+	var names app.StepNames
+	labels := names.Replay(messages)
 	waiting := map[string]*item{}
 	for i, m := range messages {
 		switch m.Role {
@@ -108,8 +124,13 @@ func transcriptOf(messages []llm.Message) (items []*item, typed []string) {
 				items = append(items, &item{kind: itemAnswer, text: m.Content})
 				continue
 			}
+			if strings.TrimSpace(m.Content) != "" {
+				items = append(items, &item{kind: itemRemark, text: m.Content})
+			}
 			for _, call := range m.ToolCalls {
-				step := &item{kind: itemStep, name: call.Function.Name, args: call.Function.Arguments}
+				label := labels[0]
+				labels = labels[1:]
+				step := &item{kind: itemStep, label: label, name: call.Function.Name, args: call.Function.Arguments}
 				waiting[call.ID] = step
 				items = append(items, step)
 			}
@@ -121,12 +142,18 @@ func transcriptOf(messages []llm.Message) (items []*item, typed []string) {
 // layOutTranscript returns every line of the transcript, and which of them
 // belong to the selected step.
 func (m *model) layOutTranscript(w int) (lines []string, from, to int) {
+	above := itemStep // the kind of the entry before, of those that are shown
 	for i, it := range m.items {
+		if it.kind == itemThinking && !m.showThinking {
+			continue
+		}
 		on := m.browsing && i == m.step
-		// A gap before the first of a run of steps, but not within one.
-		if it.kind == itemStep && i > 0 && m.items[i-1].kind != itemStep {
+		// A gap before the first of a run of steps, but not within one, nor
+		// between them and what the model said about them.
+		if it.kind == itemStep && above != itemStep && above != itemRemark {
 			lines = append(lines, "")
 		}
+		above = it.kind
 		if on {
 			from = len(lines)
 		}
