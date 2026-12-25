@@ -128,7 +128,8 @@ func (s *Session) ID() string { return s.chat.ID }
 // Resumed reports whether this is an earlier chat being continued.
 func (s *Session) Resumed() bool { return s.resumed }
 
-// Saved returns the chat as it was last saved. Do not call it during a turn.
+// Saved returns the chat as it was last saved. A turn changes it, so do not call
+// it, or look at what it returned, while one is running.
 func (s *Session) Saved() *chat.Chat { return s.chat }
 
 // ContextUse estimates how many tokens of the model's context window the chat

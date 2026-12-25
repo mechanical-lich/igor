@@ -225,6 +225,7 @@ type Overview struct {
 	Unseen        int
 	Notes         []string
 	ServerRunning bool
+	ServerState   string // the same in a sentence
 	// Err is set if any part could not be read. The rest is still filled in.
 	Err error
 }
@@ -233,7 +234,8 @@ type Overview struct {
 // any time, so a front end that stays open calls this about once a second. It
 // is safe to call during a turn.
 func (a *App) Overview() Overview {
-	o := Overview{Inbox: &tasks.Inbox{}, ServerRunning: a.ServerRunning()}
+	running := a.ServerRunning()
+	o := Overview{Inbox: &tasks.Inbox{}, ServerRunning: running, ServerState: agent.ServerState(running, a.cfg.Tasks)}
 	var chatErr, inboxErr, unseenErr, noteErr error
 	o.Chats, chatErr = a.chats.Summaries()
 	o.Tasks = a.tasks.Tasks()

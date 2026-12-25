@@ -34,6 +34,7 @@ func run() error {
 	cancelID := flag.String("cancel", "", "cancel the task, or remove the schedule, with this id and exit")
 	showInbox := flag.Bool("inbox", false, "show what happened since the last chat, and paused schedules, and exit")
 	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
+	plain := flag.Bool("plain", false, "chat line by line instead of using the whole screen")
 	flag.Parse()
 
 	a, err := app.Open(*configPath)
@@ -73,7 +74,10 @@ func run() error {
 	if *prompt != "" {
 		return onePrompt(open, *prompt)
 	}
-	return plainChat(a, open, *configPath)
+	if *plain || !canDraw() {
+		return plainChat(a, open, *configPath)
+	}
+	return fullScreenChat(a, open, *configPath)
 }
 
 func say(said string, err error) error {
