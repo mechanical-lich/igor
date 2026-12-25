@@ -26,13 +26,13 @@ func (s *Store) Listing() string {
 		for _, sch := range schedules {
 			next := "paused"
 			if !sch.Paused {
-				next = s.nextRun(sch)
+				next = s.NextRunText(sch)
 			}
 			last := string(sch.LastStatus)
 			if last == "" {
 				last = "-"
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, sch.InWords(), next, sch.Runs, last, OneLine(sch.name(), 60))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, sch.InWords(), next, sch.Runs, last, OneLine(sch.Name(), 60))
 		}
 		w.Flush()
 		for _, sch := range schedules {
@@ -67,7 +67,7 @@ func (s *Store) Listing() string {
 			outcome = t.Result
 		}
 		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.Kind,
-			OneLine(t.name(), 40), OneLine(outcome, 60))
+			OneLine(t.Name(), 40), OneLine(outcome, 60))
 	}
 	w.Flush()
 	if hidden > 0 {
@@ -103,8 +103,8 @@ func (s *Store) when(t time.Time) string {
 	return t.In(s.now().Location()).Format("Mon 2006-01-02 15:04:05")
 }
 
-// nextRun describes when an active schedule runs next.
-func (s *Store) nextRun(sch *Schedule) string {
+// NextRunText describes when an active schedule runs next.
+func (s *Store) NextRunText(sch *Schedule) string {
 	now := s.now()
 	// Due already, unless it is a new file with a time of day, which waits
 	// for that time to come round.
@@ -173,7 +173,7 @@ func (s *Store) scheduleDetails(sch *Schedule) string {
 	if sch.Paused {
 		line(&b, "Paused", "%s", sch.PausedReason)
 	} else {
-		line(&b, "Next run", "%s", s.nextRun(sch))
+		line(&b, "Next run", "%s", s.NextRunText(sch))
 	}
 	line(&b, "Created", "%s", s.when(sch.Created))
 	inARow := ""

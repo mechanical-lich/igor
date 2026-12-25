@@ -36,6 +36,10 @@ type RunCount struct {
 type Inbox struct {
 	sections []string
 	upTo     Seen
+	// News is how many things happened: schedules that ran and background
+	// tasks that finished. Paused is how many schedules are paused, which are
+	// listed however long ago the user was told.
+	News, Paused int
 }
 
 // Empty reports whether there is nothing to tell the user.
@@ -100,6 +104,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			continue
 		}
 		if t.ScheduleID == "" {
+			in.News++
 			background = append(background, "  "+s.backgroundLine(t))
 		} else if t.Status == Failed {
 			lastFailure[t.ScheduleID] = t
@@ -115,6 +120,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			count.Failed -= before.Failed
 		} // otherwise the file was edited and its counts started again
 		if count.Total > 0 {
+			in.News++
 			ran = append(ran, "  "+s.runsLine(sch, count))
 			if t := lastFailure[sch.ID]; t != nil {
 				ran = append(ran, fmt.Sprintf("    last failure %s (%s): %s", s.Show(t.Finished), t.ID, OneLine(t.Error, 200)))
@@ -125,7 +131,8 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			if reason == "" {
 				reason = "no reason was recorded"
 			}
-			paused = append(paused, fmt.Sprintf("  %s (%s): %s\n    Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.name(), 60), sch.ID, reason, sch.ID))
+			in.Paused++
+			paused = append(paused, fmt.Sprintf("  %s (%s): %s\n    Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.Name(), 60), sch.ID, reason, sch.ID))
 		}
 	}
 
@@ -157,7 +164,7 @@ func (s *Store) runsLine(sch *Schedule, count RunCount) string {
 	if !sch.LastRun.IsZero() {
 		last = ", last on " + s.Show(sch.LastRun)
 	}
-	return fmt.Sprintf("%s (%s, %s): %s, %s%s", OneLine(sch.name(), 60), sch.ID, sch.InWords(), runs, failed, last)
+	return fmt.Sprintf("%s (%s, %s): %s, %s%s", OneLine(sch.Name(), 60), sch.ID, sch.InWords(), runs, failed, last)
 }
 
 func (s *Store) backgroundLine(t *Task) string {
@@ -168,7 +175,7 @@ func (s *Store) backgroundLine(t *Task) string {
 	if text = OneLine(text, 200); text != "" {
 		text = ": " + text
 	}
-	return fmt.Sprintf("%s (%s) %s on %s%s", OneLine(t.name(), 60), t.ID, outcome, s.Show(t.Finished), text)
+	return fmt.Sprintf("%s (%s) %s on %s%s", OneLine(t.Name(), 60), t.ID, outcome, s.Show(t.Finished), text)
 }
 
 // unseen reports whether a task's outcome is news to the user.

@@ -117,8 +117,8 @@ func (w *Work) ArgsText() string {
 	return b.String()
 }
 
-// name is the title if the work has one, and otherwise what it does.
-func (w *Work) name() string {
+// Name is the title if the work has one, and otherwise what it does.
+func (w *Work) Name() string {
 	if w.Title != "" {
 		return w.Title
 	}
@@ -627,7 +627,7 @@ func (s *Store) Cancel(id string) (string, error) {
 		// an error here.
 		name := ""
 		if sch, err := s.Schedule(id); err == nil {
-			name = " (" + sch.name() + ")"
+			name = " (" + sch.Name() + ")"
 		} else if errors.Is(err, ErrNotFound) {
 			return "", err
 		}

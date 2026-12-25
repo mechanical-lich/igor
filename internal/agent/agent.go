@@ -158,6 +158,20 @@ func (a *Agent) record(event string, fields map[string]any) {
 	}
 }
 
+// ContextUse estimates how many tokens the next request would take: the
+// instructions, the tool list and the conversation. It leans on the server's
+// own count once there is one. Like everything else here it must not be
+// called from another goroutine during a turn, except from an Observer.
+func (a *Agent) ContextUse() int {
+	if a.toolChars == 0 {
+		// Before the first turn, so there is no list to go by yet.
+		if encoded, err := json.Marshal(a.toolDefs()); err == nil {
+			a.toolChars = len(encoded)
+		}
+	}
+	return a.meter.estimate(a.messages, a.toolChars)
+}
+
 // Messages returns the conversation so far.
 func (a *Agent) Messages() []llm.Message { return a.messages }
 

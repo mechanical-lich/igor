@@ -182,7 +182,7 @@ func TestBackgroundTaskListStatusAndCancel(t *testing.T) {
 		call("7", "cancel_task", map[string]any{"id": queued.ID}),
 	)
 	for i, want := range [][]string{
-		{"Queued as t-", "NOT running"},
+		{"Queued as t-", "NOT running", "until the user starts it"},
 		{`missing required argument "prompt"`},
 		{"Earlier job", "Waiting job", "Summary", "the disk is full", "NOT running"},
 		{"Status:    failed", "the disk is full", "NOT running"},

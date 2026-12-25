@@ -8,8 +8,11 @@
 package sessionlog
 
 import (
+	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sync"
@@ -77,4 +80,55 @@ func (l *Log) Close() error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.file.Close()
+}
+
+// RemoveChat deletes the logs in dir that belong to the chat with the given id
+// and returns how many there were. A chat has one for each time it was opened.
+// The first record of a log says which chat it is; a log that does not say, such
+// as that of a background task, is left alone.
+func RemoveChat(dir, chatID string) (removed int, err error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, err
+	}
+	var failed error
+	for _, e := range entries {
+		if match, _ := filepath.Match("session-*.jsonl", e.Name()); !match || !e.Type().IsRegular() {
+			continue
+		}
+		path := filepath.Join(dir, e.Name())
+		if chatID == "" || chatOf(path) != chatID {
+			continue
+		}
+		if err := os.Remove(path); err != nil {
+			failed = err
+			continue
+		}
+		removed++
+	}
+	return removed, failed
+}
+
+// chatOf returns the id of the chat a log belongs to, or "".
+func chatOf(path string) string {
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	line, err := bufio.NewReader(file).ReadBytes('\n')
+	if err != nil {
+		return ""
+	}
+	var first struct {
+		Event string `json:"event"`
+		Chat  string `json:"chat"`
+	}
+	if json.Unmarshal(line, &first) != nil || first.Event != "session" {
+		return ""
+	}
+	return first.Chat
 }

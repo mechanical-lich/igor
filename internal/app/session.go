@@ -1,0 +1,381 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"runtime/debug"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/agent"
+	"github.com/mechanical-lich/igor/internal/chat"
+	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/sessionlog"
+)
+
+// EventKind says what an Event is about.
+type EventKind int
+
+const (
+	ToolCall   EventKind = iota // igor is about to run the tool Name with the arguments in Text
+	ToolResult                  // the tool Name returned Text; Failed says whether it went wrong
+	Trimmed                     // the conversation was shortened to fit; Text says what was cut
+	Retrying                    // the model server failed, for the reason in Text, and is being tried again
+	SaveFailed                  // the turn worked but the chat could not be saved; see Err
+	Answer                      // the turn is over and Text is igor's answer
+	TurnFailed                  // the turn is over without an answer; see Err
+)
+
+// Event is one thing that happened during a turn.
+type Event struct {
+	Kind   EventKind
+	Name   string
+	Text   string
+	Failed bool
+	Err    error
+}
+
+// ErrBusy means a chat is in the middle of a turn.
+var ErrBusy = errors.New("igor is still working on the last message")
+
+// ErrNoChats means there is no saved chat to continue.
+var ErrNoChats = errors.New("there is no saved chat to resume")
+
+// closeWait is how long Close waits for a cancelled turn to end. Tools check
+// for cancellation as they run, so it is only reached if one is stuck.
+var closeWait = 5 * time.Second
+
+// Session is one chat that is open. Its methods may be called from any
+// goroutine, but it runs one turn at a time.
+type Session struct {
+	app     *App
+	bench   *workbench
+	agent   *agent.Agent
+	chat    *chat.Chat
+	resumed bool
+	context atomic.Int64
+	emit    func(Event) // where the turn in progress reports to
+
+	mu     sync.Mutex
+	busy   bool
+	turn   *Turn
+	closed bool
+	// unsaved is set when the conversation holds something its file does not.
+	unsaved bool
+	log     *sessionlog.Log
+}
+
+// NewChat starts a chat. It is saved after its first turn.
+func (a *App) NewChat() (*Session, error) {
+	return a.open(a.chats.New(a.cfg.Model.Name), false)
+}
+
+// OpenChat continues the saved chat with this id.
+func (a *App) OpenChat(id string) (*Session, error) {
+	c, err := a.chats.Load(id)
+	if err != nil {
+		return nil, err
+	}
+	return a.open(c, true)
+}
+
+// OpenLatest continues the chat that was used last, or returns ErrNoChats.
+func (a *App) OpenLatest() (*Session, error) {
+	c, err := a.chats.Latest()
+	if err != nil {
+		return nil, err
+	}
+	if c == nil {
+		return nil, ErrNoChats
+	}
+	return a.open(c, true)
+}
+
+func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
+	bench, err := a.openWorkbench()
+	if err != nil {
+		return nil, err
+	}
+	s := &Session{app: a, bench: bench, chat: c, resumed: resumed}
+	report := func(e Event) {
+		s.context.Store(int64(s.agent.ContextUse()))
+		s.emit(e)
+	}
+	s.agent = agent.New(a.newModel(), bench.plugins, a.cfg.Limits, agent.Observer{
+		ToolCall: func(name, args string) { report(Event{Kind: ToolCall, Name: name, Text: args}) },
+		ToolResult: func(name, result string, failed bool) {
+			report(Event{Kind: ToolResult, Name: name, Text: result, Failed: failed})
+		},
+		Trimmed:  func(summary string) { report(Event{Kind: Trimmed, Text: summary}) },
+		Retrying: func(_ int, reason string) { report(Event{Kind: Retrying, Text: reason}) },
+	})
+	s.agent.SetContextTokens(a.cfg.Model.ContextTokens)
+	s.agent.UseTasks(a.taskOptions())
+	// Last, because the instructions say the notes are at the end.
+	s.agent.UseNotes(a.notes)
+	if resumed {
+		s.agent.Restore(c.Messages)
+	}
+	s.context.Store(int64(s.agent.ContextUse()))
+	return s, nil
+}
+
+// ID is the chat's id.
+func (s *Session) ID() string { return s.chat.ID }
+
+// Resumed reports whether this is an earlier chat being continued.
+func (s *Session) Resumed() bool { return s.resumed }
+
+// Saved returns the chat as it was last saved. A turn changes it, so do not call
+// it, or look at what it returned, while one is running.
+func (s *Session) Saved() *chat.Chat { return s.chat }
+
+// ContextUse estimates how many tokens of the model's context window the chat
+// takes up.
+func (s *Session) ContextUse() int { return int(s.context.Load()) }
+
+// StartLog creates the session log, if logging is on, and returns its path. The
+// first turn does this by itself, so that looking through old chats does not
+// leave an empty log behind for each.
+func (s *Session) StartLog() (path string, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	cfg := &s.app.cfg
+	if cfg.LogDir == "" {
+		return "", nil
+	}
+	if s.log != nil {
+		return s.log.Path(), nil
+	}
+	log, err := sessionlog.Create(cfg.LogDir)
+	if err != nil {
+		return "", err
+	}
+	log.Record("session", map[string]any{
+		"model": cfg.Model.Name, "base_url": cfg.Model.BaseURL, "workspace": cfg.Workspace,
+		"chat": s.chat.ID, "resumed": s.resumed,
+	})
+	s.log = log
+	s.agent.SetRecorder(log)
+	return log.Path(), nil
+}
+
+func (s *Session) begin() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return errors.New("this chat has been closed")
+	}
+	if s.busy {
+		return ErrBusy
+	}
+	s.busy = true
+	return nil
+}
+
+func (s *Session) end() {
+	s.mu.Lock()
+	s.busy = false
+	s.mu.Unlock()
+}
+
+// Send runs one turn and returns the answer. progress is called for each thing
+// that happens on the way, in order and on this goroutine; the answer or the
+// error is returned and not reported there. The chat is saved after a turn that
+// worked. One that failed or was cancelled is forgotten.
+func (s *Session) Send(ctx context.Context, text string, progress func(Event)) (string, error) {
+	if err := s.begin(); err != nil {
+		return "", err
+	}
+	defer s.end()
+	return s.send(ctx, text, progress)
+}
+
+func (s *Session) send(ctx context.Context, text string, progress func(Event)) (string, error) {
+	if _, err := s.StartLog(); err != nil {
+		return "", err
+	}
+	if s.app.cfg.Tasks.ChatIdleSeconds > 0 {
+		// Lets igor-server see that the model is wanted here.
+		defer s.app.tasks.ChatTurn()()
+	}
+	s.emit = progress
+	before := s.agent.Messages()
+	answer, err := s.agent.Send(ctx, text)
+	s.context.Store(int64(s.agent.ContextUse()))
+	if err != nil {
+		// Some failures, such as reaching the step limit, leave the work done
+		// so far in the conversation.
+		if !same(before, s.agent.Messages()) {
+			s.mu.Lock()
+			s.unsaved = true
+			s.mu.Unlock()
+		}
+		return "", err
+	}
+	s.mu.Lock()
+	s.unsaved = true
+	s.mu.Unlock()
+	if err := s.save(); err != nil {
+		progress(Event{Kind: SaveFailed, Err: err})
+	}
+	return answer, nil
+}
+
+// same reports whether the agent put its conversation back as it was.
+func same(a, b []llm.Message) bool {
+	return len(a) == len(b) && (len(a) == 0 || &a[0] == &b[0])
+}
+
+// Save writes the chat to disk if it holds anything that is not there yet. It
+// is only needed after a turn that failed, before leaving the chat.
+func (s *Session) Save() error {
+	if err := s.begin(); err != nil {
+		return err
+	}
+	defer s.end()
+	return s.save()
+}
+
+func (s *Session) save() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !s.unsaved || s.closed {
+		return nil
+	}
+	if err := s.app.chats.Save(s.chat, s.agent.Messages()); err != nil {
+		return err
+	}
+	s.unsaved = false
+	return nil
+}
+
+// Close stops the turn in progress, if there is one, and releases the chat. It
+// does not save. Nothing is written to the chat afterwards.
+func (s *Session) Close() error {
+	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return nil
+	}
+	turn, busy := s.turn, s.busy
+	s.mu.Unlock()
+	if busy && turn != nil {
+		turn.Stop()
+		select {
+		case <-turn.Done():
+		case <-time.After(closeWait):
+			s.mu.Lock()
+			s.closed = true
+			s.mu.Unlock()
+			return errors.New("the last tool igor was running did not stop when asked")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if s.log != nil {
+		s.log.Close()
+	}
+	return s.bench.sandbox.Close()
+}
+
+// Turn is a turn running in the background.
+type Turn struct {
+	cancel context.CancelFunc
+	done   chan struct{}
+
+	mu     sync.Mutex
+	more   *sync.Cond
+	events []Event
+	ended  bool
+}
+
+// Start runs one turn on a goroutine of its own. The last event is always an
+// Answer or a TurnFailed.
+func (s *Session) Start(text string) (*Turn, error) {
+	if err := s.begin(); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	t := &Turn{cancel: cancel, done: make(chan struct{})}
+	t.more = sync.NewCond(&t.mu)
+	s.mu.Lock()
+	s.turn = t
+	s.mu.Unlock()
+
+	go func() {
+		defer cancel()
+		last := s.guarded(ctx, text, t.add)
+		// Free before the last event is out, so that whoever receives it can
+		// start the next turn or close the chat.
+		s.end()
+		close(t.done)
+		t.finish(last)
+	}()
+	return t, nil
+}
+
+// guarded runs a turn and returns its last event. A panic becomes a failed turn:
+// on a goroutine it would end the program with no chance for the front end to
+// put the terminal right.
+func (s *Session) guarded(ctx context.Context, text string, progress func(Event)) (last Event) {
+	before := s.agent.Messages()
+	defer func() {
+		if p := recover(); p != nil {
+			s.agent.Restore(before)
+			s.mu.Lock()
+			if s.log != nil {
+				s.log.Record("error", map[string]any{"error": fmt.Sprintf("panic: %v", p), "stack": string(debug.Stack())})
+			}
+			s.mu.Unlock()
+			last = Event{Kind: TurnFailed, Err: fmt.Errorf("igor crashed during this turn: %v", p)}
+		}
+	}()
+	answer, err := s.send(ctx, text, progress)
+	if err != nil {
+		return Event{Kind: TurnFailed, Err: err}
+	}
+	return Event{Kind: Answer, Text: answer}
+}
+
+// Stop cancels the turn. Its events end shortly afterwards with a TurnFailed
+// holding context.Canceled, unless it had just finished.
+func (t *Turn) Stop() { t.cancel() }
+
+// Done is closed when the turn no longer touches the chat.
+func (t *Turn) Done() <-chan struct{} { return t.done }
+
+func (t *Turn) add(e Event) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, e)
+	t.more.Signal()
+}
+
+func (t *Turn) finish(last Event) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.events = append(t.events, last)
+	t.ended = true
+	t.more.Broadcast()
+}
+
+// Next waits for the next event. It returns false once all have been handed out.
+// The turn never waits for its events to be read, so a front end that goes away
+// does not leave it stuck.
+func (t *Turn) Next() (Event, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for len(t.events) == 0 {
+		if t.ended {
+			return Event{}, false
+		}
+		t.more.Wait()
+	}
+	e := t.events[0]
+	t.events = t.events[1:]
+	return e, true
+}
