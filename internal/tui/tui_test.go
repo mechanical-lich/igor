@@ -377,7 +377,18 @@ func TestBrowsingOpeningAndDeletingChats(t *testing.T) {
 		s.saveChat(older, "Login diagram", 50)
 	}, "hang", "answer")
 	s.open(viewChats)
-	s.inOrder("> Sales figures", "1 turn", "Login diagram")
+	s.inOrder("> + New chat", "Sales figures", "1 turn", "Login diagram")
+	first := s.m.session
+	s.press("ctrl+x") // nothing to delete there
+	if s.m.dialog != nil {
+		t.Error("offered to delete the New chat entry")
+	}
+	s.press("enter")
+	if s.m.session == first || s.m.view != viewChat {
+		t.Error("the New chat entry did not start one")
+	}
+	s.shows("Ctrl-N new chat")
+	s.open(viewChats)
 	s.write("login")
 	s.lacks("Sales figures")
 	s.press("enter")

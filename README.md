@@ -74,7 +74,7 @@ move between the views:
 | View | What it is for |
 |---|---|
 | Chat | Talk to igor. Tool steps appear as they happen, one line each. |
-| Chats | Your saved chats, most recently used first. Type to find one by its title. Open, start or delete chats. |
+| Chats | Your saved chats, most recently used first. Type to find one by its title. Open or delete one, or start another with New chat at the top. |
 | Tasks | Background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
 | Schedules | When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. |
 | Inbox | What has happened since you were last told. Opening it counts as telling you. |
@@ -90,7 +90,7 @@ up by itself.
 | Tab, Shift-Tab | Next or previous view |
 | F1, or `?` when nothing is typed | List the keys |
 | Esc | Back. In the Chat view, stop the current turn |
-| Ctrl-N | New chat |
+| Ctrl-N | New chat, from any view |
 | Ctrl-C | Stop the current turn. When igor is idle, twice to quit |
 | Ctrl-D | Quit, when nothing is typed. A turn in progress is stopped |
 | Enter | Send the message, or open the chosen entry |

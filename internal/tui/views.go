@@ -25,6 +25,10 @@ type row struct {
 	lines []string // plain clean text; the first is the main one
 }
 
+// newChatRow is the id of the entry in the Chats view that starts a new one. No
+// saved chat can have it.
+const newChatRow = "new"
+
 // rows returns the entries of the view on the screen, laid out for width w.
 func (m *model) rows(w int) []row {
 	var rows []row
@@ -32,6 +36,9 @@ func (m *model) rows(w int) []row {
 	switch m.view {
 	case viewChats:
 		words := strings.Fields(strings.ToLower(m.filter.Value()))
+		if len(words) == 0 { // looking for a chat, Enter should open what was found
+			rows = append(rows, row{newChatRow, []string{"+ New chat"}})
+		}
 	chats:
 		for _, c := range o.Chats {
 			title := oneLine(c.Title)
@@ -141,6 +148,8 @@ func (m *model) listKey(msg tea.KeyPressMsg) tea.Cmd {
 
 	if m.view == viewChats {
 		switch {
+		case key == "enter" && at >= 0 && rows[at].id == newChatRow:
+			return m.newChat()
 		case key == "enter" && at >= 0:
 			return m.openChat(rows[at].id)
 		case (key == "ctrl+x" || key == "delete") && at >= 0:
@@ -514,7 +523,7 @@ func (m *model) drawChat(w int) ([]string, *tea.Cursor) {
 
 func (m *model) drawList(w int) ([]string, *tea.Cursor) {
 	empty := [viewCount]string{
-		viewChats:     "There are no saved chats yet. A chat is saved after its first answer.",
+		viewChats:     "No chat matches. Esc shows them all again.",
 		viewTasks:     "There are no background tasks. Ask igor in a chat to do something in the background.",
 		viewSchedules: "Nothing is scheduled. Ask igor in a chat to do something at a time of day, or every so often.",
 		viewNotes:     "There are no notes. Ask igor in a chat to remember something.",
@@ -527,9 +536,6 @@ func (m *model) drawList(w int) ([]string, *tea.Cursor) {
 		body[0] = bold.Render("Chats") + "  " + label + m.filter.View()
 		if cursor = m.filter.Cursor(); cursor != nil {
 			cursor.X += len("Chats  " + label)
-		}
-		if len(m.overview.Chats) > 0 {
-			empty = "No chat matches. Esc shows them all again."
 		}
 	case !m.overview.ServerRunning && m.overview.ServerState != "" && m.view != viewNotes:
 		body = append(body[:1], append(styleAll(wrap(m.overview.ServerState, w), warning), "")...)
@@ -594,7 +600,7 @@ func (m *model) hints() string {
 	case m.view == viewChat && m.browsing:
 		hint = "Up/Down choose a step  Enter opens it  a opens all  Esc back to typing"
 	case m.view == viewChat:
-		hint = "Enter sends  Ctrl-J new line  Ctrl-O tool steps  Tab views  F1 keys"
+		hint = "Enter sends  Ctrl-N new chat  Ctrl-J new line  Ctrl-O steps  Tab views  F1 keys"
 	case m.view == viewChats:
 		hint = "Type to find  Enter opens  Ctrl-N new chat  Ctrl-X deletes  F1 keys"
 	case m.detailID != "" || m.view == viewInbox:
