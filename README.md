@@ -80,6 +80,8 @@ for the workspace.
     "temperature": null,
     "top_p": null,
     "draft_num_predict": null,
+    "num_batch": null,
+    "keep_alive": "",
     "context_tokens": 32768
   },
   "http": {
@@ -110,6 +112,8 @@ for the workspace.
 | `model.reasoning_effort` | For thinking models: `"none"` turns thinking off; other values such as `"low"` or `"high"` depend on the model. Empty uses the model's default. |
 | `model.temperature`, `model.top_p` | How varied the model's output is; lower is more repeatable. Left out or `null` uses the server's defaults. |
 | `model.draft_num_predict` | How many tokens the model guesses ahead (speculative decoding). Needs `model.api` set to `"ollama"`; anything else is an error. `0` turns guessing off. The best value depends on the hardware, and too high is slower than none. Left out or `null` uses the model's default. |
+| `model.num_batch` | How many prompt tokens Ollama reads at once. Larger reads long text faster but uses more memory and slows the start of each task, because Ollama reads about one batch of the cached instructions again. The two can cancel out, so measure with `igor-eval` before changing it. Needs `model.api` set to `"ollama"`. Left out or `null` uses the model's default. |
+| `model.keep_alive` | How long Ollama keeps the model loaded after a request: a duration such as `"30m"`, `"0"` to unload at once, or `"-1"` to keep it loaded until the server restarts. A loaded model answers sooner after a break but holds its memory the whole time. Needs `model.api` set to `"ollama"`. Empty uses the server's default, normally 5 minutes. |
 | `model.context_tokens` | Size of the model's context window as the server runs it. igor trims the conversation to stay inside it; see Conversation memory. `0` turns trimming off. |
 | `http.allow_hosts` | Host names plugins may contact. Empty means any public host. |
 | `http.allow_private` | Allow loopback, private-network and link-local addresses. |
@@ -132,7 +136,7 @@ so these are the settings that change how fast igor feels:
 |---|---|
 | `limits.max_tool_output` | The largest lever measured so far. Every character of tool output is read by the model, and re-read whenever the server's cache is lost. Lowering this from 20,000 to 6,000 roughly halved run times in testing. Too low and the model sees too little of a file to work with. |
 | `model.reasoning_effort` | `"none"` or `"low"` shortens the model's thinking. In testing on simple tasks, turning thinking off saved a few seconds per step without costing accuracy; harder tasks may need it. |
-| `model.api` and `model.draft_num_predict` | With `"api": "ollama"`, igor talks to Ollama's own endpoint, which accepts runtime options the OpenAI-compatible one silently ignores. `draft_num_predict` is one of them. Its best value depends on the hardware. |
+| `model.api`, `model.draft_num_predict`, `model.num_batch` and `model.keep_alive` | With `"api": "ollama"`, igor talks to Ollama's own endpoint, which accepts runtime options the OpenAI-compatible one silently ignores. `draft_num_predict` and `num_batch` are two of them, and their best values depend on the hardware. `keep_alive` avoids waiting for the model to load again after a break. |
 | `model.temperature` | Does not change speed, but a lower value makes the model's plugins more consistent from run to run, which means fewer retries. |
 | `model.context_tokens` | Keep it equal to the server's context size. It decides when igor trims the conversation, and each trim makes the server re-read what is left. |
 

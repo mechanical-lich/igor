@@ -81,7 +81,9 @@ func TestModelSettings(t *testing.T) {
 
 	for _, bad := range []string{`{"model": {"temperature": 3}}`, `{"model": {"temperature": -1}}`,
 		`{"model": {"top_p": 0}}`, `{"model": {"top_p": 1.5}}`, `{"model": {"context_tokens": -5}}`,
-		`{"model": {"api": "ollama", "draft_num_predict": -1}}`,
+		`{"model": {"api": "ollama", "draft_num_predict": -1}}`, `{"model": {"api": "ollama", "num_batch": 0}}`,
+		`{"model": {"api": "ollama", "keep_alive": "forever"}}`, `{"model": {"api": "ollama", "keep_alive": "30"}}`,
+		`{"model": {"api": "ollama", "keep_alive": "-5m"}}`,
 		`{"model": {"api": "olama"}}`} {
 		if _, _, err := Load(write(t, bad)); err == nil {
 			t.Errorf("%s should be rejected", bad)
@@ -89,8 +91,9 @@ func TestModelSettings(t *testing.T) {
 	}
 }
 
-func TestDraftNumPredictNeedsOllamaAPI(t *testing.T) {
-	for _, body := range []string{`{"model": {"draft_num_predict": 1}}`, `{"model": {"api": "openai", "draft_num_predict": 0}}`} {
+func TestOllamaSettingsNeedOllamaAPI(t *testing.T) {
+	for _, body := range []string{`{"model": {"draft_num_predict": 1}}`, `{"model": {"api": "openai", "draft_num_predict": 0}}`,
+		`{"model": {"num_batch": 2048}}`, `{"model": {"keep_alive": "-1"}}`} {
 		_, _, err := Load(write(t, body))
 		if err == nil || !strings.Contains(err.Error(), `set model.api to "ollama"`) {
 			t.Errorf("%s should be refused with a hint, got %v", body, err)
@@ -125,5 +128,18 @@ func TestHomeAndExplicitFolders(t *testing.T) {
 	}
 	if _, _, err := Load(write(t, `{"home": ""}`)); err == nil {
 		t.Error("an empty home should be refused")
+	}
+}
+
+func TestKeepAliveAndNumBatch(t *testing.T) {
+	for _, keep := range []string{"30m", "1h30m", "0", "-1", ""} {
+		cfg, _, err := Load(write(t, `{"model": {"api": "ollama", "num_batch": 2048, "keep_alive": "`+keep+`"}}`))
+		if err != nil {
+			t.Errorf("keep_alive %q: %v", keep, err)
+			continue
+		}
+		if cfg.Model.KeepAlive != keep || cfg.Model.NumBatch == nil || *cfg.Model.NumBatch != 2048 {
+			t.Errorf("settings not read: %+v", cfg.Model)
+		}
 	}
 }

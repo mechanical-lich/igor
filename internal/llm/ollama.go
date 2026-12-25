@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 )
 
@@ -21,7 +22,11 @@ type Ollama struct {
 	Temperature     *float64
 	TopP            *float64
 	DraftNumPredict *int
-	HTTP            *http.Client
+	NumBatch        *int
+	// KeepAlive is a duration such as "30m", "0" or "-1"; empty leaves the
+	// server's default.
+	KeepAlive string
+	HTTP      *http.Client
 }
 
 type ollamaRequest struct {
@@ -31,12 +36,15 @@ type ollamaRequest struct {
 	Stream   bool            `json:"stream"`
 	Think    any             `json:"think,omitempty"` // false or an effort level
 	Options  ollamaOptions   `json:"options"`
+	// A number of seconds or a duration string.
+	KeepAlive any `json:"keep_alive,omitempty"`
 }
 
 type ollamaOptions struct {
 	Temperature     *float64 `json:"temperature,omitempty"`
 	TopP            *float64 `json:"top_p,omitempty"`
 	DraftNumPredict *int     `json:"draft_num_predict,omitempty"`
+	NumBatch        *int     `json:"num_batch,omitempty"`
 }
 
 type ollamaMessage struct {
@@ -70,7 +78,13 @@ func (c *Ollama) Chat(ctx context.Context, messages []Message, tools []ToolDef) 
 		Model:    c.Model,
 		Messages: toOllama(messages),
 		Tools:    tools,
-		Options:  ollamaOptions{Temperature: c.Temperature, TopP: c.TopP, DraftNumPredict: c.DraftNumPredict},
+		Options:  ollamaOptions{Temperature: c.Temperature, TopP: c.TopP, DraftNumPredict: c.DraftNumPredict, NumBatch: c.NumBatch},
+	}
+	// Ollama rejects "0" and "-1" as text; without a unit they must be numbers.
+	if n, err := strconv.Atoi(c.KeepAlive); err == nil {
+		request.KeepAlive = n
+	} else if c.KeepAlive != "" {
+		request.KeepAlive = c.KeepAlive
 	}
 	switch c.ReasoningEffort {
 	case "":

@@ -126,6 +126,8 @@ func FromConfig(m config.Model, apiKey string) Client {
 			Temperature:     m.Temperature,
 			TopP:            m.TopP,
 			DraftNumPredict: m.DraftNumPredict,
+			NumBatch:        m.NumBatch,
+			KeepAlive:       m.KeepAlive,
 		}
 	}
 	return &OpenAI{

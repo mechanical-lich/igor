@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"time"
 )
 
 // Config is everything igor needs to run. Zero values are replaced by the
@@ -39,7 +40,8 @@ const (
 // Model describes a chat model endpoint.
 type Model struct {
 	// API is which protocol the server speaks: APIOpenAI or APIOllama. Ollama
-	// serves both, but only its own accepts DraftNumPredict.
+	// serves both, but only its own accepts DraftNumPredict,
+	// NumBatch and KeepAlive.
 	API     string `json:"api"`
 	BaseURL string `json:"base_url"`
 	Name    string `json:"name"`
@@ -58,6 +60,16 @@ type Model struct {
 	// decoding; 0 turns guessing off. It needs API to be APIOllama. Unset
 	// leaves the model's default.
 	DraftNumPredict *int `json:"draft_num_predict"`
+	// NumBatch is how many prompt tokens Ollama reads at once. Larger
+	// reads long text faster, but uses more memory and makes Ollama re-read
+	// more of a cached prompt. It needs API to be APIOllama. Unset leaves the
+	// model's default.
+	NumBatch *int `json:"num_batch"`
+	// KeepAlive is how long Ollama keeps the model loaded after a request: a
+	// duration such as "30m", "0" to unload at once, or "-1" to keep it loaded
+	// until the server restarts. It needs API to be APIOllama. Empty leaves
+	// the server's default.
+	KeepAlive string `json:"keep_alive"`
 	// ContextTokens is the size of the model's context window as the server
 	// runs it. igor trims the conversation to stay inside it. It should match
 	// the server: too high and the server silently drops the oldest text,
@@ -186,12 +198,27 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	if a := c.Model.API; a != APIOpenAI && a != APIOllama {
 		return fmt.Errorf("model.api must be %q or %q, got %q", APIOpenAI, APIOllama, a)
 	}
-	if d := c.Model.DraftNumPredict; d != nil {
-		if c.Model.API != APIOllama {
-			return fmt.Errorf("model.draft_num_predict only works with Ollama's own API: set model.api to %q, or remove draft_num_predict", APIOllama)
+	for _, s := range []struct {
+		name string
+		set  bool
+	}{
+		{"draft_num_predict", c.Model.DraftNumPredict != nil},
+		{"num_batch", c.Model.NumBatch != nil},
+		{"keep_alive", c.Model.KeepAlive != ""},
+	} {
+		if s.set && c.Model.API != APIOllama {
+			return fmt.Errorf("model.%s only works with Ollama's own API: set model.api to %q, or remove %s", s.name, APIOllama, s.name)
 		}
-		if *d < 0 {
-			return fmt.Errorf("model.draft_num_predict must not be negative, got %d", *d)
+	}
+	if d := c.Model.DraftNumPredict; d != nil && *d < 0 {
+		return fmt.Errorf("model.draft_num_predict must not be negative, got %d", *d)
+	}
+	if b := c.Model.NumBatch; b != nil && *b < 1 {
+		return fmt.Errorf("model.num_batch must be at least 1, got %d", *b)
+	}
+	if k := c.Model.KeepAlive; k != "" && k != "0" && k != "-1" {
+		if d, err := time.ParseDuration(k); err != nil || d < 0 {
+			return fmt.Errorf(`model.keep_alive must be a duration such as "30m", "0" to unload at once, or "-1" to stay loaded, got %q`, k)
 		}
 	}
 	if c.Model.ContextTokens < 0 {
