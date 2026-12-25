@@ -12,6 +12,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/safetext"
 )
 
 func main() {
@@ -93,7 +94,7 @@ func showTask(a *app.App, id string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Print(text)
+	fmt.Print(safetext.Clean(text))
 	fmt.Println("\n" + a.ServerState())
 	return nil
 }

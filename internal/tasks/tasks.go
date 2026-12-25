@@ -195,6 +195,9 @@ type Schedule struct {
 	LastTaskID string    `json:"last_task_id,omitempty"`
 	LastStatus Status    `json:"last_status,omitempty"`
 	LastRun    time.Time `json:"last_run,omitzero"` // when it ended
+	// LastOutput is from the latest run that succeeded. It can hold text from
+	// the web, so it must never go into the model's instructions.
+	LastOutput *Output `json:"last_output,omitempty"`
 }
 
 // Upcoming is when the schedule runs next, supposing it is active. That is

@@ -23,6 +23,7 @@ type list struct {
 type row struct {
 	id    string
 	lines []string // plain clean text; the first is the main one
+	above []string // headings that come before it
 }
 
 // newChatRow is the id of the entry in the Chats view that starts a new one. No
@@ -37,7 +38,7 @@ func (m *model) rows(w int) []row {
 	case viewChats:
 		words := strings.Fields(strings.ToLower(m.filter.Value()))
 		if len(words) == 0 { // looking for a chat, Enter should open what was found
-			rows = append(rows, row{newChatRow, []string{"+ New chat"}})
+			rows = append(rows, row{id: newChatRow, lines: []string{"+ New chat"}})
 		}
 	chats:
 		for _, c := range o.Chats {
@@ -51,7 +52,7 @@ func (m *model) rows(w int) []row {
 				title = "(open) " + title
 			}
 			facts := fmt.Sprintf("  %s  %s", rjust(plural(c.Turns, "turn", "turns"), 9), c.Updated.Local().Format("2006-01-02 15:04"))
-			rows = append(rows, row{c.ID, []string{fit(title, max(8, w-len(facts))) + facts}})
+			rows = append(rows, row{id: c.ID, lines: []string{fit(title, max(8, w-len(facts))) + facts}})
 		}
 	case viewTasks:
 		for _, t := range o.Tasks {
@@ -59,7 +60,7 @@ func (m *model) rows(w int) []row {
 			if t.CancelRequested && t.Status == tasks.Running {
 				status = "stopping"
 			}
-			rows = append(rows, row{t.ID, []string{fmt.Sprintf("%-9s  %s  %s", status, m.app.ShowTime(t.Created), oneLine(t.Name()))}})
+			rows = append(rows, row{id: t.ID, lines: []string{fmt.Sprintf("%-9s  %s  %s", status, m.app.ShowTime(t.Created), oneLine(t.Name()))}})
 		}
 	case viewSchedules:
 		for _, s := range o.Schedules {
@@ -71,8 +72,12 @@ func (m *model) rows(w int) []row {
 			if s.Paused {
 				next = "PAUSED"
 			}
+			does := ""
+			if s.Kind == tasks.KindPrompt {
+				does = " · asks the model"
+			}
 			lines := []string{oneLine(s.Name())}
-			lines = append(lines, wrap(s.InWords()+" · "+next+" · "+runs, w-2)...)
+			lines = append(lines, wrap(s.InWords()+does+" · "+next+" · "+runs, w-2)...)
 			if s.Paused {
 				reason := oneLine(s.PausedReason)
 				if reason == "" {
@@ -80,15 +85,48 @@ func (m *model) rows(w int) []row {
 				}
 				lines = append(lines, wrap("Paused: "+reason, w-2)...)
 			}
-			rows = append(rows, row{s.ID, append(lines, "")})
+			rows = append(rows, row{id: s.ID, lines: append(lines, "")})
+		}
+	case viewInbox:
+		if o.Inbox == nil {
+			break
+		}
+		for i, e := range o.Inbox.Entries {
+			r := row{id: e.ID, lines: wrapIndented(clean(e.Text), w)}
+			if i == 0 || e.Heading != o.Inbox.Entries[i-1].Heading {
+				if i > 0 {
+					r.above = append(r.above, "")
+				}
+				r.above = append(r.above, wrap(e.Heading, w)...)
+			}
+			rows = append(rows, r)
 		}
 	case viewNotes:
 		for i, note := range o.Notes {
 			// The number keeps two identical notes apart.
-			rows = append(rows, row{fmt.Sprintf("%d %s", i, note), wrap(clean(note), w)})
+			rows = append(rows, row{id: fmt.Sprintf("%d %s", i, note), lines: wrap(clean(note), w)})
 		}
 	}
 	return rows
+}
+
+// latestOutput is the start of what a schedule's latest run produced, to go
+// below its entry while that is chosen.
+func (m *model) latestOutput(id string, w int) []string {
+	for _, s := range m.overview.Schedules {
+		if s.ID != id || s.LastOutput == nil {
+			continue
+		}
+		lines, more := s.LastOutput.Excerpt()
+		if len(lines) == 0 {
+			return nil
+		}
+		if more {
+			lines = append(lines, "(there is more; Enter shows it)")
+		}
+		return append([]string{"Latest output, " + m.app.ShowTime(s.LastOutput.At) + ":"}, wrapIndented("  "+strings.Join(lines, "\n  "), w)...)
+	}
+	return nil
 }
 
 func rjust(s string, w int) string { return strings.Repeat(" ", max(0, w-len(s))) + s }
@@ -168,6 +206,9 @@ func (m *model) listKey(msg tea.KeyPressMsg) tea.Cmd {
 		return nil
 	}
 	id := rows[at].id
+	if m.view == viewInbox {
+		id = m.overview.Inbox.Entries[at].About
+	}
 	switch key {
 	case "enter":
 		if m.view != viewNotes {
@@ -175,13 +216,15 @@ func (m *model) listKey(msg tea.KeyPressMsg) tea.Cmd {
 			m.readDetail()
 		}
 	case "x", "ctrl+x", "delete":
-		if m.view == viewNotes {
+		switch m.view {
+		case viewNotes:
 			m.deleteNote(m.overview.Notes[at])
-			return nil
+		case viewInbox: // there is nothing to delete; it only tells
+		default:
+			m.cancel(id)
 		}
-		m.cancel(id)
 	case "r":
-		if m.view == viewSchedules {
+		if isSchedule(id) {
 			return m.resume(id)
 		}
 	}
@@ -191,6 +234,9 @@ func (m *model) listKey(msg tea.KeyPressMsg) tea.Cmd {
 // -----------------------------------------------------------------------------
 // One task or schedule
 // -----------------------------------------------------------------------------
+
+// isSchedule tells the id of a schedule from any other.
+func isSchedule(id string) bool { return strings.HasPrefix(id, "s-") }
 
 func (m *model) readDetail() {
 	text, err := m.app.TaskDetails(m.detailID)
@@ -207,7 +253,7 @@ func (m *model) detailKey(key string) tea.Cmd {
 	case "x", "ctrl+x", "delete":
 		m.cancel(m.detailID)
 	case "r":
-		if m.view == viewSchedules {
+		if isSchedule(m.detailID) {
 			return m.resume(m.detailID)
 		}
 	default:
@@ -247,7 +293,7 @@ func (m *model) cancel(id string) {
 		} else {
 			m.tell(said)
 		}
-		if m.view == viewSchedules && err == nil {
+		if isSchedule(id) && err == nil {
 			m.detailID = "" // it is gone
 		}
 		return m.refresh(false)
@@ -303,26 +349,12 @@ func (m *model) deleteNote(note string) {
 	}
 }
 
-func (m *model) inboxText() string {
-	inbox := m.overview.Inbox
-	if inbox == nil {
-		return "Reading…"
-	}
-	if !inbox.Empty() {
-		return inbox.Text()
-	}
+// noNews is what the Inbox view says when it is empty.
+func (m *model) noNews() string {
 	if when, ever := m.app.EverTold(); ever {
 		return "Nothing new since " + when + "."
 	}
 	return "Nothing has happened yet."
-}
-
-func (m *model) inboxKey(key string) tea.Cmd {
-	if key == "esc" {
-		return m.goTo(viewChat)
-	}
-	m.inboxTop = m.page(key, m.inboxTop, len(wrapIndented(clean(m.inboxText()), m.mainWidth())))
-	return nil
 }
 
 // -----------------------------------------------------------------------------
@@ -369,8 +401,6 @@ func (m *model) draw() ([]string, *tea.Cursor) {
 		body = pageOf(m.drawHelp(w), m.helpTop, m.bodyHeight())
 	case m.view == viewChat:
 		body, cursor = m.drawChat(w)
-	case m.view == viewInbox:
-		body = append(m.heading("Inbox", ""), pageOf(wrapIndented(clean(m.inboxText()), w), m.inboxTop, m.pagerHeight())...)
 	case m.detailID != "":
 		body = append(m.heading(viewNames[m.view], m.detailID), pageOf(wrapIndented(clean(m.detail), w), m.detailTop, m.pagerHeight())...)
 	default:
@@ -526,6 +556,7 @@ func (m *model) drawList(w int) ([]string, *tea.Cursor) {
 		viewChats:     "No chat matches. Esc shows them all again.",
 		viewTasks:     "There are no background tasks. Ask igor in a chat to do something in the background.",
 		viewSchedules: "Nothing is scheduled. Ask igor in a chat to do something at a time of day, or every so often.",
+		viewInbox:     m.noNews(),
 		viewNotes:     "There are no notes. Ask igor in a chat to remember something.",
 	}[m.view]
 	body := m.heading(viewNames[m.view], "")
@@ -550,19 +581,32 @@ func (m *model) drawList(w int) ([]string, *tea.Cursor) {
 		}
 		return append(body, wrap(empty, w)...), cursor
 	}
+	if m.view == viewSchedules {
+		if lines := m.latestOutput(rows[at].id, m.listWidth()-2); len(lines) > 0 {
+			rows[at].lines = append(rows[at].lines[:len(rows[at].lines)-1], append(lines, "")...)
+		}
+	}
 	height := max(1, m.bodyHeight()-len(body))
 	// Scroll by whole entries, just far enough to show all of the chosen one.
 	l.top = min(l.top, at)
 	for used := 0; ; l.top++ {
 		used = 0
 		for _, r := range rows[l.top : at+1] {
-			used += len(r.lines)
+			used += len(r.above) + len(r.lines)
 		}
 		if used <= height || l.top == at {
 			break
 		}
 	}
 	for i := l.top; i < len(rows) && height > 0; i++ {
+		for _, line := range rows[i].above {
+			if height > 1 || i != at { // the chosen entry matters more
+				body = append(body, bold.Render(line))
+				if height--; height == 0 {
+					break
+				}
+			}
+		}
 		for k, line := range rows[i].lines {
 			if height == 0 {
 				break
@@ -603,8 +647,12 @@ func (m *model) hints() string {
 		hint = "Enter sends  Ctrl-N new chat  Ctrl-J new line  Ctrl-O steps  Tab views  F1 keys"
 	case m.view == viewChats:
 		hint = "Type to find  Enter opens  Ctrl-N new chat  Ctrl-X deletes  F1 keys"
-	case m.detailID != "" || m.view == viewInbox:
+	case isSchedule(m.detailID):
+		hint = "Up/Down scroll  r resumes  x removes  Esc back  F1 keys"
+	case m.detailID != "":
 		hint = "Up/Down scroll  Esc back  Tab views  F1 keys"
+	case m.view == viewInbox:
+		hint = "Enter shows all of it  Tab views  F1 keys"
 	case m.view == viewTasks:
 		hint = "Enter shows it  x cancels  Tab views  F1 keys"
 	case m.view == viewSchedules:

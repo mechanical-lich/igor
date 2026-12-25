@@ -11,6 +11,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/safetext"
 )
 
 // The line-by-line chat and -p. Answers go to standard output and everything
@@ -156,7 +157,7 @@ func lastAnswer(messages []llm.Message) string {
 }
 
 func oneLine(s string, max int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = strings.Join(strings.Fields(safetext.Clean(s)), " ")
 	if len(s) > max {
 		return s[:max] + "..."
 	}

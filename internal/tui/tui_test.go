@@ -709,3 +709,105 @@ func TestMarkdownLeavesNothingOut(t *testing.T) {
 		t.Errorf("got:\n%s\nwant:\n%s", got, want)
 	}
 }
+
+func TestApprovingARecurringPrompt(t *testing.T) {
+	t.Parallel()
+	ask := call("schedule_prompt", map[string]any{"prompt": strings.Repeat("Write a haiku. ", 60) + "\nThe last line.", "every": "15m", "title": "Haiku"})
+	s := start(t, nil, ask, "refused", ask, "made")
+	made := func() int { return len(s.store.Schedules()) }
+	for _, yes := range []bool{false, true} {
+		s.write("go")
+		s.press("enter")
+		s.shows("Approve this schedule?")
+		s.shows("give the model a prompt")
+		s.shows("lets it use igor's tools")
+		if !yes {
+			s.press("esc")
+			s.idle()
+			continue
+		}
+		s.write("yes")
+		s.press("enter")
+		s.shows("There is more to read first.")
+		s.press("pgdown", "pgdown", "pgdown", "pgdown")
+		s.shows("The last line.")
+		if made() != 0 {
+			t.Fatal("made without a yes")
+		}
+		s.press("enter")
+		s.until("the schedule", func() bool { return made() == 1 })
+		s.idle()
+	}
+	s.open(viewSchedules)
+	s.shows("> Haiku")
+	s.inOrder("> Haiku", "every 15m · asks the model · next")
+}
+
+func TestOutputInTheInboxAndSchedulesViews(t *testing.T) {
+	t.Parallel()
+	const poem = "Snow on the cedar\nthe quiet\x1b[2J branch\nlifts up"
+	s := start(t, func(s *screen) {
+		for _, work := range []tasks.Work{
+			{Kind: tasks.KindPrompt, Title: "Haiku", Prompt: "Write a haiku"},
+			{Kind: tasks.KindPlugin, Title: "Announce", Plugin: "greet"},
+		} {
+			sch, _ := s.store.AddSchedule(work, tasks.Timing{Every: "1h"}, "", 5)
+			run, _ := s.store.Enqueue(work, sch.ID)
+			text := poem
+			if work.Kind == tasks.KindPlugin {
+				text = strings.Repeat("Hello world!\n", 9) + "Goodbye"
+			}
+			s.store.UpdateTask(run.ID, func(t *tasks.Task) error {
+				t.Status, t.Finished, t.Result = tasks.Done, s.store.Now(), text
+				return nil
+			})
+			s.store.UpdateSchedule(sch.ID, func(sch *tasks.Schedule) error {
+				sch.Runs, sch.LastRun, sch.LastStatus, sch.LastTaskID = 1, s.store.Now(), tasks.Done, run.ID
+				sch.KeepOutput(run.ID, s.store.Now(), text)
+				return nil
+			})
+			time.Sleep(2 * time.Millisecond)
+		}
+		broken, _ := s.store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Broken", Prompt: "x"}, tasks.Timing{Every: "1h"}, "", 5)
+		s.store.UpdateSchedule(broken.ID, func(sch *tasks.Schedule) error { sch.Paused, sch.PausedReason = true, "it failed"; return nil })
+	})
+	s.open(viewInbox)
+	s.resize(140, 40)
+	s.inOrder("Schedules that ran:", "> Haiku", "1 run, none failed", "Snow on the cedar", "the quiet␛[2J branch", "Announce", "Hello world!", "there is more", "Paused schedules", "Broken")
+
+	// Enter opens the run itself, with all of its output.
+	s.press("down", "enter")
+	s.inOrder("Inbox", "Task:      t-", "Status:    done", "Goodbye")
+	s.press("esc")
+	s.shows("> Announce")
+	s.press("x") // there is nothing to delete here
+	if s.m.dialog != nil {
+		t.Error("x in the inbox asked something")
+	}
+	s.press("down", "enter")
+	s.inOrder("Schedule:  s-", "Paused:    it failed")
+	s.press("r")
+	s.shows("is active")
+	s.press("esc")
+	s.until("the resumed schedule to go", func() bool { return !strings.Contains(s.text(), "Broken") })
+
+	s.open(viewSchedules)
+	s.inOrder("> Haiku", "asks the model", "Latest output,", "Snow on the cedar", "the quiet␛[2J branch", "Announce")
+	s.lacks("Hello world!")
+	s.press("down")
+	s.inOrder("Haiku", "> Announce", "Latest output,", "Hello world!", "Enter shows it")
+	s.lacks("Snow on the cedar")
+	s.lacks("Goodbye")
+	s.press("enter")
+	s.shows("Goodbye")
+	for _, size := range [][2]int{{40, 12}, {72, 12}, {39, 12}, {200, 60}} {
+		s.resize(size[0], size[1])
+		for _, v := range []view{viewInbox, viewSchedules} {
+			s.open(v)
+			for range 3 {
+				s.text() // which checks the layout
+				s.press("down")
+			}
+		}
+	}
+}

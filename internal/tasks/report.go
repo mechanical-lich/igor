@@ -22,7 +22,7 @@ func (s *Store) Listing() string {
 		b.WriteString("  none\n")
 	} else {
 		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "  ID\tWHEN\tNEXT RUN\tRUNS\tLAST\tTITLE")
+		fmt.Fprintln(w, "  ID\tKIND\tWHEN\tNEXT RUN\tRUNS\tLAST\tTITLE")
 		for _, sch := range schedules {
 			next := "paused"
 			if !sch.Paused {
@@ -32,7 +32,7 @@ func (s *Store) Listing() string {
 			if last == "" {
 				last = "-"
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, sch.InWords(), next, sch.Runs, last, OneLine(sch.Name(), 60))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, OneLine(string(sch.Kind), 10), sch.InWords(), next, sch.Runs, last, OneLine(sch.Name(), 60))
 		}
 		w.Flush()
 		for _, sch := range schedules {
@@ -89,7 +89,7 @@ func (s *Store) Details(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return s.taskDetails(t), nil
+	return s.taskDetails(t, true), nil
 }
 
 func line(b *strings.Builder, label, format string, args ...any) {
@@ -130,10 +130,14 @@ func (w *Work) details(b *strings.Builder) {
 	}
 }
 
-func (s *Store) taskDetails(t *Task) string {
+// taskDetails describes a task. Under its schedule, what it was to do has been
+// said already.
+func (s *Store) taskDetails(t *Task, work bool) string {
 	var b strings.Builder
 	line(&b, "Task", "%s", t.ID)
-	t.Work.details(&b)
+	if work {
+		t.Work.details(&b)
+	}
 	status := string(t.Status)
 	if t.CancelRequested && t.Status == Running {
 		status += " (asked to stop)"
@@ -184,10 +188,17 @@ func (s *Store) scheduleDetails(sch *Schedule) string {
 	if sch.LastTaskID == "" {
 		return b.String()
 	}
-	if t, err := s.Task(sch.LastTaskID); err == nil {
-		b.WriteString("\nMost recent run:\n" + s.taskDetails(t))
+	t, err := s.Task(sch.LastTaskID)
+	if err == nil {
+		b.WriteString("\nMost recent run:\n" + s.taskDetails(t, false))
 	} else {
 		line(&b, "Last run", "%s (task %s, whose record has been deleted)", sch.LastStatus, sch.LastTaskID)
+	}
+	if out := sch.LastOutput; out != nil && (err != nil || out.TaskID != sch.LastTaskID) {
+		fmt.Fprintf(&b, "\nLatest output, from task %s on %s:\n%s\n", out.TaskID, s.when(out.At), out.Text)
+		if out.Cut {
+			b.WriteString("(there is more in the task's record)\n")
+		}
 	}
 	return b.String()
 }

@@ -89,7 +89,6 @@ type model struct {
 	detailID  string // the task or schedule being read
 	detail    string
 	detailTop int
-	inboxTop  int
 
 	overview app.Overview
 	asked    int // counts requests for an overview, to drop answers that come late
@@ -565,8 +564,6 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	switch m.view {
 	case viewChat:
 		return m.chatKey(msg)
-	case viewInbox:
-		return m.inboxKey(key)
 	}
 	return m.listKey(msg)
 }
@@ -574,7 +571,7 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 func (m *model) goTo(v view) tea.Cmd {
 	m.view, m.detailID, m.browsing = v, "", false
 	if v == viewInbox {
-		m.inboxTop = 0
+		m.lists[v] = list{}
 		m.markSeen()
 	}
 	return m.refresh(false)

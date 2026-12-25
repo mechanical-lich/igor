@@ -136,14 +136,14 @@ func TestTaskSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200}
+	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200}
 	if cfg.Tasks != want {
 		t.Errorf("got %+v, want %+v", cfg.Tasks, want)
 	}
 	if def, _, _ := Load(write(t, `{}`)); !def.Tasks.ConfirmSchedules {
 		t.Error("schedules should need confirming unless the config says otherwise")
 	}
-	for _, bad := range []string{`{"max_failures": 0}`, `{"min_interval_seconds": 0}`, `{"max_schedules": -1}`, `{"max_queued": -1}`, `{"keep_finished": -1}`, `{"prompt_timeout_seconds": 0}`, `{"chat_idle_seconds": -1}`} {
+	for _, bad := range []string{`{"max_failures": 0}`, `{"min_interval_seconds": 0}`, `{"max_schedules": -1}`, `{"max_queued": -1}`, `{"keep_finished": -1}`, `{"min_prompt_interval_seconds": 0}`, `{"prompt_timeout_seconds": 0}`, `{"chat_idle_seconds": -1}`} {
 		if _, _, err := Load(write(t, `{"tasks": `+bad+`}`)); err == nil || !strings.Contains(err.Error(), "tasks.") {
 			t.Errorf("%s should be refused, got %v", bad, err)
 		}

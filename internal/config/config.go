@@ -44,6 +44,10 @@ type Tasks struct {
 	// MinIntervalSeconds is the shortest allowed gap between runs of one
 	// schedule, so a mistake cannot have something running every second.
 	MinIntervalSeconds int `json:"min_interval_seconds"`
+	// MinPromptIntervalSeconds is the same for a schedule that gives the model
+	// a prompt. Each run can keep the model server busy for minutes, so it is
+	// longer.
+	MinPromptIntervalSeconds int `json:"min_prompt_interval_seconds"`
 	// MaxFailures is how many runs in a row may fail before a schedule is
 	// paused rather than left to fail for ever.
 	MaxFailures int `json:"max_failures"`
@@ -81,6 +85,7 @@ func (t *Tasks) validate() error {
 		{"max_schedules", t.MaxSchedules, 0},
 		{"max_queued", t.MaxQueued, 0},
 		{"min_interval_seconds", t.MinIntervalSeconds, 1},
+		{"min_prompt_interval_seconds", t.MinPromptIntervalSeconds, 1},
 		{"max_failures", t.MaxFailures, 1},
 		{"keep_finished", t.KeepFinished, 0},
 		{"prompt_timeout_seconds", t.PromptTimeoutSeconds, 1},
@@ -190,6 +195,8 @@ func Default() Config {
 			MaxFailures:        3,
 			ConfirmSchedules:   true,
 			KeepFinished:       200,
+
+			MinPromptIntervalSeconds: 900,
 
 			PromptTimeoutSeconds: 7200,
 		},

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -34,21 +35,44 @@ type RunCount struct {
 
 // Inbox is what happened since the user was last told, and what needs them.
 type Inbox struct {
-	sections []string
-	upTo     Seen
+	Entries []Entry // those with the same heading are together
+	upTo    Seen
 	// News is how many things happened: schedules that ran and background
 	// tasks that finished. Paused is how many schedules are paused, which are
 	// listed however long ago the user was told.
 	News, Paused int
 }
 
+// Entry is one thing the inbox tells the user.
+type Entry struct {
+	Heading string // of the section it belongs to
+	ID      string // tells it from the others
+	// About is the id of the task or schedule to look at for the whole story.
+	About string
+	// Text is one line, and perhaps more that are indented below it. It is
+	// safe to show in a terminal.
+	Text string
+}
+
 // Empty reports whether there is nothing to tell the user.
-func (i *Inbox) Empty() bool { return len(i.sections) == 0 }
+func (i *Inbox) Empty() bool { return len(i.Entries) == 0 }
 
 // Text is the inbox for a person, or for the model as the result of a tool it
 // called. It quotes results and errors, which can hold text from the web, so
 // it must never go into the model's instructions.
-func (i *Inbox) Text() string { return strings.Join(i.sections, "\n") }
+func (i *Inbox) Text() string {
+	var b strings.Builder
+	for n, e := range i.Entries {
+		if n == 0 || e.Heading != i.Entries[n-1].Heading {
+			if n > 0 {
+				b.WriteByte('\n')
+			}
+			b.WriteString(e.Heading + "\n")
+		}
+		b.WriteString("  " + strings.ReplaceAll(e.Text, "\n", "\n  ") + "\n")
+	}
+	return b.String()
+}
 
 func (s *Store) seenPath() string { return filepath.Join(s.dir, "inbox-seen.json") }
 
@@ -97,7 +121,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 	defer release()
 
 	in := &Inbox{upTo: Seen{At: s.now(), Runs: map[string]RunCount{}}}
-	var background []string
+	var background []Entry
 	lastFailure := map[string]*Task{}
 	for _, t := range s.byFinish() {
 		if !unseen(t, since) {
@@ -105,13 +129,13 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		}
 		if t.ScheduleID == "" {
 			in.News++
-			background = append(background, "  "+s.backgroundLine(t))
+			background = append(background, Entry{"Background tasks that finished:", t.ID, t.ID, s.backgroundLine(t)})
 		} else if t.Status == Failed {
 			lastFailure[t.ScheduleID] = t
 		}
 	}
 
-	var ran, paused []string
+	var ran, paused []Entry
 	for _, sch := range s.Schedules() {
 		count := RunCount{Total: sch.Runs, Failed: sch.FailedRuns}
 		in.upTo.Runs[sch.ID] = count
@@ -121,10 +145,24 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		} // otherwise the file was edited and its counts started again
 		if count.Total > 0 {
 			in.News++
-			ran = append(ran, "  "+s.runsLine(sch, count))
+			about, text := sch.LastTaskID, s.runsLine(sch, count)
 			if t := lastFailure[sch.ID]; t != nil {
-				ran = append(ran, fmt.Sprintf("    last failure %s (%s): %s", s.Show(t.Finished), t.ID, OneLine(t.Error, 200)))
+				about = t.ID
+				text += fmt.Sprintf("\n  last failure %s (%s): %s", s.Show(t.Finished), t.ID, OneLine(t.Error, 200))
 			}
+			if out := sch.LastOutput; out != nil && out.At.After(since.At) {
+				if lines, more := out.Excerpt(); len(lines) > 0 {
+					about = out.TaskID
+					text += fmt.Sprintf("\n  latest output (%s):\n    ", OneLine(out.TaskID, 40)) + strings.Join(lines, "\n    ")
+					if more {
+						text += "\n    (there is more; igor -task " + OneLine(out.TaskID, 40) + " shows all of it)"
+					}
+				}
+			}
+			if about == "" {
+				about = sch.ID
+			}
+			ran = append(ran, Entry{"Schedules that ran:", sch.ID, about, text})
 		}
 		if sch.Paused {
 			reason := OneLine(sch.PausedReason, 300)
@@ -132,22 +170,12 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 				reason = "no reason was recorded"
 			}
 			in.Paused++
-			paused = append(paused, fmt.Sprintf("  %s (%s): %s\n    Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.Name(), 60), sch.ID, reason, sch.ID))
+			paused = append(paused, Entry{"Paused schedules, which will not run until you resume them:", "paused " + sch.ID, sch.ID,
+				fmt.Sprintf("%s (%s): %s\n  Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.Name(), 60), sch.ID, reason, sch.ID)})
 		}
 	}
 
-	for _, section := range []struct {
-		heading string
-		lines   []string
-	}{
-		{"Schedules that ran:", ran},
-		{"Background tasks that finished:", background},
-		{"Paused schedules, which will not run until you resume them:", paused},
-	} {
-		if len(section.lines) > 0 {
-			in.sections = append(in.sections, section.heading+"\n"+strings.Join(section.lines, "\n")+"\n")
-		}
-	}
+	in.Entries = slices.Concat(ran, background, paused)
 	return in, nil
 }
 
@@ -197,10 +225,19 @@ func (s *Store) byFinish() []*Task {
 
 // Prune deletes the records of the longest-finished tasks beyond keep. A busy
 // schedule would soon push everything else out, so background tasks and failed
-// runs the user has not been told about stay, up to a limit. Successful runs
-// do not need to: the schedule counts them.
+// runs the user has not been told about stay, up to a limit. Of the successful
+// runs only the latest does: the schedule counts the others.
 func (s *Store) Prune(keep int) {
 	seen := s.Seen()
+	// The inbox and the schedule point the user to these for the whole of what
+	// they show the start of.
+	pointedTo := map[string]bool{}
+	for _, sch := range s.Schedules() {
+		pointedTo[sch.LastTaskID] = true
+		if sch.LastOutput != nil {
+			pointedTo[sch.LastOutput.TaskID] = true
+		}
+	}
 	finished := s.byFinish()
 	kept := map[string]int{}
 	for i := len(finished) - 1; i >= 0; i-- {
@@ -213,7 +250,7 @@ func (s *Store) Prune(keep int) {
 			kept[t.ScheduleID]++
 			news = kept[t.ScheduleID] <= limit
 		}
-		if news || len(finished)-i <= keep {
+		if news || pointedTo[t.ID] || len(finished)-i <= keep {
 			continue
 		}
 		if path, err := s.path(t.ID); err == nil {

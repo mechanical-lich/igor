@@ -2,11 +2,14 @@
 
 ## igor-server
 
-The first version is done: `igor-server` runs one-off background prompts and recurring plugin schedules, and the chat can create, list, inspect and cancel them. See "Background tasks and schedules" in the README.
+The first version is done: `igor-server` runs one-off background prompts and recurring schedules, each of a plugin or a prompt, and the chat can create, list, inspect and cancel them. See "Background tasks and schedules" in the README.
 
 Deliberately left for later:
 
 - More kinds of timing. A schedule has an interval or one time of day, optionally on some days of the week. Still open: cron expressions, days of the month, several times a day in one schedule, and time zones other than the server's
+- A one-off task at a given time ("in 10 minutes", "tomorrow at 9"). There is none, so when asked for one the model made a repeating schedule and said so
+- Starting an interval schedule at once ("every 15 minutes starting now"). The first run is always one interval after it is made
+- Runs of a scheduled prompt that know what earlier runs said, so that they can avoid repeating themselves
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
 - Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox shows news on the screen or with `-inbox`, so nothing reaches a user who is not looking
@@ -22,9 +25,9 @@ Deliberately left for later:
 
 ## Open design questions
 
-- Decided: there are two kinds of task, a full agent run (a prompt, the model decides what to do) and a direct plugin call (no model). Recurring work should be a direct plugin call wherever a script can do it. Still open: whether a third kind is wanted, a script that runs unattended and calls the model only for one step, such as wording a summary of the data it gathered.
+- Decided: there are two kinds of task, a full agent run (a prompt, the model decides what to do) and a direct plugin call (no model). Recurring work should be a direct plugin call wherever a script can do it; a prompt can be scheduled for the rest. Still open: whether a third kind is wanted, a script that runs unattended and calls the model only for one step, such as wording a summary of the data it gathered.
 - Workspaces (one shared workspace for now): sharing needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
-- Where results go (today the task record and any files the task writes): a file, or a reply on the channel that triggered the task. The inbox tells the user that something finished, with one line of the result.
+- Where results go (today the task record and any files the task writes): a file, or a reply on the channel that triggered the task. The inbox tells the user that something finished, with one line of a background task's result and the first few lines of a schedule's latest output.
 - Permissions per trigger: messages from Discord or Slack are untrusted input. Decide which tools a triggered task may use, and whether it may write plugins or schedule further tasks.
 - Decided: the config limits the number of schedules and the minimum interval, and igor asks the user before creating a schedule unless told not to.
 - One model server: background prompts can be made to wait for a quiet chat (off by default). Still open: pausing one between steps when a chat starts.
@@ -74,6 +77,7 @@ The first version of the full-screen interface is done. Left for later:
 
 ## Smaller items
 
+- Random numbers in plugins: the model wrote `rnd` without parentheses, got "undefined variable", wrongly concluded that random numbers were unavailable and worked around it with the clock. Show the call as `rnd()` in the language notes, or make the error suggest it
 - ~~Switching chats from inside a running session~~ done: the full-screen interface. See "The screen" in the README
 - ~~Line editing and history~~ done, on the screen. The line-by-line chat has neither
 - Streaming replies: show the answer as the model writes it. `llm.Client.Chat` returns a whole message today

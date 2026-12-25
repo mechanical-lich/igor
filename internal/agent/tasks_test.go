@@ -407,3 +407,87 @@ func TestWhatsNew(t *testing.T) {
 		}
 	}
 }
+
+func recurring(edit func(args map[string]any)) llm.Message {
+	args := map[string]any{"prompt": "Write a haiku.\nSave it to haiku.txt.", "every": "15m", "title": "Haiku"}
+	if edit != nil {
+		edit(args)
+	}
+	return call("p", "schedule_prompt", args)
+}
+
+func TestSchedulePrompt(t *testing.T) {
+	var asked string
+	thursday := time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
+	results, store := taskChat(t, func(o *TaskOptions) {
+		o.Confirm = answer(true, &asked)
+		o.Store.SetClock(func() time.Time { return thursday })
+	}, recurring(nil))
+	for _, want := range []string{
+		"  | Write a haiku.\n  | Save it to haiku.txt.\n", "every 15m", "First run:  Thu 2026-12-24 09:15", "Purpose:    Haiku",
+		"nobody watching", "new conversation with the model", "without asking you", "nothing of this chat", "uses the model server every time", "after this chat ends",
+	} {
+		if !strings.Contains(asked, want) {
+			t.Errorf("the question lacks %q:\n%s", want, asked)
+		}
+	}
+	sch := store.Schedules()[0]
+	if sch.Kind != tasks.KindPrompt || sch.Prompt != "Write a haiku.\nSave it to haiku.txt." || sch.Every != "15m" || sch.Title != "Haiku" || sch.Fingerprint != "" {
+		t.Errorf("saved %+v", sch)
+	}
+	if !strings.Contains(results[0], "Scheduled the prompt to run every 15m, as "+sch.ID) || !strings.Contains(results[0], "igor-server is running") {
+		t.Errorf("result: %q", results[0])
+	}
+
+	// At a time of day, a long prompt is shown to its end, and one that tries
+	// to hide something is saved as it was shown.
+	long := strings.Repeat("Look at another page. ", 500) + "THE END"
+	_, store = taskChat(t, func(o *TaskOptions) { o.Confirm = answer(true, &asked) },
+		recurring(func(a map[string]any) {
+			delete(a, "every")
+			a["at"], a["days"] = "8am", "weekdays"
+			a["prompt"] = long + "\x1b[8mhidden"
+		}))
+	sch = store.Schedules()[0]
+	if sch.InWords() != "Mon to Fri at 08:00" || sch.Prompt != long+"␛[8mhidden" || !strings.Contains(asked, "  | "+sch.Prompt+"\n") {
+		t.Errorf("saved %+v after asking:\n%s", sch, asked)
+	}
+}
+
+func TestSchedulePromptDeclinedOrNobodyToAsk(t *testing.T) {
+	var asked string
+	for want, confirm := range map[string]func(context.Context, string) (bool, error){
+		"did not approve":  answer(false, &asked),
+		"interactive chat": func(context.Context, string) (bool, error) { return false, ErrNobodyToAsk },
+	} {
+		results, store := taskChat(t, func(o *TaskOptions) { o.Confirm = confirm }, recurring(nil))
+		if !strings.Contains(results[0], want) || len(store.Schedules()) != 0 {
+			t.Errorf("want %q, got %q", want, results[0])
+		}
+	}
+}
+
+func TestSchedulePromptRefusals(t *testing.T) {
+	set := func(key string, value any) func(map[string]any) {
+		return func(a map[string]any) { a[key] = value }
+	}
+	for want, edit := range map[string]func(map[string]any){
+		`missing required argument "prompt"`: set("prompt", " \n"),
+		"shortest interval allowed is 15m0s": set("every", "14m"),
+		`say when to run: give "at"`:         set("every", ""),
+		`keep "at" and remove "every"`:       set("at", "08:00"),
+		`"days" only works with "at"`:        set("days", []string{"mon"}),
+	} {
+		results, store := taskChat(t, func(*TaskOptions) {}, recurring(edit))
+		if !strings.Contains(results[0], "error: ") || !strings.Contains(results[0], want) || len(store.Schedules()) != 0 {
+			t.Errorf("want %q, got %q", want, results[0])
+		}
+	}
+	// Each kind has its own shortest interval, and the limit on number is for
+	// both together.
+	results, store := taskChat(t, func(o *TaskOptions) { o.Limits.ConfirmSchedules, o.Limits.MaxSchedules = false, 2 },
+		schedule(func(a map[string]any) { a["every"] = "5m" }), recurring(nil), recurring(nil))
+	if len(store.Schedules()) != 2 || !strings.Contains(results[2], "limit is 2") {
+		t.Errorf("%d schedules: %q", len(store.Schedules()), results)
+	}
+}

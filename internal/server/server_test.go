@@ -838,7 +838,8 @@ func TestWeekdayMorningsForAWeek(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := "Schedules that ran:\n  tick (" + id + ", Mon to Fri at 08:00): 5 runs, none failed, last on Thu 2026-03-12 08:00\n"
+	want := "Schedules that ran:\n  tick (" + id + ", Mon to Fri at 08:00): 5 runs, none failed, last on Thu 2026-03-12 08:00\n" +
+		"    latest output (" + r.sched(id).LastTaskID + "):\n      ticked\n"
 	if got := inbox.Text(); got != want {
 		t.Errorf("inbox:\n%s\nwant:\n%s", got, want)
 	}
@@ -904,5 +905,202 @@ func TestHandWrittenTimeOfDay(t *testing.T) {
 	r.advance(22 * time.Hour)
 	if got := r.read("ticks.txt"); got != "x" {
 		t.Errorf("ran %d times, so the old time was still used", len(got))
+	}
+}
+
+// openPlugins gives a chat, or a command, its own view of the plugins.
+func (r *rig) openPlugins() *plugin.Registry {
+	r.t.Helper()
+	sb, err := sandbox.New(r.cfg)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	r.t.Cleanup(func() { sb.Close() })
+	reg, err := plugin.NewRegistry(sb, r.cfg.Limits)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	reg.Reload()
+	return reg
+}
+
+func (r *rig) inbox() string {
+	r.t.Helper()
+	in, err := r.store.Inbox(r.store.Seen())
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return in.Text()
+}
+
+func (r *rig) schedulePrompt(text string, timing tasks.Timing) string {
+	r.t.Helper()
+	sch, err := r.store.AddSchedule(promptWork(text), timing, "", 20)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return sch.ID
+}
+
+// The user's own case: "write a haiku every 15 minutes".
+func TestHaikuEveryFifteenMinutes(t *testing.T) {
+	r := newRig(t, nil)
+	const prompt = "Write one haiku about the season. Answer with the haiku only."
+	chatModel := &scriptedModel{replies: []llm.Message{
+		call("schedule_prompt", map[string]any{"prompt": prompt, "every": "15m", "title": "Haiku"}),
+		say("You will find a new haiku in your inbox every 15 minutes."),
+	}}
+	chat := agent.New(chatModel, r.openPlugins(), r.cfg.Limits, agent.Observer{})
+	asked := ""
+	chat.UseTasks(agent.TaskOptions{
+		Store: r.store, Limits: r.cfg.Tasks, ServerRunning: func() bool { return true },
+		Confirm: func(_ context.Context, question string) (bool, error) { asked += question; return true, nil },
+	})
+	if _, err := chat.Send(context.Background(), "Create a task that writes a haiku every 15 minutes"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(asked, prompt) != 1 || len(r.store.Schedules()) != 1 {
+		t.Fatalf("%d schedules after asking %q", len(r.store.Schedules()), asked)
+	}
+
+	haiku := []string{"Snow on the cedar\na crow shakes the quiet loose\nand the branch lifts up", "Ice along the pond\none leaf held under the glass\nstill the shape of wind", "Lamp in the window\nthe long night leans in to read\nover my shoulder"}
+	r.model = &scriptedModel{replies: []llm.Message{say(haiku[0]), say(haiku[1]), say(haiku[2])}}
+	for range 9 {
+		r.advance(5 * time.Minute)
+	}
+
+	runs := r.store.Tasks()
+	if len(runs) != 3 {
+		t.Fatalf("%d runs in 45 minutes, want 3", len(runs))
+	}
+	for i, run := range runs {
+		if run.Status != tasks.Done || run.Kind != tasks.KindPrompt || run.Result != haiku[i] || run.Log == "" {
+			t.Errorf("run %d: %+v", i, run)
+		}
+	}
+	sch := r.store.Schedules()[0]
+	want := "Schedules that ran:\n  Haiku (" + sch.ID + ", every 15m): 3 runs, none failed, last on Thu 2026-12-24 09:45\n" +
+		"    latest output (" + runs[2].ID + "):\n      " + strings.ReplaceAll(haiku[2], "\n", "\n      ") + "\n"
+	if got := r.inbox(); got != want {
+		t.Errorf("inbox:\n%s\nwant:\n%s", got, want)
+	}
+
+	// The run cannot make more schedules, and knows that it is one of many.
+	for _, name := range r.model.tools {
+		if strings.Contains(name, "schedule") || strings.Contains(name, "task") || name == "whats_new" {
+			t.Errorf("a scheduled prompt was given the tool %s", name)
+		}
+	}
+	if !strings.Contains(r.model.system, "one run of a recurring job") || strings.Contains(r.model.system, "Lamp in the window") {
+		t.Errorf("the instructions of a run:\n%s", r.model.system)
+	}
+}
+
+func TestScheduledPromptPausesAndResumes(t *testing.T) {
+	r := newRig(t, nil)
+	r.model = &scriptedModel{replies: []llm.Message{say("fine")}} // and then it fails
+	id := r.schedulePrompt("x", tasks.Timing{Every: "15m"})
+	for range 6 {
+		r.advance(15 * time.Minute)
+	}
+	sch := r.sched(id)
+	if !sch.Paused || sch.Runs != 4 || sch.FailedRuns != 3 || !strings.Contains(sch.PausedReason, "ran out of replies") {
+		t.Fatalf("schedule: %+v", sch)
+	}
+	// The last good answer is still news, and so are the failures.
+	if got := r.inbox(); !strings.Contains(got, "4 runs, 3 failed") || !strings.Contains(got, "last failure") || !strings.Contains(got, "      fine\n") || !strings.Contains(got, "Paused schedules") {
+		t.Errorf("inbox:\n%s", got)
+	}
+
+	// There is no script that could have changed, so nothing to approve.
+	said, err := agent.ResumeSchedule(context.Background(), agent.TaskOptions{Store: r.store, Limits: r.cfg.Tasks}, r.openPlugins(), id)
+	if err != nil || !strings.Contains(said, "is active") {
+		t.Fatalf("resume: %q, %v", said, err)
+	}
+	if _, err := agent.ResumeSchedule(context.Background(), agent.TaskOptions{Store: r.store, Limits: r.cfg.Tasks}, r.openPlugins(), id); err == nil || strings.Contains(err.Error(), "plugin") {
+		t.Errorf("resuming twice: %v", err)
+	}
+	r.model.replies = []llm.Message{say("back again")}
+	r.advance(15 * time.Minute)
+	if sch = r.sched(id); sch.Runs != 5 || sch.Failures != 0 || sch.LastOutput.Text != "back again" {
+		t.Errorf("after resuming: %+v", sch)
+	}
+}
+
+func TestScheduledPromptWaitsForAQuietChatWithoutPilingUp(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.ChatIdleSeconds = 1000 })
+	r.model = &scriptedModel{replies: []llm.Message{say("one")}}
+	id := r.schedulePrompt("x", tasks.Timing{Every: "15m"})
+	for range 4 {
+		r.now = r.now.Add(15 * time.Minute)
+		r.store.ChatTurn()()
+		r.settle()
+	}
+	if waiting := r.store.Unfinished(); len(waiting) != 1 || r.sched(id).Runs != 0 {
+		t.Fatalf("%d waiting, %d runs", len(waiting), r.sched(id).Runs)
+	}
+	if !r.said("its previous run has not finished") {
+		t.Errorf("events: %q", r.events)
+	}
+	r.advance(1001 * time.Second) // the next one is due too, and is skipped
+	if got := r.sched(id); got.Runs != 1 || got.LastOutput.Text != "one" || len(r.store.Unfinished()) != 0 {
+		t.Errorf("once quiet: %+v", got)
+	}
+}
+
+func TestScheduledPromptIsStoppedAtItsTimeLimit(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.PromptTimeoutSeconds = 1 })
+	r.model = &scriptedModel{block: true, started: make(chan struct{})}
+	id := r.schedulePrompt("x", tasks.Timing{At: "10:00"})
+	r.advance(time.Hour)
+	if got := r.sched(id); got.Failures != 1 || got.LastOutput != nil || !strings.Contains(r.task(got.LastTaskID).Error, "prompt_timeout_seconds") {
+		t.Errorf("schedule: %+v", got)
+	}
+}
+
+func TestHandWrittenPromptSchedule(t *testing.T) {
+	r := newRig(t, nil)
+	r.model = &scriptedModel{replies: []llm.Message{say("hello")}}
+	const id = "s-20261224-090000-0001"
+	dir := filepath.Join(r.cfg.TaskDir(), "schedules")
+	os.MkdirAll(dir, 0o700)
+	if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(`{"kind": "prompt", "prompt": "Greet me", "at": "9:30am"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.advance(time.Minute)
+	r.advance(29 * time.Minute)
+	sch := r.sched(id)
+	if sch.Runs != 1 || sch.LastStatus != tasks.Done || sch.Paused {
+		t.Errorf("schedule: %+v", sch)
+	}
+	details, _ := r.store.Details(id)
+	for _, text := range []string{r.store.Listing(), details, r.inbox()} {
+		if !strings.Contains(text, "Greet me") || !strings.Contains(text, "every day at 09:30") {
+			t.Errorf("described as:\n%s", text)
+		}
+	}
+	if strings.Count(details, "Greet me") != 1 || !strings.Contains(details, "Result:\nhello\n") {
+		t.Errorf("details:\n%s", details)
+	}
+}
+
+func TestLatestOutputOutlivesOtherRecords(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.KeepFinished = 0 })
+	r.write("plugins/tick.bas", tick)
+	r.write("plugins/daily.bas", strings.Replace(source("daily", `    return "Hello world!"`), "tick", "daily", 1))
+	daily := r.scheduleAt("daily", "", tasks.Timing{At: "10:00"})
+	r.schedule("tick", "", "1h")
+	for range 12 {
+		r.advance(time.Hour)
+	}
+	last := r.sched(daily).LastTaskID
+	if n := len(r.store.Tasks()); n != 2 || r.task(last).Result != "Hello world!" {
+		t.Errorf("%d records left, want the latest of each schedule", n)
+	}
+	// Even without its record there is the schedule's own copy.
+	os.Remove(filepath.Join(r.cfg.TaskDir(), "queue", last+".json"))
+	details, _ := r.store.Details(daily)
+	if !strings.Contains(details, "Hello world!") || !strings.Contains(r.inbox(), "      Hello world!\n") {
+		t.Errorf("without the record:\n%s\n%s", details, r.inbox())
 	}
 }

@@ -60,7 +60,7 @@ func TestInboxAcrossTheWaysToRunIgor(t *testing.T) {
 		t.Errorf("-inbox with nothing to show: %q", stdout)
 	}
 
-	const result = "Found 3 problems in the logs"
+	const result, output = "Found 3 problems in the logs", "Hello world!"
 	store := tasks.Open(filepath.Join(dir, "home", "tasks"))
 	job, err := store.Enqueue(tasks.Work{Kind: tasks.KindPrompt, Title: "Check the logs", Prompt: "x"}, "")
 	if err != nil {
@@ -71,18 +71,35 @@ func TestInboxAcrossTheWaysToRunIgor(t *testing.T) {
 		return nil
 	})
 
+	sch, err := store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Announce", Prompt: "x"}, tasks.Timing{Every: "1h"}, "", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.UpdateSchedule(sch.ID, func(sch *tasks.Schedule) error {
+		sch.Runs, sch.LastRun, sch.LastTaskID = 1, store.Now(), "t-20261224-080000-0001" // its record is gone
+		sch.KeepOutput(sch.LastTaskID, store.Now(), output+"\x1b[2J\x1b]0;title\a")
+		return nil
+	})
+
 	// Neither of these counts as telling the user.
 	stdout, stderr := igor("", "-p", "hi")
 	if stdout != "hello\n" || strings.Contains(stderr, result) {
 		t.Errorf("-p printed %q and %q", stdout, stderr)
 	}
 	for range 2 {
-		if stdout, _ := igor("", "-inbox"); !strings.Contains(stdout, result) || !strings.Contains(stdout, "igor-server is NOT running") {
+		if stdout, _ := igor("", "-inbox"); !strings.Contains(stdout, result) || !strings.Contains(stdout, output+"␛[2J") || strings.Contains(stdout, "\x1b") || !strings.Contains(stdout, "igor-server is NOT running") {
 			t.Errorf("-inbox: %q", stdout)
 		}
 	}
 
+	if stdout, _ := igor("", "-task", sch.ID); !strings.Contains(stdout, "␛[2J") || strings.Contains(stdout, "\x1b") {
+		t.Errorf("-task: %q", stdout)
+	}
+
 	stdout, stderr = igor("hi\n")
+	if !strings.Contains(stderr, output) || strings.Contains(stderr, "\x1b") {
+		t.Errorf("the chat should show the schedule's output safely: %q", stderr)
+	}
 	if shown, prompt := strings.Index(stderr, result), strings.Index(stderr, "\n> "); shown < 0 || shown > prompt {
 		t.Errorf("the chat should show the inbox before its first prompt:\n%s", stderr)
 	}
@@ -100,7 +117,7 @@ func TestInboxAcrossTheWaysToRunIgor(t *testing.T) {
 		t.Fatalf("%d requests to the model, want 2", len(requests))
 	}
 	for _, request := range requests {
-		if strings.Contains(request, result) {
+		if strings.Contains(request, result) || strings.Contains(request, output) {
 			t.Error("a task's result was sent to the model without it asking")
 		}
 	}

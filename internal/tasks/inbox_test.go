@@ -219,3 +219,54 @@ func TestPruneKeepsWhatTheUserHasNotSeen(t *testing.T) {
 		t.Errorf("%d records left once seen, want 3", n)
 	}
 }
+
+func TestLatestOutputInTheInbox(t *testing.T) {
+	s, tick := store(t)
+	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "f", 5)
+	produce := func(text string) *Task {
+		t.Helper()
+		tick(time.Hour)
+		task := ran(t, s, sch.ID, Done, text)
+		s.UpdateSchedule(sch.ID, func(sch *Schedule) error {
+			sch.LastTaskID = task.ID
+			sch.KeepOutput(task.ID, s.Now(), text)
+			return nil
+		})
+		return task
+	}
+	produce("first")
+	last := produce("\n  second\x1b[2J\n\n\x07line\t\u202etwo\n")
+	in := inbox(t, s)
+	text := in.Text()
+	if !strings.Contains(text, "2 runs") || strings.Contains(text, "first") ||
+		!strings.Contains(text, "    latest output ("+last.ID+"):\n      second␛[2J\n      ␇line    \ufffdtwo\n") {
+		t.Errorf("inbox:\n%q", text)
+	}
+	if len(in.Entries) != 1 || in.Entries[0].About != last.ID {
+		t.Errorf("entries: %+v", in.Entries)
+	}
+
+	// Long output is cut, and says where the rest is.
+	last = produce(strings.Repeat("word ", 100) + strings.Repeat("\nline", 500))
+	text = inbox(t, s).Text()
+	if n := strings.Count(text, "\n"); n > 12 || !strings.Contains(text, "igor -task "+last.ID+" shows all of it") {
+		t.Errorf("%d lines:\n%s", n, text)
+	}
+	if kept, _ := s.Schedule(sch.ID); len(kept.LastOutput.Text) > maxKeptOutput || !kept.LastOutput.Cut {
+		t.Errorf("kept %d characters", len(kept.LastOutput.Text))
+	}
+
+	// What was shown once is not news again when a later run fails.
+	markSeen(t, s)
+	tick(time.Hour)
+	bad := ran(t, s, sch.ID, Failed, "disk full")
+	in = inbox(t, s)
+	if text = in.Text(); strings.Contains(text, "latest output") || !strings.Contains(text, "disk full") || in.Entries[0].About != bad.ID {
+		t.Errorf("after a failure:\n%s", text)
+	}
+	markSeen(t, s)
+	produce("") // nothing to show
+	if text = inbox(t, s).Text(); !strings.Contains(text, "1 run,") || strings.Contains(text, "latest output") {
+		t.Errorf("after a run without output:\n%s", text)
+	}
+}

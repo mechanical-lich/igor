@@ -30,6 +30,7 @@
     "max_schedules": 20,
     "max_queued": 10,
     "min_interval_seconds": 300,
+    "min_prompt_interval_seconds": 900,
     "max_failures": 3,
     "confirm_schedules": true,
     "keep_finished": 200,

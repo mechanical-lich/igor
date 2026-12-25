@@ -303,7 +303,7 @@ func (s *Server) runTask(ctx context.Context, id string) bool {
 	}
 	s.finish(t, status, result, err)
 	if t.ScheduleID != "" && notRun == "" {
-		s.recordRun(t, status, err)
+		s.recordRun(t, status, result, err)
 	}
 	return true
 }
@@ -331,7 +331,7 @@ func (s *Server) finish(t *tasks.Task, status tasks.Status, result string, taskE
 
 // recordRun updates a schedule after one of its runs, and pauses it if it has
 // failed too many times in a row.
-func (s *Server) recordRun(t *tasks.Task, status tasks.Status, taskErr error) {
+func (s *Server) recordRun(t *tasks.Task, status tasks.Status, result string, taskErr error) {
 	paused := ""
 	s.updateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
 		sch.Runs++
@@ -342,6 +342,7 @@ func (s *Server) recordRun(t *tasks.Task, status tasks.Status, taskErr error) {
 		switch {
 		case status == tasks.Done:
 			sch.Failures = 0
+			sch.KeepOutput(t.ID, sch.LastRun, result)
 		case status == tasks.Failed && !errors.Is(taskErr, errStopping):
 			sch.Failures++
 		}
@@ -469,6 +470,8 @@ const backgroundPrompt = `# Background task
 
 You are running as a background task. Nobody is reading along and nobody can answer a question, so make sensible choices yourself and finish the job. Your final answer is saved for the user to read later: say what you did, where you put any files, and anything that went wrong. You cannot schedule or queue further tasks.`
 
+const recurringPrompt = `This is one run of a recurring job. The user's inbox shows the first few lines of your final answer, so if you were asked for a text, answer with the text itself and no introduction.`
+
 // runPrompt gives the prompt to the model in a fresh conversation, set up as
 // cmd/igor does for a chat but without the tools that manage tasks, so a
 // background task cannot create more of them.
@@ -481,6 +484,9 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.R
 	ag := agent.New(s.newModel(), plugins, s.cfg.Limits, agent.Observer{})
 	ag.SetContextTokens(s.cfg.Model.ContextTokens)
 	ag.AddToSystemPrompt(backgroundPrompt)
+	if t.ScheduleID != "" {
+		ag.AddToSystemPrompt(recurringPrompt)
+	}
 	ag.UseNotes(notes.Open(s.cfg.NotesPath()))
 
 	if s.cfg.LogDir != "" {

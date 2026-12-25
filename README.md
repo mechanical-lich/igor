@@ -76,8 +76,8 @@ move between the views:
 | Chat | Talk to igor. Tool steps appear as they happen, one line each. |
 | Chats | Your saved chats, most recently used first. Type to find one by its title. Open or delete one, or start another with New chat at the top. |
 | Tasks | Background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
-| Schedules | When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. |
-| Inbox | What has happened since you were last told. Opening it counts as telling you. |
+| Schedules | When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. The chosen one also shows the start of its latest output. |
+| Inbox | What has happened since you were last told, with the latest output of each schedule. Enter opens the run or task for all of it. Opening the view counts as telling you. |
 | Notes | What you have asked igor to remember. |
 
 The numbers beside the views are how many entries each has. For Tasks, `1 of 5`
@@ -171,6 +171,7 @@ for the workspace.
     "max_schedules": 20,
     "max_queued": 10,
     "min_interval_seconds": 300,
+    "min_prompt_interval_seconds": 900,
     "max_failures": 3,
     "confirm_schedules": true,
     "keep_finished": 200,
@@ -206,11 +207,12 @@ for the workspace.
 | `tasks.max_schedules` | How many schedules may exist at once, paused ones included. |
 | `tasks.max_queued` | How many background prompt tasks may be waiting at once. At the limit igor cannot queue another until one starts or is cancelled. `0` allows none. Runs of schedules do not count. |
 | `tasks.min_interval_seconds` | Shortest interval igor may schedule a plugin at. |
+| `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see The inbox. |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
-| `tasks.chat_idle_seconds` | Hold background prompt tasks until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
+| `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
 
 A setting that is `null` in the example above can simply be left out. Unknown
 setting names are rejected, so a misspelt one is reported when igor starts.
@@ -416,18 +418,34 @@ There are two kinds of task:
 | Kind | What happens | Use it for |
 |---|---|---|
 | Plugin | Runs one plugin with fixed arguments. The model is not involved. | Anything a script can do, above all recurring work |
-| Prompt | Gives a prompt to the model in a new conversation with your notes and igor's usual tools | One-off jobs that need judgement |
+| Prompt | Gives a prompt to the model in a new conversation with your notes and igor's usual tools | One-off jobs that need judgement, and recurring ones that need it, or fresh writing, every time |
 
 **Asking for one.** Ask igor in a chat, for example "generate the sales report
 every weekday at 8am" or "check the site every 12 hours". igor writes a plugin,
-runs it once to check it, and schedules it. From then on the server runs the plugin directly. For a one-off job, ask
-igor to do it in the background. A background task sees nothing of the chat
-that started it, and cannot schedule or queue further work.
+runs it once to check it, and schedules it. From then on the server runs the
+plugin directly. For a one-off job, ask igor to do it in the background.
+
+If every run needs the model, igor schedules a prompt instead: for example
+"write a new haiku every morning" or "read the error log every weekday at 9 and
+tell me what matters". Each run is a new conversation, so it does not know what
+earlier runs said. igor should use a plugin wherever a script can do the job,
+because it is quicker, does the same thing every time and leaves the model
+server free.
+
+A prompt task sees nothing of the chat that started it, and cannot schedule or
+queue further work.
 
 **Approving a schedule.** A schedule keeps acting after the chat has ended, so
-igor asks first, showing the plugin, its arguments, when it will run and the
-first run. Only `yes` or `y` approves it. With `-p` there is nobody to ask, so igor refuses to create
-schedules unless `tasks.confirm_schedules` is `false`.
+igor asks first, showing when it will run, the first run, and what it does:
+
+- For a plugin, its script and its arguments. If the script is changed later, the
+  schedule is paused until you approve it again.
+- For a prompt, the whole prompt, and a reminder that the model will use igor's
+  tools with nobody watching. You are approving the request, not each thing the
+  model does about it.
+
+Only `yes` or `y` approves it. With `-p` there is nobody to ask, so igor refuses
+to create schedules unless `tasks.confirm_schedules` is `false`.
 
 **Timing.** A schedule has one of two forms:
 
@@ -440,27 +458,35 @@ schedules unless `tasks.confirm_schedules` is `false`.
 - **An interval**, such as `30m`, `12h`, `1h30m` or `1d`. The first run is one
   interval after the schedule is made, and later runs keep to those times. `1d`
   means 24 hours, so it shifts by an hour when the clocks change.
-  `tasks.min_interval_seconds` applies only to this form.
+  `tasks.min_interval_seconds`, and `tasks.min_prompt_interval_seconds` for a
+  prompt, apply only to this form.
 
 If the server was off when runs were due, it does one run when it starts, not
 all the missed ones. Tasks run one at a time, so a long one delays the rest.
 
 **The inbox.** When you start igor, it says if there is news, and the Inbox view
 shows what happened since you last looked. With `-plain` it is printed before the
-chat begins. There is a line for each schedule that ran, with how many runs
-failed and the last error, and a line for each background task that finished.
-Schedules that are paused are listed every time until you
-resume or remove them. You can also ask igor what happened while you were away.
+chat begins. There is a line for each background task that finished, and one for
+each schedule that ran, with how many runs failed and the last error. Below that
+is the start of what its latest successful run produced: what the plugin
+returned, or the model's answer. So "tell me X every morning" puts X in the
+inbox. To read all of it, press Enter on the entry, or use `./igor -task` with
+the id shown.
+
+Schedules that are paused are listed every time until you resume or remove them.
+You can also ask igor what happened while you were away.
 
 `./igor -inbox` shows the same at any time. Neither it nor `-p` counts as
 telling you, so it is all still news afterwards; only opening the Inbox view or
-starting a chat with `-plain` moves the inbox on. Cancelled tasks and removed schedules are left out.
+starting a chat with `-plain` moves the inbox on. Cancelled tasks and removed
+schedules are left out.
 
 Records you have not been told about are kept beyond `tasks.keep_finished`: up
 to 500 background tasks, and the last 20 failed runs of each schedule. Past that
 the oldest are deleted unseen, so that a chat you never open cannot fill the
 disk. Each schedule counts its own runs and failures, so those numbers are right
-even when the records have gone.
+even when the records have gone. The record of its latest run is always kept, and
+the schedule itself holds the first 2,000 characters of the latest output.
 
 **Checking and cancelling.** Use the Tasks and Schedules views, ask igor, or use
 `-tasks`, `-task <id>` and `-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,
@@ -480,11 +506,12 @@ path is shown by `-task`.
   default, in case the model server has hung.
 
 **Resuming.** Once the cause is fixed, press `r` in the Schedules view, ask igor
-to resume the schedule, or use `./igor -unpause <id>`. If the plugin is not the version you approved, you are
-asked to approve it again. The failure count starts afresh, and the next run is
+to resume the schedule, or use `./igor -unpause <id>`. If the plugin is not the
+version you approved, you are asked to approve it again. A prompt cannot change,
+so it resumes without asking. The failure count starts afresh, and the next run is
 at the schedule's next usual time; missed runs are not made up. Resuming also
 accepts an edited plugin before the server has paused its schedule. To change a
-schedule's arguments or timing, cancel it and make a new one.
+schedule's prompt, arguments or timing, cancel it and make a new one.
 
 **How it works.** igor and the server never talk to each other. They share the
 JSON files in `tasks/`, so either can be started or stopped at any time, and
@@ -504,9 +531,10 @@ hand, as `tasks/schedules/s-<date>-<time>-<4 hex digits>.json`:
 
 Leave out `days` to run every day. For an interval, replace `at` and `days` with
 `"every": "12h"`; a schedule cannot have both. With no `next_run`, a schedule
-with `at` waits for that time, and one with `every` runs straight away. Without a `fingerprint`, the server
-records the plugin as it is on the first run and holds the schedule to that. The
-limits on number and interval apply only to schedules igor makes.
+with `at` waits for that time, and one with `every` runs straight away. For a
+prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
+`args`. Without a `fingerprint`, the server records the plugin as it is on the
+first run and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.
 
 **Limits of this version:**
 
@@ -518,7 +546,7 @@ limits on number and interval apply only to schedules igor makes.
 - Results stay in the task's record, and in whatever files the task writes.
   You are told what finished in the inbox, not by a notification at the time. A
   record keeps the first 50,000 characters of a result.
-- A background prompt task and a chat share the model server. On a local model
+- A prompt task, scheduled or not, and a chat share the model server. On a local model
   they slow each other down, because the server re-reads each conversation when
   it switches between them. Set `tasks.chat_idle_seconds` to make prompt tasks
   wait until you have stopped chatting. Scheduled plugins still run on time. A
@@ -651,6 +679,7 @@ text of the answer only, so a model that guesses the right number passes.
 | `internal/tasks` | The files that hold tasks and schedules |
 | `internal/server` | The loop that runs them |
 | `internal/filelock` | File locks shared by igor and igor-server |
+| `internal/safetext` | Makes text from files, the web and the model safe to show in a terminal |
 | `internal/config` | Config loading and defaults |
 
 ## Tests
