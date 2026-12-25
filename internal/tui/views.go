@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -60,6 +61,10 @@ func (m *model) rows(w int) []row {
 			if t.CancelRequested && t.Status == tasks.Running {
 				status = "stopping"
 			}
+			if t.Waiting() {
+				rows = append(rows, row{id: t.ID, lines: []string{fmt.Sprintf("%-9s  %s  %s", "waits for", m.app.ShowTime(t.NotBefore), oneLine(t.Name()))}})
+				continue
+			}
 			rows = append(rows, row{id: t.ID, lines: []string{fmt.Sprintf("%-9s  %s  %s", status, m.app.ShowTime(t.Created), oneLine(t.Name()))}})
 		}
 	case viewSchedules:
@@ -87,6 +92,16 @@ func (m *model) rows(w int) []row {
 			}
 			rows = append(rows, row{id: s.ID, lines: append(lines, "")})
 		}
+		// One-offs too: somebody who asked for something at nine will look here.
+		for _, t := range m.oneOffs() {
+			lines := []string{oneLine(t.Name())}
+			does := ""
+			if t.Kind == tasks.KindPrompt {
+				does = " · asks the model"
+			}
+			lines = append(lines, wrap(m.app.DueText(t)+does, w-2)...)
+			rows = append(rows, row{id: t.ID, lines: append(lines, "")})
+		}
 	case viewInbox:
 		if o.Inbox == nil {
 			break
@@ -108,6 +123,17 @@ func (m *model) rows(w int) []row {
 		}
 	}
 	return rows
+}
+
+// oneOffs returns the tasks waiting for their moment, the first to be set first.
+func (m *model) oneOffs() []*tasks.Task {
+	var waiting []*tasks.Task
+	for _, t := range slices.Backward(m.overview.Tasks) {
+		if t.Waiting() {
+			waiting = append(waiting, t)
+		}
+	}
+	return waiting
 }
 
 // latestOutput is the start of what a schedule's latest run produced, to go
@@ -470,7 +496,7 @@ func (m *model) count(v view) string {
 		}
 		return strconv.Itoa(len(o.Tasks))
 	case viewSchedules:
-		return strconv.Itoa(len(o.Schedules))
+		return strconv.Itoa(len(o.Schedules) + len(m.oneOffs()))
 	case viewInbox:
 		if o.Unseen > 0 {
 			return strconv.Itoa(o.Unseen) + " new"
@@ -555,7 +581,7 @@ func (m *model) drawList(w int) ([]string, *tea.Cursor) {
 	empty := [viewCount]string{
 		viewChats:     "No chat matches. Esc shows them all again.",
 		viewTasks:     "There are no background tasks. Ask igor in a chat to do something in the background.",
-		viewSchedules: "Nothing is scheduled. Ask igor in a chat to do something at a time of day, or every so often.",
+		viewSchedules: "Nothing is scheduled. Ask igor in a chat to do something later, at a time of day, or every so often.",
 		viewInbox:     m.noNews(),
 		viewNotes:     "There are no notes. Ask igor in a chat to remember something.",
 	}[m.view]

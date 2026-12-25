@@ -76,7 +76,7 @@ move between the views:
 | Chat | Talk to igor. Tool steps appear as they happen, one line each. |
 | Chats | Your saved chats, most recently used first. Type to find one by its title. Open or delete one, or start another with New chat at the top. |
 | Tasks | Background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
-| Schedules | When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. The chosen one also shows the start of its latest output. |
+| Schedules | What is set to run, repeatedly or once. When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. The chosen one also shows the start of its latest output. |
 | Inbox | What has happened since you were last told, with the latest output of each schedule. Enter opens the run or task for all of it. Opening the view counts as telling you. |
 | Notes | What you have asked igor to remember. |
 
@@ -204,8 +204,8 @@ for the workspace.
 | `limits.max_iterations` | Loop iterations a plugin may run in one call. |
 | `limits.max_tool_output` | Characters of a tool result passed to the model; the rest is cut off. |
 | `limits.max_file_bytes` | Largest file a plugin may read or write. |
-| `tasks.max_schedules` | How many schedules may exist at once, paused ones included. |
-| `tasks.max_queued` | How many background prompt tasks may be waiting at once. At the limit igor cannot queue another until one starts or is cancelled. `0` allows none. Runs of schedules do not count. |
+| `tasks.max_schedules` | How many schedules may exist at once, including paused ones and single runs that are waiting for their moment. |
+| `tasks.max_queued` | How many background prompt tasks may be waiting at once. At the limit igor cannot queue another until one starts or is cancelled. `0` allows none. Runs of schedules do not count, nor do tasks waiting for a set time. |
 | `tasks.min_interval_seconds` | Shortest interval igor may schedule a plugin at. |
 | `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
@@ -432,14 +432,20 @@ earlier runs said. igor should use a plugin wherever a script can do the job,
 because it is quicker, does the same thing every time and leaves the model
 server free.
 
+Either kind can also run just once, later: "remind me in 10 minutes", "fetch the
+results tomorrow at 9". And a repeating one can start right away: "write a haiku
+every 15 minutes, starting now".
+
 A prompt task sees nothing of the chat that started it, and cannot schedule or
 queue further work.
 
 **Approving a schedule.** A schedule keeps acting after the chat has ended, so
-igor asks first, showing when it will run, the first run, and what it does:
+igor asks first, showing when it will run, the first run, and what it does. It
+asks in the same way about a single run, giving its date and time.
 
 - For a plugin, its script and its arguments. If the script is changed later, the
-  schedule is paused until you approve it again.
+  schedule is paused until you approve it again. A single run fails instead, and
+  you can ask igor to set it up again.
 - For a prompt, the whole prompt, and a reminder that the model will use igor's
   tools with nobody watching. You are approving the request, not each thing the
   model does about it.
@@ -447,7 +453,7 @@ igor asks first, showing when it will run, the first run, and what it does:
 Only `yes` or `y` approves it. With `-p` there is nobody to ask, so igor refuses
 to create schedules unless `tasks.confirm_schedules` is `false`.
 
-**Timing.** A schedule has one of two forms:
+**Timing.** A repeating schedule has one of two forms:
 
 - **A time of day**, every day or on some days of the week. The first run is the
   next time it comes round. It follows the clock of the computer `igor-server`
@@ -456,13 +462,23 @@ to create schedules unless `tasks.confirm_schedules` is `false`.
   clocks moved (02:30 runs at 03:30), and a time that comes twice runs the first
   time. If the computer moves to another time zone, restart `igor-server`.
 - **An interval**, such as `30m`, `12h`, `1h30m` or `1d`. The first run is one
-  interval after the schedule is made, and later runs keep to those times. `1d`
+  interval after the schedule is made, or straight away if you ask for that, and
+  later runs keep to those times. `1d`
   means 24 hours, so it shifts by an hour when the clocks change.
   `tasks.min_interval_seconds`, and `tasks.min_prompt_interval_seconds` for a
   prompt, apply only to this form.
 
 If the server was off when runs were due, it does one run when it starts, not
 all the missed ones. Tasks run one at a time, so a long one delays the rest.
+
+**A single run** is a task that waits for its moment. You can give igor a delay
+("in 10 minutes", "in 2 days") or a day and time ("tomorrow at 09:00", "Friday at
+9am", "2026-12-25 09:00"); a time alone means the next time it comes round. If
+the server is off at that moment, the task runs when it next starts. Until then
+it is listed with your schedules and tasks, and you can cancel it. Afterwards it
+is an ordinary finished task. While waiting it counts towards
+`tasks.max_schedules`, not `tasks.max_queued`; the shortest intervals do not
+apply to it.
 
 **The inbox.** When you start igor, it says if there is news, and the Inbox view
 shows what happened since you last looked. With `-plain` it is printed before the

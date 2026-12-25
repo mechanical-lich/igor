@@ -66,6 +66,9 @@ func (s *Store) Listing() string {
 		if outcome == "" {
 			outcome = t.Result
 		}
+		if t.Waiting() {
+			outcome = "to run " + s.DueText(t)
+		}
 		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.Kind,
 			OneLine(t.Name(), 40), OneLine(outcome, 60))
 	}
@@ -101,6 +104,14 @@ func (s *Store) when(t time.Time) string {
 		return "unknown" // left out of a file written by hand
 	}
 	return t.In(s.now().Location()).Format("Mon 2006-01-02 15:04:05")
+}
+
+// DueText says when a one-off that is waiting for its moment will run.
+func (s *Store) DueText(t *Task) string {
+	if !t.NotBefore.After(s.now()) {
+		return "once, due now"
+	}
+	return "once, on " + s.Show(t.NotBefore)
 }
 
 // NextRunText describes when an active schedule runs next.
@@ -145,6 +156,11 @@ func (s *Store) taskDetails(t *Task, work bool) string {
 	line(&b, "Status", "%s", status)
 	if t.ScheduleID != "" {
 		line(&b, "Schedule", "%s", t.ScheduleID)
+	}
+	if t.Waiting() {
+		line(&b, "Runs", "%s", s.DueText(t))
+	} else if !t.NotBefore.IsZero() {
+		line(&b, "Set for", "%s", s.when(t.NotBefore))
 	}
 	line(&b, "Created", "%s", s.when(t.Created))
 	if !t.Started.IsZero() {

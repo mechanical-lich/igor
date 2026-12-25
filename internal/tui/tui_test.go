@@ -811,3 +811,33 @@ func TestOutputInTheInboxAndSchedulesViews(t *testing.T) {
 		}
 	}
 }
+
+func TestOneOffsInTheViews(t *testing.T) {
+	t.Parallel()
+	day := time.Now().AddDate(0, 0, 30)
+	due := day.Format("Mon 2006-01-02") + " 09:00"
+	ask := call("schedule_prompt", map[string]any{"prompt": "Greet me", "once": day.Format("2006-01-02") + " 09:00", "title": "Greeting"})
+	s := start(t, nil, ask, "made")
+	s.write("go")
+	s.press("enter")
+	s.shows("Approve this schedule?")
+	s.inOrder("later, once", "once, on "+due)
+	s.press("pgdown", "pgdown")
+	s.write("yes")
+	s.press("enter")
+	s.until("the task", func() bool { return s.store.Pending() == 1 })
+	s.idle()
+
+	s.open(viewTasks)
+	s.shows("> waits for  " + due + "  Greeting")
+	s.open(viewSchedules)
+	s.inOrder("Schedules       1", "> Greeting", "once, on "+due+" · asks the model")
+	s.press("r") // means nothing here
+	s.press("enter")
+	s.inOrder("Status:    queued", "Runs:      once, on "+due)
+	s.press("esc", "x")
+	s.shows("Cancel this task?")
+	s.press("y")
+	s.shows("before it started")
+	s.shows("Nothing is scheduled.")
+}

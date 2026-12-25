@@ -142,7 +142,7 @@ func (s *Server) Step(ctx context.Context) bool {
 		s.holding = false
 	}
 	for _, t := range s.store.Unfinished() {
-		if t.Status != tasks.Queued {
+		if t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) {
 			continue
 		}
 		// Plugin tasks do not use the model, so they go ahead of a prompt
@@ -409,6 +409,13 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task) (result, notRun st
 			return "", notRun, nil
 		}
 	}
+	if t.Fingerprint != "" && t.Kind == tasks.KindPlugin {
+		// A one-off has no schedule to pause, so it fails: that is reported to
+		// the user, who can have it set up again.
+		if reason := notAsApproved(plugins, t.Plugin, t.Fingerprint); reason != "" {
+			return "", "", errors.New("not run: " + reason + " If it is still wanted, check the plugin and ask igor to schedule it again.")
+		}
+	}
 	if t.Kind == tasks.KindPlugin {
 		result, err = plugins.Call(ctx, t.Plugin, string(t.Args))
 		return result, "", err
@@ -437,40 +444,48 @@ func (s *Server) checkSchedule(t *tasks.Task, plugins *plugin.Registry) (notRun 
 		return ""
 	}
 
-	const again = " To carry on, check the plugin, then resume the schedule."
-	tool, ok := plugins.Lookup(t.Plugin)
-	if !ok {
-		reason := fmt.Sprintf("the plugin %s no longer exists.", t.Plugin)
-		if errs := plugins.Errors(); len(errs) > 0 {
-			reason = fmt.Sprintf("the plugin %s was deleted or no longer loads. Plugins that fail to load:", t.Plugin)
-			for file, msg := range errs {
-				reason += fmt.Sprintf(" %s/%s: %s.", plugin.Dir, file, strings.TrimSuffix(tasks.OneLine(msg, 200), "."))
-			}
-		}
-		s.pause(sch.ID, reason+again)
-		return reason
-	}
 	if sch.Fingerprint == "" {
 		// Written by hand, by someone who could not be expected to work the
 		// fingerprint out. Hold the schedule to the plugin as it is now.
-		if !s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error { sch.Fingerprint = tool.Fingerprint(); return nil }) {
-			return "its schedule could not be updated"
+		if tool, ok := plugins.Lookup(t.Plugin); ok {
+			if !s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error { sch.Fingerprint = tool.Fingerprint(); return nil }) {
+				return "its schedule could not be updated"
+			}
+			return ""
 		}
+	}
+	if notRun = notAsApproved(plugins, t.Plugin, sch.Fingerprint); notRun != "" {
+		s.pause(sch.ID, notRun+" To carry on, check the plugin, then resume the schedule.")
+	}
+	return notRun
+}
+
+// notAsApproved returns what is wrong if a plugin is missing or is not the
+// version with this fingerprint, which is the one the user approved.
+func notAsApproved(plugins *plugin.Registry, name, fingerprint string) string {
+	tool, ok := plugins.Lookup(name)
+	if ok && tool.Fingerprint() == fingerprint {
 		return ""
 	}
-	if tool.Fingerprint() != sch.Fingerprint {
-		reason := fmt.Sprintf("the plugin %s, or a script it imports, was changed after the schedule was made.", t.Plugin)
-		s.pause(sch.ID, reason+again)
-		return reason
+	if ok {
+		return fmt.Sprintf("the plugin %s, or a script it imports, was changed after the schedule was made.", name)
 	}
-	return ""
+	errs := plugins.Errors()
+	if len(errs) == 0 {
+		return fmt.Sprintf("the plugin %s no longer exists.", name)
+	}
+	reason := fmt.Sprintf("the plugin %s was deleted or no longer loads. Plugins that fail to load:", name)
+	for file, msg := range errs {
+		reason += fmt.Sprintf(" %s/%s: %s.", plugin.Dir, file, strings.TrimSuffix(tasks.OneLine(msg, 200), "."))
+	}
+	return reason
 }
 
 const backgroundPrompt = `# Background task
 
 You are running as a background task. Nobody is reading along and nobody can answer a question, so make sensible choices yourself and finish the job. Your final answer is saved for the user to read later: say what you did, where you put any files, and anything that went wrong. You cannot schedule or queue further tasks.`
 
-const recurringPrompt = `This is one run of a recurring job. The user's inbox shows the first few lines of your final answer, so if you were asked for a text, answer with the text itself and no introduction.`
+const inboxPrompt = `The user's inbox shows the beginning of your final answer, so if you were asked for a text, answer with the text itself and no introduction.`
 
 // runPrompt gives the prompt to the model in a fresh conversation, set up as
 // cmd/igor does for a chat but without the tools that manage tasks, so a
@@ -485,7 +500,9 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.R
 	ag.SetContextTokens(s.cfg.Model.ContextTokens)
 	ag.AddToSystemPrompt(backgroundPrompt)
 	if t.ScheduleID != "" {
-		ag.AddToSystemPrompt(recurringPrompt)
+		ag.AddToSystemPrompt("This is one run of a recurring job. " + inboxPrompt)
+	} else if !t.NotBefore.IsZero() {
+		ag.AddToSystemPrompt("The user set this job to run at this time. " + inboxPrompt)
 	}
 	ag.UseNotes(notes.Open(s.cfg.NotesPath()))
 

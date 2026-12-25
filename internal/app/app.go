@@ -262,6 +262,9 @@ func (a *App) Overview() Overview {
 	return o
 }
 
+// DueText says when a one-off that is waiting for its moment will run.
+func (a *App) DueText(t *tasks.Task) string { return a.tasks.DueText(t) }
+
 // ShowTime writes a time for a person, in the zone that schedules follow.
 func (a *App) ShowTime(t time.Time) string { return a.tasks.Show(t) }
 

@@ -154,6 +154,12 @@ type Task struct {
 	Work
 	// ScheduleID is set when a schedule created this task.
 	ScheduleID string `json:"schedule_id,omitempty"`
+	// NotBefore is set for a one-off that waits for a moment. It runs then,
+	// or as soon after as there is a server to run it.
+	NotBefore time.Time `json:"not_before,omitzero"`
+	// Fingerprint is, for such a one-off, that of the plugin the user approved.
+	// The task fails instead of running any other version.
+	Fingerprint string `json:"fingerprint,omitempty"`
 
 	Status   Status    `json:"status"`
 	Created  time.Time `json:"created"`
@@ -387,17 +393,18 @@ func (s *Store) ids(folder string) []string {
 
 // Enqueue adds a task to the queue.
 func (s *Store) Enqueue(work Work, scheduleID string) (*Task, error) {
-	return s.enqueue(work, scheduleID, func() error { return nil })
+	return s.enqueue(work, scheduleID, func(*Task) error { return nil })
 }
 
 // EnqueueBackground adds a one-off task, unless max of them are already
 // waiting. Runs of schedules are not counted: each schedule has at most one
-// unfinished, and a long queue here must not stop them.
+// unfinished, and a long queue here must not stop them. Nor are one-offs set
+// for a moment, which count as schedules.
 func (s *Store) EnqueueBackground(work Work, max int) (*Task, error) {
-	return s.enqueue(work, "", func() error {
+	return s.enqueue(work, "", func(*Task) error {
 		waiting := 0
 		for _, t := range s.Unfinished() {
-			if t.Status == Queued && t.ScheduleID == "" {
+			if t.Status == Queued && t.ScheduleID == "" && t.NotBefore.IsZero() {
 				waiting++
 			}
 		}
@@ -408,8 +415,41 @@ func (s *Store) EnqueueBackground(work Work, max int) (*Task, error) {
 	})
 }
 
-// enqueue adds a task if allowed, which is called with the lock held, agrees.
-func (s *Store) enqueue(work Work, scheduleID string, allowed func() error) (*Task, error) {
+// AddOnce adds a one-off task that waits until at. It counts towards the limit
+// on schedules, max, because like them it is a promise about the future.
+func (s *Store) AddOnce(work Work, at time.Time, fingerprint string, max int) (*Task, error) {
+	return s.enqueue(work, "", func(t *Task) error {
+		t.NotBefore, t.Fingerprint = at, fingerprint
+		return s.roomFor(max)
+	})
+}
+
+// Pending is how many schedules there are, plus one-offs waiting for their
+// moment. Schedules are counted by file, so a damaged one still takes a place.
+func (s *Store) Pending() int {
+	n := len(s.ids("schedules"))
+	for _, t := range s.Unfinished() {
+		if t.Waiting() {
+			n++
+		}
+	}
+	return n
+}
+
+// Waiting reports whether this is a one-off that was set for a moment and has
+// not started.
+func (t *Task) Waiting() bool { return t.Status == Queued && !t.NotBefore.IsZero() }
+
+func (s *Store) roomFor(max int) error {
+	if n := s.Pending(); n >= max {
+		return fmt.Errorf("there are already %d schedules, counting one-offs that have not run yet, and the limit is %d; one has to be cancelled first", n, max)
+	}
+	return nil
+}
+
+// enqueue adds a task if prepare, which is called with the lock held and may
+// change the task, agrees.
+func (s *Store) enqueue(work Work, scheduleID string, prepare func(*Task) error) (*Task, error) {
 	if err := work.Validate(); err != nil {
 		return nil, err
 	}
@@ -418,10 +458,10 @@ func (s *Store) enqueue(work Work, scheduleID string, allowed func() error) (*Ta
 		return nil, err
 	}
 	defer release()
-	if err := allowed(); err != nil {
+	t := &Task{ID: s.unusedID("t"), Work: work, ScheduleID: scheduleID, Status: Queued, Created: s.now()}
+	if err := prepare(t); err != nil {
 		return nil, err
 	}
-	t := &Task{ID: s.unusedID("t"), Work: work, ScheduleID: scheduleID, Status: Queued, Created: s.now()}
 	if err := s.write(t.ID, t); err != nil {
 		return nil, err
 	}
@@ -506,6 +546,16 @@ func (s *Store) tasks(want func(id string) bool) []*Task {
 // the next time its time of day comes round. It refuses if there are already
 // max schedules.
 func (s *Store) AddSchedule(work Work, timing Timing, fingerprint string, max int) (*Schedule, error) {
+	return s.addSchedule(work, timing, fingerprint, max, false)
+}
+
+// StartSchedule is AddSchedule with the first run now. An interval counts from
+// then.
+func (s *Store) StartSchedule(work Work, timing Timing, fingerprint string, max int) (*Schedule, error) {
+	return s.addSchedule(work, timing, fingerprint, max, true)
+}
+
+func (s *Store) addSchedule(work Work, timing Timing, fingerprint string, max int, atOnce bool) (*Schedule, error) {
 	if err := work.Validate(); err != nil {
 		return nil, err
 	}
@@ -518,14 +568,16 @@ func (s *Store) AddSchedule(work Work, timing Timing, fingerprint string, max in
 		return nil, err
 	}
 	defer release()
-	// Counted by file, so a damaged one still takes up a place.
-	if n := len(s.ids("schedules")); n >= max {
-		return nil, fmt.Errorf("there are already %d schedules and the limit is %d; one has to be cancelled first", n, max)
+	if err := s.roomFor(max); err != nil {
+		return nil, err
 	}
 	now := s.now()
 	first, err := timing.Next(now, now)
 	if err != nil {
 		return nil, err
+	}
+	if atOnce {
+		first = now
 	}
 	sch := &Schedule{ID: s.unusedID("s"), Work: work, Timing: timing, NextRun: first, Created: now, Fingerprint: fingerprint}
 	if err := s.write(sch.ID, sch); err != nil {

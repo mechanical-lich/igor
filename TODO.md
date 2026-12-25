@@ -2,13 +2,11 @@
 
 ## igor-server
 
-The first version is done: `igor-server` runs one-off background prompts and recurring schedules, each of a plugin or a prompt, and the chat can create, list, inspect and cancel them. See "Background tasks and schedules" in the README.
+The first version is done: `igor-server` runs background prompts, and plugins or prompts at a set time, once or again and again; the chat can create, list, inspect and cancel them. See "Background tasks and schedules" in the README.
 
 Deliberately left for later:
 
 - More kinds of timing. A schedule has an interval or one time of day, optionally on some days of the week. Still open: cron expressions, days of the month, several times a day in one schedule, and time zones other than the server's
-- A one-off task at a given time ("in 10 minutes", "tomorrow at 9"). There is none, so when asked for one the model made a repeating schedule and said so
-- Starting an interval schedule at once ("every 15 minutes starting now"). The first run is always one interval after it is made
 - Runs of a scheduled prompt that know what earlier runs said, so that they can avoid repeating themselves
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs

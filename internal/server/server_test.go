@@ -1104,3 +1104,152 @@ func TestLatestOutputOutlivesOtherRecords(t *testing.T) {
 		t.Errorf("without the record:\n%s\n%s", details, r.inbox())
 	}
 }
+
+// asks takes one turn of a chat in which the user approves everything.
+func (r *rig) asks(text string, replies ...llm.Message) (question string) {
+	r.t.Helper()
+	chat := agent.New(&scriptedModel{replies: append(replies, say("done"))}, r.openPlugins(), r.cfg.Limits, agent.Observer{})
+	chat.UseTasks(agent.TaskOptions{
+		Store: r.store, Limits: r.cfg.Tasks, ServerRunning: func() bool { return true },
+		Confirm: func(_ context.Context, q string) (bool, error) { question = q; return true, nil },
+	})
+	if _, err := chat.Send(context.Background(), text); err != nil {
+		r.t.Fatal(err)
+	}
+	return question
+}
+
+// The first of the user's two requests that igor could not carry out before.
+func TestAnnounceHelloWorldInTenMinutes(t *testing.T) {
+	r := newRig(t, nil)
+	question := r.asks("Create a task that triggers in 10 minutes and announces Hello world",
+		call("write_file", map[string]any{"path": "plugins/hello.bas", "content": source("hello", `    return "Hello world!"`)}),
+		call("run_plugin", map[string]any{"name": "hello", "args": map[string]any{}}),
+		call("schedule_plugin", map[string]any{"plugin": "hello", "once": "in 10 minutes", "title": "Announce"}))
+	if !strings.Contains(question, "once, on Thu 2026-12-24 09:10") {
+		t.Errorf("question:\n%s", question)
+	}
+
+	for range 9 {
+		r.advance(time.Minute)
+	}
+	waiting := r.store.Unfinished()
+	if len(waiting) != 1 || !waiting[0].Waiting() || r.inbox() != "" {
+		t.Fatalf("before its time: %+v, inbox %q", waiting, r.inbox())
+	}
+	for range 100 {
+		r.advance(time.Minute)
+	}
+	all := r.store.Tasks()
+	if len(all) != 1 || !all[0].Started.Equal(all[0].NotBefore) || r.store.Pending() != 0 {
+		t.Fatalf("ran wrongly: %+v", all[0])
+	}
+	if got, want := r.inbox(), "Background tasks that finished:\n  Announce ("+all[0].ID+") succeeded on Thu 2026-12-24 09:10: Hello world!\n"; got != want {
+		t.Errorf("inbox:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// And the second.
+func TestHaikuEveryFifteenMinutesStartingNow(t *testing.T) {
+	r := newRig(t, nil)
+	r.asks("Write a haiku every 15 minutes starting now",
+		call("schedule_prompt", map[string]any{"prompt": "Write one haiku.", "every": "15m", "start_now": true, "title": "Haiku"}))
+	r.model = &scriptedModel{replies: []llm.Message{say("first"), say("second"), say("third"), say("fourth")}}
+	began := r.now
+	r.settle()
+	if n := len(r.store.Tasks()); n != 1 || r.store.Tasks()[0].Result != "first" {
+		t.Fatalf("%d runs at once", n)
+	}
+	for range 45 {
+		r.advance(time.Minute)
+	}
+	runs := r.store.Tasks()
+	if len(runs) != 4 {
+		t.Fatalf("%d runs in 45 minutes, want 4", len(runs))
+	}
+	for i, run := range runs {
+		if want := began.Add(time.Duration(i) * 15 * time.Minute); !run.Started.Equal(want) {
+			t.Errorf("run %d at %v, want %v", i, run.Started, want)
+		}
+	}
+	if got := r.inbox(); !strings.Contains(got, "4 runs, none failed") || !strings.Contains(got, "      fourth\n") {
+		t.Errorf("inbox:\n%s", got)
+	}
+}
+
+func (r *rig) once(work tasks.Work, after time.Duration, fingerprint string) string {
+	r.t.Helper()
+	task, err := r.store.AddOnce(work, r.now.Add(after), fingerprint, 20)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	return task.ID
+}
+
+func TestOneOffPromptAfterDowntime(t *testing.T) {
+	r := newRig(t, nil)
+	r.model = &scriptedModel{replies: []llm.Message{say("late but here")}}
+	id := r.once(promptWork("x"), time.Hour, "")
+
+	// The server was off at the time, and a new one starts two days later.
+	r.now = r.now.Add(48 * time.Hour)
+	r.Recover()
+	r.settle()
+	if got := r.task(id); got.Status != tasks.Done || got.Result != "late but here" {
+		t.Errorf("task: %+v", got)
+	}
+	for _, name := range r.model.tools {
+		if strings.Contains(name, "schedule") || strings.Contains(name, "task") {
+			t.Errorf("a one-off was given the tool %s", name)
+		}
+	}
+	r.advance(48 * time.Hour) // a second run would fail for want of a reply
+	if n := len(r.store.Tasks()); n != 1 || !strings.Contains(r.inbox(), "late but here") {
+		t.Errorf("%d tasks, inbox:\n%s", n, r.inbox())
+	}
+}
+
+func TestOneOffCancelledOrChangedDoesNotRun(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	tool, _ := r.openPlugins().Lookup("tick")
+	cancelled := r.once(pluginWork("tick", ""), time.Hour, tool.Fingerprint())
+	r.store.Cancel(cancelled)
+	r.advance(2 * time.Hour)
+	if r.read("ticks.txt") != "" || r.task(cancelled).Status != tasks.Cancelled {
+		t.Error("a cancelled one-off ran")
+	}
+
+	good := r.once(pluginWork("tick", ""), time.Hour, tool.Fingerprint())
+	r.advance(time.Hour)
+	if r.read("ticks.txt") != "x" || r.task(good).Status != tasks.Done {
+		t.Errorf("the approved plugin did not run: %+v", r.task(good))
+	}
+	changed := r.once(pluginWork("tick", ""), time.Hour, tool.Fingerprint())
+	r.write("plugins/tick.bas", tick+"\n' edited\n")
+	r.advance(time.Hour)
+	if got := r.task(changed); r.read("ticks.txt") != "x" || got.Status != tasks.Failed || !strings.Contains(got.Error, "was changed after") {
+		t.Errorf("changed after approval: %+v", got)
+	}
+	deleted := r.once(pluginWork("tick", ""), time.Hour, tool.Fingerprint())
+	os.Remove(filepath.Join(r.cfg.Workspace, "plugins", "tick.bas"))
+	r.advance(time.Hour)
+	if got := r.task(deleted); got.Status != tasks.Failed || !strings.Contains(got.Error, "no longer exists") {
+		t.Errorf("deleted: %+v", got)
+	}
+	if got := r.inbox(); strings.Count(got, "FAILED") != 2 || !strings.Contains(got, "schedule it again") {
+		t.Errorf("inbox:\n%s", got)
+	}
+}
+
+func TestOneOffDoesNotHoldUpTheQueue(t *testing.T) {
+	r := newRig(t, nil)
+	r.write("plugins/tick.bas", tick)
+	r.once(pluginWork("tick", ""), 24*time.Hour, "")
+	r.now = r.now.Add(time.Minute)
+	next := r.enqueue(pluginWork("tick", ""))
+	r.settle()
+	if r.task(next).Status != tasks.Done || r.read("ticks.txt") != "x" {
+		t.Error("a task behind a waiting one-off did not run")
+	}
+}
