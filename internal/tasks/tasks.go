@@ -169,12 +169,11 @@ type Task struct {
 	CancelRequested bool `json:"cancel_requested,omitempty"`
 }
 
-// Schedule creates a task every time its interval comes round.
+// Schedule creates a task every time it comes due.
 type Schedule struct {
 	ID string `json:"id"`
 	Work
-	// Every is the gap between runs, such as "12h", "30m" or "1d".
-	Every   string    `json:"every"`
+	Timing
 	NextRun time.Time `json:"next_run"`
 	Created time.Time `json:"created"`
 
@@ -190,14 +189,26 @@ type Schedule struct {
 	// first run.
 	Fingerprint string `json:"fingerprint,omitempty"`
 
-	Runs       int    `json:"runs"`
-	Failures   int    `json:"failures"` // failed runs in a row
-	LastTaskID string `json:"last_task_id,omitempty"`
-	LastStatus Status `json:"last_status,omitempty"`
+	Runs       int       `json:"runs"`
+	FailedRuns int       `json:"failed_runs"`
+	Failures   int       `json:"failures"` // failed runs in a row
+	LastTaskID string    `json:"last_task_id,omitempty"`
+	LastStatus Status    `json:"last_status,omitempty"`
+	LastRun    time.Time `json:"last_run,omitzero"` // when it ended
 }
 
-// Interval returns Every as a duration.
-func (s *Schedule) Interval() (time.Duration, error) { return ParseInterval(s.Every) }
+// Upcoming is when the schedule runs next, supposing it is active. That is
+// NextRun, unless that has passed while the schedule was paused, or was left
+// out of a file written by hand.
+func (s *Schedule) Upcoming(now time.Time) (time.Time, error) {
+	next, err := s.Timing.Next(s.NextRun, now)
+	// A time of day has only one possible next run, so a NextRun saying
+	// otherwise dates from before the file was edited.
+	if err == nil && s.At == "" && s.NextRun.After(now) {
+		return s.NextRun, nil
+	}
+	return next, err
+}
 
 var dayRE = regexp.MustCompile(`^(\d+)d$`)
 
@@ -240,8 +251,15 @@ func Open(dir string) *Store { return &Store{dir: dir, now: time.Now} }
 // SetClock replaces the store's source of the current time, for tests.
 func (s *Store) SetClock(now func() time.Time) { s.now = now }
 
-// Now is the store's idea of the current time.
+// Now is the store's idea of the current time. Its time zone is the one that
+// schedules with a time of day follow.
 func (s *Store) Now() time.Time { return s.now() }
+
+// Show writes a time for a person, with the day of the week, in the zone that
+// schedules follow.
+func (s *Store) Show(t time.Time) string {
+	return t.In(s.now().Location()).Format("Mon 2006-01-02 15:04")
+}
 
 // ErrNotFound means there is no task or schedule with the id asked for.
 var ErrNotFound = errors.New("nothing found")
@@ -293,12 +311,16 @@ func (s *Store) unusedID(prefix string) string {
 	}
 }
 
-// write replaces a file in one step so a reader never sees half of it.
 func (s *Store) write(id string, v any) error {
 	path, err := s.path(id)
 	if err != nil {
 		return err
 	}
+	return writeFile(path, v)
+}
+
+// writeFile replaces a file in one step so a reader never sees half of it.
+func writeFile(path string, v any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
@@ -477,13 +499,14 @@ func (s *Store) tasks(want func(id string) bool) []*Task {
 	return out
 }
 
-// AddSchedule creates a schedule whose first run is one interval from now. It
-// refuses if there are already max schedules.
-func (s *Store) AddSchedule(work Work, every, fingerprint string, max int) (*Schedule, error) {
+// AddSchedule creates a schedule. Its first run is one interval from now, or
+// the next time its time of day comes round. It refuses if there are already
+// max schedules.
+func (s *Store) AddSchedule(work Work, timing Timing, fingerprint string, max int) (*Schedule, error) {
 	if err := work.Validate(); err != nil {
 		return nil, err
 	}
-	gap, err := ParseInterval(every)
+	timing, err := timing.Normal()
 	if err != nil {
 		return nil, err
 	}
@@ -497,7 +520,11 @@ func (s *Store) AddSchedule(work Work, every, fingerprint string, max int) (*Sch
 		return nil, fmt.Errorf("there are already %d schedules and the limit is %d; one has to be cancelled first", n, max)
 	}
 	now := s.now()
-	sch := &Schedule{ID: s.unusedID("s"), Work: work, Every: every, NextRun: now.Add(gap), Created: now, Fingerprint: fingerprint}
+	first, err := timing.Next(now, now)
+	if err != nil {
+		return nil, err
+	}
+	sch := &Schedule{ID: s.unusedID("s"), Work: work, Timing: timing, NextRun: first, Created: now, Fingerprint: fingerprint}
 	if err := s.write(sch.ID, sch); err != nil {
 		return nil, err
 	}
@@ -542,15 +569,12 @@ func (s *Store) UpdateSchedule(id string, change func(*Schedule) error) (*Schedu
 // Runs that were missed are not made up for.
 func (s *Store) Resume(id, fingerprint string) (*Schedule, error) {
 	return s.UpdateSchedule(id, func(sch *Schedule) error {
-		gap, err := sch.Interval()
+		next, err := sch.Upcoming(s.now())
 		if err != nil {
 			return err
 		}
 		sch.Paused, sch.PausedReason, sch.Failures = false, "", 0
-		sch.Fingerprint = fingerprint
-		if now := s.now(); !sch.NextRun.After(now) {
-			sch.NextRun = NextRun(sch.NextRun, gap, now)
-		}
+		sch.Fingerprint, sch.NextRun = fingerprint, next
 		return nil
 	})
 }
@@ -643,22 +667,6 @@ func (s *Store) Cancel(id string) (string, error) {
 		return "", fmt.Errorf("task %s has already finished (%s)", id, t.Status)
 	}
 	return "", fmt.Errorf("%q is not a task or schedule id", id)
-}
-
-// Prune deletes the records of the longest-finished tasks beyond keep.
-func (s *Store) Prune(keep int) {
-	var finished []*Task
-	for _, t := range s.Tasks() {
-		if t.Status.Finished() {
-			finished = append(finished, t)
-		}
-	}
-	sort.SliceStable(finished, func(a, b int) bool { return finished[a].Finished.Before(finished[b].Finished) })
-	for i := 0; i < len(finished)-max(keep, 0); i++ {
-		if path, err := s.path(finished[i].ID); err == nil {
-			os.Remove(path)
-		}
-	}
 }
 
 func clip(s string, max int) string {

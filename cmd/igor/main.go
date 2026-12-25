@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"strings"
@@ -40,6 +41,7 @@ func run() error {
 	listTasks := flag.Bool("tasks", false, "list schedules and recent background tasks and exit")
 	taskID := flag.String("task", "", "show the task or schedule with this id in full and exit")
 	cancelID := flag.String("cancel", "", "cancel the task, or remove the schedule, with this id and exit")
+	showInbox := flag.Bool("inbox", false, "show what happened since the last chat, and paused schedules, and exit")
 	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
 	flag.Parse()
 
@@ -52,6 +54,11 @@ func run() error {
 	serverRunning := func() bool { return server.Running(&cfg) }
 	if *listTasks || *taskID != "" || *cancelID != "" {
 		return manageTasks(taskStore, agent.ServerState(serverRunning(), cfg.Tasks), *taskID, *cancelID)
+	}
+
+	seen := taskStore.Seen()
+	if *showInbox {
+		return printInbox(taskStore, seen, agent.ServerState(serverRunning(), cfg.Tasks))
 	}
 
 	chats := chat.Open(cfg.ChatDir())
@@ -111,7 +118,7 @@ func run() error {
 	// can approve anything.
 	var input *lineReader
 	taskOptions := agent.TaskOptions{
-		Store: taskStore, Limits: cfg.Tasks, ServerRunning: serverRunning,
+		Store: taskStore, Limits: cfg.Tasks, ServerRunning: serverRunning, Seen: seen,
 		Confirm: func(ctx context.Context, question string) (bool, error) {
 			if input == nil {
 				return false, agent.ErrNobodyToAsk
@@ -224,6 +231,7 @@ func run() error {
 		fmt.Fprintf(os.Stderr, "New chat %s. Continue it later with: igor -resume\n", current.ID)
 	}
 	fmt.Fprintln(os.Stderr, "Type a message. Ctrl-C stops the current turn; Ctrl-D quits.")
+	greetWithInbox(os.Stderr, taskStore, seen)
 
 	input = readLines(os.Stdin)
 	for {
@@ -272,6 +280,44 @@ func manageTasks(store *tasks.Store, serverState, showID, cancelID string) error
 		fmt.Print(text)
 	default:
 		fmt.Print(store.Listing())
+	}
+	fmt.Println("\n" + serverState)
+	return nil
+}
+
+// greetWithInbox shows what happened since the last chat, if anything did, and
+// records that the user has been told. Only an interactive chat does this:
+// the output of -p may be read by a script, and nobody would see it.
+func greetWithInbox(w io.Writer, store *tasks.Store, seen tasks.Seen) {
+	inbox, err := store.Inbox(seen)
+	if err != nil {
+		fmt.Fprintln(w, "warning: could not check for finished tasks:", err)
+		return
+	}
+	if inbox.Empty() {
+		return
+	}
+	fmt.Fprint(w, "\nWhile you were away\n\n", inbox.Text())
+	if err := store.MarkSeen(inbox); err != nil {
+		fmt.Fprintln(w, "warning: this will be shown again next time:", err)
+	}
+}
+
+// printInbox carries out -inbox. It does not count as telling the user, so the
+// next chat shows the same things: looking twice does no harm, while losing
+// news to a script or a closed terminal would.
+func printInbox(store *tasks.Store, seen tasks.Seen, serverState string) error {
+	inbox, err := store.Inbox(seen)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !inbox.Empty():
+		fmt.Print(inbox.Text())
+	case seen.At.IsZero():
+		fmt.Println("Nothing has happened yet.")
+	default:
+		fmt.Printf("Nothing new since %s.\n", store.Show(seen.At))
 	}
 	fmt.Println("\n" + serverState)
 	return nil

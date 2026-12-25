@@ -118,10 +118,12 @@ func (s *Server) Recover() {
 			continue
 		}
 		s.sayf("task %s was interrupted when the server last stopped; marked as failed", t.ID)
-		// Not counted as a failure of the schedule: stopping the server
-		// says nothing about whether the script works.
+		// Not counted towards pausing the schedule: stopping the server says
+		// nothing about whether the script works.
 		s.updateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
-			sch.LastTaskID, sch.LastStatus = t.ID, tasks.Failed
+			sch.Runs++
+			sch.FailedRuns++
+			sch.LastTaskID, sch.LastStatus, sch.LastRun = t.ID, tasks.Failed, t.Finished
 			return nil
 		})
 	}
@@ -168,9 +170,10 @@ func (s *Server) fireSchedules() {
 	now := s.store.Now()
 	var due []*tasks.Schedule
 	for _, sch := range s.store.Schedules() {
-		if !sch.Paused && !sch.NextRun.After(now) {
-			due = append(due, sch)
+		if sch.Paused || s.replanned(sch, now) || sch.NextRun.After(now) {
+			continue
 		}
+		due = append(due, sch)
 	}
 	if len(due) == 0 {
 		return
@@ -181,7 +184,7 @@ func (s *Server) fireSchedules() {
 		busy[t.ScheduleID] = true
 	}
 	for _, sch := range due {
-		gap, err := sch.Interval()
+		next, err := sch.Next(sch.NextRun, now)
 		if err == nil {
 			err = sch.Work.Validate()
 		}
@@ -189,7 +192,6 @@ func (s *Server) fireSchedules() {
 			s.pause(sch.ID, "its file has a mistake in it: "+err.Error())
 			continue
 		}
-		next := tasks.NextRun(sch.NextRun, gap, now)
 		// Move the schedule on before queuing the run. If the server died
 		// between the two, one run would be missed; the other way round it
 		// would happen twice.
@@ -207,8 +209,24 @@ func (s *Server) fireSchedules() {
 			s.sayf("schedule %s is due, but its task could not be queued: %v", sch.ID, err)
 			continue
 		}
-		s.sayf("schedule %s fired: queued task %s, next run %s", sch.ID, t.ID, next.Local().Format("2006-01-02 15:04:05"))
+		s.sayf("schedule %s fired: queued task %s, next run %s", sch.ID, t.ID, s.store.Show(next))
 	}
+}
+
+// replanned puts right the next run of a schedule with a time of day, if the
+// one in its file does not match that time, and reports whether it did. The
+// file may have been written by hand with no next run, which must not make it
+// run at once, or edited since, or the computer moved to another time zone. A
+// next run that has passed is left alone: that is a run to catch up on.
+func (s *Server) replanned(sch *tasks.Schedule, now time.Time) bool {
+	if sch.At == "" || !sch.NextRun.IsZero() && !sch.NextRun.After(now) {
+		return false
+	}
+	next, err := sch.Next(sch.NextRun, now)
+	if err != nil || next.Equal(sch.NextRun) {
+		return false // a mistake in the file is dealt with when it fires
+	}
+	return s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error { sch.NextRun = next; return nil })
 }
 
 func (s *Server) pause(id, reason string) {
@@ -317,7 +335,10 @@ func (s *Server) recordRun(t *tasks.Task, status tasks.Status, taskErr error) {
 	paused := ""
 	s.updateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
 		sch.Runs++
-		sch.LastTaskID, sch.LastStatus = t.ID, status
+		sch.LastTaskID, sch.LastStatus, sch.LastRun = t.ID, status, s.store.Now()
+		if status == tasks.Failed {
+			sch.FailedRuns++
+		}
 		switch {
 		case status == tasks.Done:
 			sch.Failures = 0

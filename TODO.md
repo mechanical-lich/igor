@@ -6,10 +6,10 @@ The first version is done: `igor-server` runs one-off background prompts and rec
 
 Deliberately left for later:
 
-- Time-of-day and cron-style schedules ("every day at 9:00"). Today there are only fixed intervals, and `1d` means 24 hours, so it moves by an hour when the clocks change
+- More kinds of timing. A schedule has an interval or one time of day, optionally on some days of the week. Still open: cron expressions, days of the month, several times a day in one schedule, and time zones other than the server's
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
-- Delivering results anywhere beyond the task record: an inbox the chat shows, a notification, a channel
+- Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox is shown only when a chat starts or with `-inbox`, so nothing reaches the user at the time
 - More coordination over the single model server. `tasks.chat_idle_seconds` can hold prompt tasks until chats go quiet, but a task that has already started is not paused when a chat begins. Measure how much the two slow each other down before going further
 - Retrying a failed run, or handing the error to the model to fix
 - Starting the server at login, and support for Windows, which needs file locking
@@ -24,7 +24,7 @@ Deliberately left for later:
 
 - Decided: there are two kinds of task, a full agent run (a prompt, the model decides what to do) and a direct plugin call (no model). Recurring work should be a direct plugin call wherever a script can do it. Still open: whether a third kind is wanted, a script that runs unattended and calls the model only for one step, such as wording a summary of the data it gathered.
 - Workspaces (one shared workspace for now): sharing needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
-- Where results go (today the task record and any files the task writes): a file, a reply on the channel that triggered the task, or an inbox the interactive igor shows.
+- Where results go (today the task record and any files the task writes): a file, or a reply on the channel that triggered the task. The inbox tells the user that something finished, with one line of the result.
 - Permissions per trigger: messages from Discord or Slack are untrusted input. Decide which tools a triggered task may use, and whether it may write plugins or schedule further tasks.
 - Decided: the config limits the number of schedules and the minimum interval, and igor asks the user before creating a schedule unless told not to.
 - One model server: background prompts can be made to wait for a quiet chat (off by default). Still open: pausing one between steps when a chat starts.

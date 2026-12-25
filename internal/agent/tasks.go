@@ -23,6 +23,10 @@ type TaskOptions struct {
 	// It returns ErrNobodyToAsk if there is no user to answer. Nil means the
 	// same.
 	Confirm func(ctx context.Context, question string) (bool, error)
+	// Seen is how far the user had been told what happened when this chat
+	// began. whats_new reports from there, so it can answer questions about
+	// what the user was shown at the start.
+	Seen tasks.Seen
 }
 
 // ErrNobodyToAsk is returned by a Confirm callback when igor is running
@@ -32,7 +36,7 @@ var ErrNobodyToAsk = errors.New("there is nobody to ask")
 // ErrDeclined means the user was asked to approve a schedule and did not.
 var ErrDeclined = errors.New("the user was asked and did not approve it")
 
-var taskToolNames = []string{"schedule_plugin", "start_background_task", "list_tasks", "task_status", "cancel_task", "resume_schedule"}
+var taskToolNames = []string{"schedule_plugin", "start_background_task", "list_tasks", "task_status", "cancel_task", "resume_schedule", "whats_new"}
 
 // ReserveTaskTools stops plugins from taking the names of the task tools.
 // UseTasks does this by itself. A background task does not have the tools but
@@ -67,17 +71,20 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 	}
 
 	a.AddTool("schedule_plugin",
-		"Run a plugin again and again at a fixed interval, with the same arguments each time and without you, until it is cancelled. "+
-			"Test the plugin with run_plugin first. The first run is one interval from now.",
+		"Run a plugin again and again, with the same arguments each time and without you, until it is cancelled. "+
+			"Test the plugin with run_plugin first. Give either at, for a time of day, or every, for a fixed gap; never both.",
 		map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"plugin": map[string]any{"type": "string", "description": "The plugin's tool name"},
 				"args":   map[string]any{"type": "object", "description": "The arguments to pass on every run"},
-				"every":  map[string]any{"type": "string", "description": `Time between runs: a number and a unit, such as "30m", "12h" or "1d"`},
-				"title":  map[string]any{"type": "string", "description": "A few words saying what this is for"},
+				"at":     map[string]any{"type": "string", "description": `Local time of day to run, such as "08:00"`},
+				"days": map[string]any{"type": "array", "items": map[string]any{"type": "string"},
+					"description": `Only with at: which days, such as ["mon", "thu"] or ["weekdays"]. Leave out for every day`},
+				"every": map[string]any{"type": "string", "description": `Time between runs, such as "30m" or "12h". The first run is that long from now`},
+				"title": map[string]any{"type": "string", "description": "A few words saying what this is for"},
 			},
-			"required": []string{"plugin", "every", "title"},
+			"required": []string{"plugin", "title"},
 		}, t.schedulePlugin)
 
 	a.AddTool("start_background_task",
@@ -110,6 +117,21 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			text, err := t.Store.Details(strings.TrimSpace(id))
 			if err != nil {
 				return "", hintID(err)
+			}
+			return t.withServerState(text), nil
+		})
+
+	a.AddTool("whats_new",
+		"Tell what happened while the user was away: schedules that ran or failed, background tasks that finished, and paused schedules.",
+		map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
+		func(context.Context, string) (string, error) {
+			inbox, err := t.Store.Inbox(t.Seen)
+			if err != nil {
+				return "", err
+			}
+			text := inbox.Text()
+			if inbox.Empty() {
+				text = "Nothing has run or finished since the user was last told, and no schedule is paused."
 			}
 			return t.withServerState(text), nil
 		})
@@ -159,7 +181,8 @@ func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 	if err := sch.Work.Validate(); err != nil {
 		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
 	}
-	if _, err := sch.Interval(); err != nil {
+	next, err := sch.Upcoming(t.Store.Now())
+	if err != nil {
 		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
 	}
 
@@ -181,7 +204,7 @@ func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 		changed = fingerprint != sch.Fingerprint
 		if changed && t.Limits.ConfirmSchedules {
 			intro := "igor wants to resume a recurring job. Its plugin is not the version you approved before:"
-			if err := t.confirm(ctx, intro, "the schedule was not resumed: ", tool, &sch.Work, sch.Every); err != nil {
+			if err := t.confirm(ctx, intro, "the schedule was not resumed: ", tool, &sch.Work, sch.Timing, "Next run", next); err != nil {
 				return "", err
 			}
 		}
@@ -192,7 +215,7 @@ func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 	if sch, err = t.Store.Resume(id, fingerprint); err != nil {
 		return "", err
 	}
-	return t.withServerState(fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, sch.NextRun.Local().Format("2006-01-02 15:04"))), nil
+	return t.withServerState(fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun))), nil
 }
 
 // checkRequired reports an argument the plugin needs that is not there.
@@ -233,8 +256,8 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	var req struct {
 		Plugin string          `json:"plugin"`
 		Args   json.RawMessage `json:"args"`
-		Every  string          `json:"every"`
 		Title  string          `json:"title"`
+		tasks.Timing
 	}
 	if err := decodeArgs(raw, &req); err != nil {
 		return "", err
@@ -242,8 +265,9 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	if req.Plugin == "" {
 		return "", errors.New(`missing required argument "plugin"`)
 	}
-	if req.Every == "" {
-		return "", errors.New(`missing required argument "every"`)
+	timing, err := req.Timing.Normal()
+	if err != nil {
+		return "", err
 	}
 
 	tool, ok := t.plugins.Lookup(req.Plugin)
@@ -258,12 +282,15 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		return "", fmt.Errorf("%w; put it in args", err)
 	}
 
-	gap, err := tasks.ParseInterval(req.Every)
-	if err != nil {
-		return "", err
-	}
-	if least := time.Duration(t.Limits.MinIntervalSeconds) * time.Second; gap < least {
-		return "", fmt.Errorf("every %s is too often; the shortest interval allowed is %s", req.Every, least)
+	// A time of day comes round once a day at most, so it is never too often.
+	if timing.Every != "" {
+		gap, err := tasks.ParseInterval(timing.Every)
+		if err != nil {
+			return "", err
+		}
+		if least := time.Duration(t.Limits.MinIntervalSeconds) * time.Second; gap < least {
+			return "", fmt.Errorf("every %s is too often; the shortest interval allowed is %s", timing.Every, least)
+		}
 	}
 	// Checked again when the schedule is saved, but there is no point asking
 	// the user about something that cannot be done.
@@ -272,26 +299,34 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	}
 
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args}
-	every := tasks.OneLine(req.Every, 40)
 	fingerprint := tool.Fingerprint()
 	if t.Limits.ConfirmSchedules {
-		if err := t.confirm(ctx, "igor wants to set up a recurring job, starting one interval from now:", "the schedule was not created: ", tool, &work, every); err != nil {
+		now := t.Store.Now()
+		first, err := timing.Next(now, now)
+		if err != nil {
+			return "", err
+		}
+		intro := "igor wants to set up a recurring job:"
+		if timing.Every != "" {
+			intro = "igor wants to set up a recurring job, starting one interval from now:"
+		}
+		if err := t.confirm(ctx, intro, "the schedule was not created: ", tool, &work, timing, "First run", first); err != nil {
 			return "", err
 		}
 	}
-	sch, err := t.Store.AddSchedule(work, every, fingerprint, t.Limits.MaxSchedules)
+	sch, err := t.Store.AddSchedule(work, timing, fingerprint, t.Limits.MaxSchedules)
 	if err != nil {
 		return "", err
 	}
-	return t.withServerState(fmt.Sprintf("Scheduled %s to run every %s, as %s. The first run is at %s.",
-		tool.Name, every, sch.ID, sch.NextRun.Local().Format("2006-01-02 15:04"))), nil
+	return t.withServerState(fmt.Sprintf("Scheduled %s to run %s, as %s. The first run is at %s.",
+		tool.Name, sch.InWords(), sch.ID, t.Store.Show(sch.NextRun))), nil
 }
 
 // confirm asks the user to approve a schedule. intro opens the question and
-// refused opens the error if the answer is not a yes. The plugin, its arguments and
-// the interval come before the title, which is only the model's own
+// refused opens the error if the answer is not a yes. The plugin, its
+// arguments and the times come before the title, which is only the model's own
 // description of them.
-func (t *taskTools) confirm(ctx context.Context, intro, refused string, tool *plugin.Tool, work *tasks.Work, every string) error {
+func (t *taskTools) confirm(ctx context.Context, intro, refused string, tool *plugin.Tool, work *tasks.Work, timing tasks.Timing, runLabel string, run time.Time) error {
 	source := "a tool built into igor"
 	if tool.File != "" {
 		source = "the script " + tasks.OneLine(tool.File, 200) + " in the workspace"
@@ -299,10 +334,11 @@ func (t *taskTools) confirm(ctx context.Context, intro, refused string, tool *pl
 	question := fmt.Sprintf(`%s
   Runs:       %s (%s)
   Arguments:  %s
-  How often:  every %s
+  How often:  %s
+  %-10s  %s
   Purpose:    %s
 It will keep running after this chat ends, whenever igor-server is running, until it is cancelled.`,
-		intro, tool.Name, source, work.ArgsText(), every, work.Title)
+		intro, tool.Name, source, work.ArgsText(), timing.InWords(), runLabel+":", t.Store.Show(run), work.Title)
 
 	err := ErrNobodyToAsk
 	approved := false

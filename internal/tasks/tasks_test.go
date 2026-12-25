@@ -74,7 +74,7 @@ func TestTaskRoundTrip(t *testing.T) {
 
 func TestScheduleRoundTrip(t *testing.T) {
 	s, _ := store(t)
-	made, err := s.AddSchedule(plugin("report", ""), "12h", "f00d", 5)
+	made, err := s.AddSchedule(plugin("report", ""), Timing{Every: "12h"}, "f00d", 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestScheduleRoundTrip(t *testing.T) {
 	if !got.NextRun.Equal(start.Add(12*time.Hour)) || got.Fingerprint != "f00d" || got.Plugin != "report" || got.ArgsText() != "{}" {
 		t.Errorf("schedule came back different: %+v", got)
 	}
-	if gap, err := got.Interval(); err != nil || gap != 12*time.Hour {
+	if gap, err := ParseInterval(got.Every); err != nil || gap != 12*time.Hour {
 		t.Errorf("interval %v, %v", gap, err)
 	}
 }
@@ -112,11 +112,11 @@ func TestInvalidWorkIsRefused(t *testing.T) {
 		if _, err := s.Enqueue(w, ""); err == nil {
 			t.Errorf("task %+v should be refused", w)
 		}
-		if _, err := s.AddSchedule(w, "1h", "", 5); err == nil {
+		if _, err := s.AddSchedule(w, Timing{Every: "1h"}, "", 5); err == nil {
 			t.Errorf("schedule %+v should be refused", w)
 		}
 	}
-	if _, err := s.AddSchedule(plugin("x", ""), "soon", "", 5); err == nil {
+	if _, err := s.AddSchedule(plugin("x", ""), Timing{Every: "soon"}, "", 5); err == nil {
 		t.Error("a bad interval should be refused")
 	}
 	if len(s.Tasks())+len(s.Schedules()) != 0 {
@@ -194,7 +194,7 @@ func TestCancelInEachState(t *testing.T) {
 		}
 	}
 
-	sch, _ := s.AddSchedule(plugin("report", ""), "1h", "", 5)
+	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
 	waiting, _ := s.Enqueue(sch.Work, sch.ID)
 	inProgress, _ := s.Enqueue(sch.Work, sch.ID)
 	setStatus(t, s, inProgress.ID, Running)
@@ -218,7 +218,7 @@ func TestCancelInEachState(t *testing.T) {
 
 func TestRemovedScheduleIsNotBroughtBack(t *testing.T) {
 	s, _ := store(t)
-	sch, _ := s.AddSchedule(plugin("report", ""), "1h", "", 5)
+	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
 	s.Cancel(sch.ID)
 	// What the server does when a run it started earlier finishes.
 	if _, err := s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Runs++; return nil }); !errors.Is(err, ErrNotFound) {
@@ -233,7 +233,7 @@ func TestRemovedScheduleIsNotBroughtBack(t *testing.T) {
 func TestUpdatesFromTwoProgramsAreNotLost(t *testing.T) {
 	s, _ := store(t)
 	other := Open(s.dir)
-	sch, _ := s.AddSchedule(plugin("report", ""), "1h", "", 5)
+	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
 	var wg sync.WaitGroup
 	for _, st := range []*Store{s, other} {
 		wg.Add(1)
@@ -255,11 +255,11 @@ func TestUpdatesFromTwoProgramsAreNotLost(t *testing.T) {
 func TestScheduleLimit(t *testing.T) {
 	s, _ := store(t)
 	for range 2 {
-		if _, err := s.AddSchedule(plugin("report", ""), "1h", "", 2); err != nil {
+		if _, err := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 2); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.AddSchedule(plugin("report", ""), "1h", "", 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
+	if _, err := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -302,6 +302,7 @@ func TestPruneKeepsTheNewestAndAllUnfinished(t *testing.T) {
 		setStatus(t, s, task.ID, Done)
 		ids = append(ids, task.ID)
 	}
+	markSeen(t, s)
 	s.Prune(2)
 	var left []string
 	for _, task := range s.Tasks() {
@@ -319,7 +320,7 @@ func TestPruneKeepsTheNewestAndAllUnfinished(t *testing.T) {
 func TestUnreadableFilesAreSkipped(t *testing.T) {
 	s, _ := store(t)
 	task := enqueue(t, s, prompt("fine"))
-	sch, _ := s.AddSchedule(plugin("report", ""), "1h", "", 5)
+	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
 	broken := "20200101-000000-0000.json"
 	for folder, prefix := range map[string]string{"queue": "t-", "schedules": "s-"} {
 		dir := filepath.Join(s.dir, folder)
@@ -346,7 +347,7 @@ func TestListingAndDetails(t *testing.T) {
 	if got := s.Listing(); strings.Count(got, "none") != 2 {
 		t.Errorf("empty listing: %s", got)
 	}
-	sch, _ := s.AddSchedule(plugin("report", `{"n": 1}`), "12h", "", 5)
+	sch, _ := s.AddSchedule(plugin("report", `{"n": 1}`), Timing{Every: "12h"}, "", 5)
 	s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Paused, sch.PausedReason = true, "the plugin changed"; return nil })
 	for range recentTasks + 3 {
 		tick(time.Minute)

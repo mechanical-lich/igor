@@ -10,33 +10,29 @@ import (
 // recentTasks is how many finished tasks a listing shows.
 const recentTasks = 10
 
-const timeFormat = "2006-01-02 15:04"
-
 // Listing describes every schedule, every unfinished task and the most recent
 // finished ones, as aligned text. The user and the model both read this form.
 func (s *Store) Listing() string {
 	var b strings.Builder
 	now := s.now()
-	fmt.Fprintf(&b, "It is now %s.\n\nSchedules:\n", now.Local().Format(timeFormat))
+	fmt.Fprintf(&b, "It is now %s.\n\nSchedules:\n", s.Show(now))
 
 	schedules := s.Schedules()
 	if len(schedules) == 0 {
 		b.WriteString("  none\n")
 	} else {
 		w := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
-		fmt.Fprintln(w, "  ID\tEVERY\tNEXT RUN\tRUNS\tLAST\tTITLE")
+		fmt.Fprintln(w, "  ID\tWHEN\tNEXT RUN\tRUNS\tLAST\tTITLE")
 		for _, sch := range schedules {
-			next := sch.NextRun.Local().Format(timeFormat)
-			if sch.Paused {
-				next = "paused"
-			} else if !sch.NextRun.After(now) {
-				next = "due now"
+			next := "paused"
+			if !sch.Paused {
+				next = s.nextRun(sch)
 			}
 			last := string(sch.LastStatus)
 			if last == "" {
 				last = "-"
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, OneLine(sch.Every, 20), next, sch.Runs, last, OneLine(sch.name(), 60))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, sch.InWords(), next, sch.Runs, last, OneLine(sch.name(), 60))
 		}
 		w.Flush()
 		for _, sch := range schedules {
@@ -70,7 +66,7 @@ func (s *Store) Listing() string {
 		if outcome == "" {
 			outcome = t.Result
 		}
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, t.Created.Local().Format(timeFormat), t.Status, t.Kind,
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.Kind,
 			OneLine(t.name(), 40), OneLine(outcome, 60))
 	}
 	w.Flush()
@@ -93,18 +89,33 @@ func (s *Store) Details(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return t.details(), nil
+	return s.taskDetails(t), nil
 }
 
 func line(b *strings.Builder, label, format string, args ...any) {
 	fmt.Fprintf(b, "%-11s%s\n", label+":", fmt.Sprintf(format, args...))
 }
 
-func when(t time.Time) string {
+func (s *Store) when(t time.Time) string {
 	if t.IsZero() {
 		return "unknown" // left out of a file written by hand
 	}
-	return t.Local().Format("2006-01-02 15:04:05")
+	return t.In(s.now().Location()).Format("Mon 2006-01-02 15:04:05")
+}
+
+// nextRun describes when an active schedule runs next.
+func (s *Store) nextRun(sch *Schedule) string {
+	now := s.now()
+	// Due already, unless it is a new file with a time of day, which waits
+	// for that time to come round.
+	if !sch.NextRun.After(now) && (sch.At == "" || !sch.NextRun.IsZero()) {
+		return "due now"
+	}
+	next, err := sch.Upcoming(now)
+	if err != nil {
+		return "unknown"
+	}
+	return s.Show(next)
 }
 
 func (w *Work) details(b *strings.Builder) {
@@ -119,7 +130,7 @@ func (w *Work) details(b *strings.Builder) {
 	}
 }
 
-func (t *Task) details() string {
+func (s *Store) taskDetails(t *Task) string {
 	var b strings.Builder
 	line(&b, "Task", "%s", t.ID)
 	t.Work.details(&b)
@@ -131,16 +142,16 @@ func (t *Task) details() string {
 	if t.ScheduleID != "" {
 		line(&b, "Schedule", "%s", t.ScheduleID)
 	}
-	line(&b, "Created", "%s", when(t.Created))
+	line(&b, "Created", "%s", s.when(t.Created))
 	if !t.Started.IsZero() {
-		line(&b, "Started", "%s", when(t.Started))
+		line(&b, "Started", "%s", s.when(t.Started))
 	}
 	if !t.Finished.IsZero() {
 		took := ""
 		if !t.Started.IsZero() {
 			took = fmt.Sprintf(" (took %s)", t.Finished.Sub(t.Started).Round(10*time.Millisecond))
 		}
-		line(&b, "Finished", "%s%s", when(t.Finished), took)
+		line(&b, "Finished", "%s%s", s.when(t.Finished), took)
 	}
 	if t.Log != "" {
 		line(&b, "Log", "%s", t.Log)
@@ -158,19 +169,23 @@ func (s *Store) scheduleDetails(sch *Schedule) string {
 	var b strings.Builder
 	line(&b, "Schedule", "%s", sch.ID)
 	sch.Work.details(&b)
-	line(&b, "Every", "%s", sch.Every)
+	line(&b, "Runs", "%s", sch.InWords())
 	if sch.Paused {
 		line(&b, "Paused", "%s", sch.PausedReason)
 	} else {
-		line(&b, "Next run", "%s", when(sch.NextRun))
+		line(&b, "Next run", "%s", s.nextRun(sch))
 	}
-	line(&b, "Created", "%s", when(sch.Created))
-	line(&b, "Runs", "%d finished, %d failed in a row", sch.Runs, sch.Failures)
+	line(&b, "Created", "%s", s.when(sch.Created))
+	inARow := ""
+	if sch.Failures > 0 {
+		inARow = fmt.Sprintf(" (%d in a row, most recently)", sch.Failures)
+	}
+	line(&b, "So far", "%d finished, %d failed%s", sch.Runs, sch.FailedRuns, inARow)
 	if sch.LastTaskID == "" {
 		return b.String()
 	}
 	if t, err := s.Task(sch.LastTaskID); err == nil {
-		b.WriteString("\nMost recent run:\n" + t.details())
+		b.WriteString("\nMost recent run:\n" + s.taskDetails(t))
 	} else {
 		line(&b, "Last run", "%s (task %s, whose record has been deleted)", sch.LastStatus, sch.LastTaskID)
 	}

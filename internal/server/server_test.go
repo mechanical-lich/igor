@@ -125,6 +125,11 @@ func (r *rig) advance(d time.Duration) {
 // schedule adds a schedule for a plugin as the chat would, fingerprint and all.
 func (r *rig) schedule(name, args, every string) string {
 	r.t.Helper()
+	return r.scheduleAt(name, args, tasks.Timing{Every: every})
+}
+
+func (r *rig) scheduleAt(name, args string, timing tasks.Timing) string {
+	r.t.Helper()
 	sb, err := sandbox.New(r.cfg)
 	if err != nil {
 		r.t.Fatal(err)
@@ -140,7 +145,7 @@ func (r *rig) schedule(name, args, every string) string {
 		r.t.Fatalf("no plugin %s: %v", name, reg.Errors())
 	}
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: name, Plugin: name, Args: json.RawMessage(args)}
-	sch, err := r.store.AddSchedule(work, every, tool.Fingerprint(), 20)
+	sch, err := r.store.AddSchedule(work, timing, tool.Fingerprint(), 20)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -527,7 +532,7 @@ func TestTasksLeftRunningAreFailedNotRepeated(t *testing.T) {
 	if r.read("ticks.txt") != "x" || r.task(queued).Status != tasks.Done {
 		t.Error("only the queued task should have run")
 	}
-	if got := r.sched(sch); got.Failures != 0 || got.LastStatus != tasks.Failed {
+	if got := r.sched(sch); got.Failures != 0 || got.LastStatus != tasks.Failed || got.FailedRuns != 1 {
 		t.Errorf("schedule: %+v", got)
 	}
 }
@@ -798,5 +803,106 @@ func TestPromptTasksDoNotWaitByDefault(t *testing.T) {
 	r.settle()
 	if got := r.task(id); got.Status != tasks.Done {
 		t.Errorf("task: %+v", got)
+	}
+}
+
+func newYork(t *testing.T) *time.Location {
+	t.Helper()
+	loc, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return loc
+}
+
+// The feature as a user meets it: a report every weekday morning, and a line
+// about the week's runs afterwards. The clocks go forward on the Sunday.
+func TestWeekdayMorningsForAWeek(t *testing.T) {
+	r := newRig(t, nil)
+	r.now = time.Date(2026, 3, 5, 12, 0, 0, 0, newYork(t)) // a Thursday
+	r.write("plugins/tick.bas", tick)
+	id := r.scheduleAt("tick", "", tasks.Timing{At: "08:00", Days: tasks.Days{"weekdays"}})
+
+	for range 7 * 24 * 4 {
+		r.advance(15 * time.Minute)
+	}
+
+	var ran []string
+	for _, run := range r.store.Tasks() {
+		ran = append(ran, run.Started.In(r.now.Location()).Format("Mon 02 15:04"))
+	}
+	if got, want := strings.Join(ran, ", "), "Fri 06 08:00, Mon 09 08:00, Tue 10 08:00, Wed 11 08:00, Thu 12 08:00"; got != want {
+		t.Errorf("ran at %s\nwant %s", got, want)
+	}
+	inbox, err := r.store.Inbox(r.store.Seen())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "Schedules that ran:\n  tick (" + id + ", Mon to Fri at 08:00): 5 runs, none failed, last on Thu 2026-03-12 08:00\n"
+	if got := inbox.Text(); got != want {
+		t.Errorf("inbox:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestTimeOfDayAfterDowntime(t *testing.T) {
+	r := newRig(t, nil)
+	r.now = time.Date(2026, 3, 5, 12, 0, 0, 0, newYork(t))
+	r.write("plugins/tick.bas", tick)
+	id := r.scheduleAt("tick", "", tasks.Timing{At: "08:00"})
+
+	// Off from Thursday noon until Monday at 07:00.
+	r.advance(4*24*time.Hour - 6*time.Hour)
+	if got := r.read("ticks.txt"); got != "x" {
+		t.Errorf("ran %d times on starting, want once", len(got))
+	}
+	if next := r.sched(id).NextRun; next.In(r.now.Location()).Format("Mon 15:04") != "Mon 08:00" {
+		t.Errorf("next run %v", next)
+	}
+	r.advance(59 * time.Minute)
+	if got := r.read("ticks.txt"); got != "x" {
+		t.Errorf("ran %d times before 08:00", len(got))
+	}
+	r.advance(time.Minute)
+	if got := r.read("ticks.txt"); got != "xx" {
+		t.Errorf("ran %d times by 08:00, want twice", len(got))
+	}
+}
+
+func TestHandWrittenTimeOfDay(t *testing.T) {
+	r := newRig(t, nil) // Thursday 24 December, 09:00
+	r.write("plugins/tick.bas", tick)
+	put := func(id, body string) {
+		dir := filepath.Join(r.cfg.TaskDir(), "schedules")
+		os.MkdirAll(dir, 0o700)
+		if err := os.WriteFile(filepath.Join(dir, id+".json"), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	good, both, badDay := "s-20261224-090000-0001", "s-20261224-090000-0002", "s-20261224-090000-0003"
+	put(good, `{"kind": "plugin", "plugin": "tick", "at": "8am", "days": "weekdays"}`)
+	put(both, `{"kind": "plugin", "plugin": "tick", "at": "08:00", "every": "1h"}`)
+	put(badDay, `{"kind": "plugin", "plugin": "tick", "at": "08:00", "days": ["someday"]}`)
+	r.settle()
+
+	// It waits for its time, though it has no next_run.
+	if got := r.sched(good); r.read("ticks.txt") != "" || !got.NextRun.Equal(r.now.Add(23*time.Hour)) {
+		t.Errorf("schedule: %+v", got)
+	}
+	for _, id := range []string{both, badDay} {
+		if got := r.sched(id); !got.Paused || !strings.Contains(got.PausedReason, "mistake") {
+			t.Errorf("schedule: %+v", got)
+		}
+	}
+
+	// Changing the time in the file is enough; next_run follows.
+	r.store.UpdateSchedule(good, func(sch *tasks.Schedule) error { sch.At = "10:00"; return nil })
+	r.settle()
+	r.advance(time.Hour)
+	if got := r.read("ticks.txt"); got != "x" {
+		t.Errorf("ran %d times at the new time", len(got))
+	}
+	r.advance(22 * time.Hour)
+	if got := r.read("ticks.txt"); got != "x" {
+		t.Errorf("ran %d times, so the old time was still used", len(got))
 	}
 }

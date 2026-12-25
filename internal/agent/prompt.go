@@ -7,13 +7,13 @@ const taskPrompt = `# Background and recurring work
 
 A separate program, igor-server, does work while nobody is chatting. It runs one task at a time and only when it is running; every task tool's result says whether it is. If it is not, tell the user to start igor-server.
 
-- Recurring work ("generate this report every 12 hours"): schedule a plugin. The plugin then runs by itself each time, without you, so it must do the whole job, including writing its output to a file.
+- Recurring work ("generate this report every morning"): schedule a plugin. The plugin then runs by itself each time, without you, so it must do the whole job, including writing its output to a file.
   1. Write a plugin that does the job, or pick one that already does.
   2. Run it once with run_plugin, with the arguments the schedule will use, and check that the result is right.
-  3. Call schedule_plugin with the same arguments. The user may be asked to approve it. If they decline, do not try again unless they ask.
-  A schedule is paused if its plugin is edited afterwards, or if it keeps failing. To change or fix a scheduled plugin, edit it, test it with run_plugin, then call resume_schedule. To change the arguments or how often it runs, cancel the schedule and make a new one.
+  3. Call schedule_plugin with the same arguments. For a time of day ("weekdays at 9") give at and, unless it is daily, days; for a gap ("every 12 hours") give every. The user may be asked to approve it. If they decline, do not try again unless they ask.
+  A schedule is paused if its plugin is edited afterwards, or if it keeps failing. To change or fix a scheduled plugin, edit it, test it with run_plugin, then call resume_schedule. To change the arguments or when it runs, cancel the schedule and make a new one.
 - A one-off job that needs your judgement and can be done later: start_background_task. It starts a fresh conversation that sees nothing of this one, so put everything it needs in the prompt. Do not use it for something a plugin can do, or for something you can simply do now.
-- When the user asks how scheduled or background work is going, look with list_tasks or task_status. Do not answer from memory; things change while you are not looking.
+- When the user asks how scheduled or background work is going, look with list_tasks or task_status; when they ask what happened while they were away, use whats_new. Do not answer from memory; things change while you are not looking.
 
 Only schedule or queue work the user has asked for.`
 

@@ -48,6 +48,7 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor -chat <id>` | Continue a specific saved chat. |
 | `./igor -tasks` | List schedules and recent background tasks. |
 | `./igor -task <id>` | Show one task or schedule in full, with its result or error. |
+| `./igor -inbox` | Show what has happened since the last chat, and any paused schedules. |
 | `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `./igor -unpause <id>` | Resume a paused schedule. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
@@ -147,7 +148,7 @@ for the workspace.
 | `tasks.min_interval_seconds` | Shortest interval igor may schedule a plugin at. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
-| `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones. |
+| `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see The inbox. |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.chat_idle_seconds` | Hold background prompt tasks until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
 
@@ -351,20 +352,47 @@ There are two kinds of task:
 | Prompt | Gives a prompt to the model in a new conversation with your notes and igor's usual tools | One-off jobs that need judgement |
 
 **Asking for one.** Ask igor in a chat, for example "generate the sales report
-every 12 hours". igor writes a plugin, runs it once to check it, and schedules
-it. From then on the server runs the plugin directly. For a one-off job, ask
+every weekday at 8am" or "check the site every 12 hours". igor writes a plugin,
+runs it once to check it, and schedules it. From then on the server runs the plugin directly. For a one-off job, ask
 igor to do it in the background. A background task sees nothing of the chat
 that started it, and cannot schedule or queue further work.
 
 **Approving a schedule.** A schedule keeps acting after the chat has ended, so
-igor asks first, showing the plugin, its arguments and the interval. Only `yes`
+igor asks first, showing the plugin, its arguments, when it will run and the first run. Only `yes`
 or `y` approves it. With `-p` there is nobody to ask, so igor refuses to create
 schedules unless `tasks.confirm_schedules` is `false`.
 
-**Timing.** Intervals look like `30m`, `12h`, `1h30m` or `1d`. The first run is
-one interval after the schedule is made, and later runs keep to those times. If
-the server was off when runs were due, it does one run when it starts, not all
-the missed ones. Tasks run one at a time, so a long one delays the rest.
+**Timing.** A schedule has one of two forms:
+
+- **A time of day**, every day or on some days of the week. The first run is the
+  next time it comes round. It follows the clock of the computer `igor-server`
+  runs on, so 08:00 stays 08:00 when the clocks change. On the day they change
+  there is still one run: a time that is skipped runs later by as much as the
+  clocks moved (02:30 runs at 03:30), and a time that comes twice runs the first
+  time. If the computer moves to another time zone, restart `igor-server`.
+- **An interval**, such as `30m`, `12h`, `1h30m` or `1d`. The first run is one
+  interval after the schedule is made, and later runs keep to those times. `1d`
+  means 24 hours, so it shifts by an hour when the clocks change.
+  `tasks.min_interval_seconds` applies only to this form.
+
+If the server was off when runs were due, it does one run when it starts, not
+all the missed ones. Tasks run one at a time, so a long one delays the rest.
+
+**The inbox.** When you start a chat, igor first shows what happened since the
+last one: a line for each schedule that ran, with how many runs failed and the
+last error, and a line for each background task that finished. It says nothing
+if nothing happened. Schedules that are paused are listed every time until you
+resume or remove them. You can also ask igor what happened while you were away.
+
+`./igor -inbox` shows the same at any time. Neither it nor `-p` counts as
+telling you, so the next chat still shows everything; only starting a chat moves
+the inbox on. Cancelled tasks and removed schedules are left out.
+
+Records you have not been told about are kept beyond `tasks.keep_finished`: up
+to 500 background tasks, and the last 20 failed runs of each schedule. Past that
+the oldest are deleted unseen, so that a chat you never open cannot fill the
+disk. Each schedule counts its own runs and failures, so those numbers are right
+even when the records have gone.
 
 **Checking and cancelling.** Ask igor, or use `-tasks`, `-task <id>` and
 `-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,
@@ -388,7 +416,7 @@ path is shown by `-task`.
 asked to approve it again. The failure count starts afresh, and the next run is
 at the schedule's next usual time; missed runs are not made up. Resuming also
 accepts an edited plugin before the server has paused its schedule. To change a
-schedule's arguments or interval, cancel it and make a new one.
+schedule's arguments or timing, cancel it and make a new one.
 
 **How it works.** igor and the server never talk to each other. They share the
 JSON files in `tasks/`, so either can be started or stopped at any time, and
@@ -401,23 +429,27 @@ hand, as `tasks/schedules/s-<date>-<time>-<4 hex digits>.json`:
   "title": "Sales report",
   "plugin": "sales_report",
   "args": {"region": "north"},
-  "every": "12h"
+  "at": "08:00",
+  "days": ["mon", "tue", "wed", "thu", "fri"]
 }
 ```
 
-With no `next_run` it runs straight away. Without a `fingerprint`, the server
+Leave out `days` to run every day. For an interval, replace `at` and `days` with
+`"every": "12h"`; a schedule cannot have both. With no `next_run`, a schedule
+with `at` waits for that time, and one with `every` runs straight away. Without a `fingerprint`, the server
 records the plugin as it is on the first run and holds the schedule to that. The
 limits on number and interval apply only to schedules igor makes.
 
 **Limits of this version:**
 
-- Intervals only. "Every day at 9:00" and cron expressions are not supported,
-  and `1d` means 24 hours, so it shifts by an hour when the clocks change.
+- One time of day for each schedule, in the server's time zone. For several
+  times a day, make several schedules. Cron expressions are not supported, nor
+  are days of the month.
 - Tasks work in the same workspace as your chats and can change the same files
   at the same time.
 - Results stay in the task's record, and in whatever files the task writes.
-  Nothing tells you when a task finishes. A record keeps the first 50,000
-  characters of a result.
+  You are told what finished when you next start a chat, not at the time. A
+  record keeps the first 50,000 characters of a result.
 - A background prompt task and a chat share the model server. On a local model
   they slow each other down, because the server re-reads each conversation when
   it switches between them. Set `tasks.chat_idle_seconds` to make prompt tasks
