@@ -8,7 +8,7 @@ require (
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/charmbracelet/x/ansi v0.12.2
 	github.com/charmbracelet/x/term v0.2.2
-	github.com/mechanical-lich/mechanical-basic v1.4.2
+	github.com/mechanical-lich/mechanical-basic v1.5.0
 	github.com/srwiley/oksvg v0.1.0
 	github.com/srwiley/rasterx v0.0.0-20261128041338-3ef3aeed05cd
 	github.com/zkrebbekx/go-mermaid v0.4.3
