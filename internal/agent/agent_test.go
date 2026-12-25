@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
@@ -559,5 +560,48 @@ func TestOnlyServerFailuresAreRetried(t *testing.T) {
 		if model.calls != 1 {
 			t.Errorf("%s: made %d requests, want 1", label, model.calls)
 		}
+	}
+}
+
+func TestPluginsCanUseDates(t *testing.T) {
+	src := `function manifest()
+    return {"name": "stale", "description": "Dated report of stale users.", "params": []}
+endfunction
+
+function run(args)
+    let cutoff = date_add(today(), -90, "days")
+    let stale = 0
+    for row in csv_parse(file_read("users.csv"))
+        if date_diff(row["last_login"], now(), "days") > 90 then stale++
+    next
+    let name = "reports/stale-" & date_format(now(), "YYYY-MM-DD") & ".txt"
+    file_write(name, "stale: " & stale)
+    return {"file": name, "year": date_part(cutoff, "year"), "stale": stale}
+endfunction
+`
+	old := time.Now().AddDate(0, 0, -200).Format(time.RFC3339)
+	recent := time.Now().AddDate(0, 0, -3).Format("2006-01-02")
+	model := &scriptedModel{replies: []llm.Message{
+		call("1", "write_file", map[string]any{"path": "users.csv", "content": "name,last_login\na," + old + "\nb," + recent + "\nc," + old + "\n"}),
+		call("2", "write_file", map[string]any{"path": "plugins/stale.bas", "content": src}),
+		call("3", "stale", map[string]any{}),
+		say("done"),
+	}}
+	ag, workspace := setup(t, model, nil)
+
+	if _, err := ag.Send(context.Background(), "go"); err != nil {
+		t.Fatal(err)
+	}
+	if got := lastToolResult(model.seen[2]); strings.Contains(got, "failed to load") {
+		t.Fatalf("plugin did not load: %s", got)
+	}
+	result := lastToolResult(model.seen[3])
+	today := time.Now().Format("2006-01-02")
+	if !strings.Contains(result, `"stale": 2`) || !strings.Contains(result, "reports/stale-"+today+".txt") {
+		t.Errorf("unexpected result: %s", result)
+	}
+	data, err := os.ReadFile(filepath.Join(workspace, "reports", "stale-"+today+".txt"))
+	if err != nil || string(data) != "stale: 2" {
+		t.Errorf("dated report file: %q, %v", data, err)
 	}
 }
