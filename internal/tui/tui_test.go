@@ -648,6 +648,24 @@ func TestEveryViewAtEverySize(t *testing.T) {
 	}
 }
 
+func TestHelp(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil)
+	s.resize(80, 14)
+	s.press("?")
+	s.shows("Everywhere")
+	s.lacks("resume a schedule")
+	s.press("pgdown", "down", "down", "down", "down")
+	s.shows("resume a schedule")
+	s.press("d")
+	s.lacks("resume a schedule")
+	s.write("why")
+	s.press("?") // part of the message now
+	if got := s.m.input.Value(); got != "why?" || s.m.help {
+		t.Errorf("typed %q, help open: %v", got, s.m.help)
+	}
+}
+
 func TestCleanNeutralisesControlCharacters(t *testing.T) {
 	t.Parallel()
 	for in, want := range map[string]string{

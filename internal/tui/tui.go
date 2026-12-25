@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -532,7 +533,7 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.help {
 		at := m.helpTop
-		if m.helpTop = m.page(key, at, len(m.drawHelp(m.mainWidth()))+2); m.helpTop == at && !strings.Contains("up down pgup pgdown", key) {
+		if m.helpTop = m.page(key, at, len(m.drawHelp(m.mainWidth()))+2); m.helpTop == at && !slices.Contains([]string{"up", "down", "pgup", "pgdown"}, key) {
 			m.help, m.helpTop = false, 0
 		}
 		return nil

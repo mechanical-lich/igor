@@ -9,7 +9,7 @@ Deliberately left for later:
 - More kinds of timing. A schedule has an interval or one time of day, optionally on some days of the week. Still open: cron expressions, days of the month, several times a day in one schedule, and time zones other than the server's
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
-- Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox is shown only when a chat starts or with `-inbox`, so nothing reaches the user at the time
+- Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox shows news on the screen or with `-inbox`, so nothing reaches a user who is not looking
 - More coordination over the single model server. `tasks.chat_idle_seconds` can hold prompt tasks until chats go quiet, but a task that has already started is not paused when a chat begins. Measure how much the two slow each other down before going further
 - Retrying a failed run, or handing the error to the model to fix
 - Starting the server at login, and support for Windows, which needs file locking
@@ -60,8 +60,21 @@ Wanted: notes that belong to one chat or one project, not only global ones. Toda
 
 Notes are all loaded into the instructions at the start of every session, which is why the file is capped at 6,000 characters. If notes outgrow that, or searching past chats becomes useful, give the model a tool to search notes and saved chats when it needs something instead of loading everything up front.
 
+## The screen
+
+The first version of the full-screen interface is done. Left for later:
+
+- Mouse support: scrolling with the wheel and clicking a view. Many terminals send the wheel as Up and Down, which goes through earlier messages in the Chat view
+- Searching what was said in saved chats, not only their titles, and renaming a chat
+- Showing what the model says alongside a tool call. Neither kind of chat does, though it is in the session log
+- Copying an answer to the clipboard, and opening a session log from the Tasks view
+- Fuller Markdown, such as tables that line up. The renderer that was tried drops text that looks like HTML
+- Keeping the history of typed messages from one chat to the next
+- Suspending igor with Ctrl-Z
+
 ## Smaller items
 
-- Switching chats from inside a running session: a terminal UI, or in-chat commands such as `/chats`, `/new` and `/resume <id>`, to start a new chat or open a saved one without restarting igor
-- Streaming replies, line editing and history, other in-chat commands
+- ~~Switching chats from inside a running session~~ done: the full-screen interface. See "The screen" in the README
+- ~~Line editing and history~~ done, on the screen. The line-by-line chat has neither
+- Streaming replies: show the answer as the model writes it. `llm.Client.Chat` returns a whole message today
 - Let igor save notes on its own initiative, once there is a way to review them (today notes are only written when the user asks)

@@ -40,22 +40,82 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 
 | Command | What it does |
 |---|---|
-| `./igor` | Start an interactive chat. Ctrl-C stops the current turn, Ctrl-D quits. |
+| `./igor` | Open igor on a new chat, using the whole terminal. See The screen. |
+| `./igor -plain` | Chat line by line instead. Ctrl-C stops the current turn, Ctrl-D quits. |
 | `./igor -p "..."` | Run one prompt, print the answer and exit. |
 | `./igor -tools` | List the loaded tools and any plugins that failed to load. |
 | `./igor -resume` | Continue the most recent saved chat. |
 | `./igor -chats` | List saved chats with their ids. |
 | `./igor -chat <id>` | Continue a specific saved chat. |
+| `./igor -delete-chat <id>` | Delete a saved chat and its session logs, without asking first. |
 | `./igor -tasks` | List schedules and recent background tasks. |
 | `./igor -task <id>` | Show one task or schedule in full, with its result or error. |
-| `./igor -inbox` | Show what has happened since the last chat, and any paused schedules. |
+| `./igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
 | `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `./igor -unpause <id>` | Resume a paused schedule. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
 
-While a turn runs, each tool call and its result are printed as `->` and `<-`
+While a turn runs, each tool call and its result are shown as `->` and `<-`
 lines. Every chat is saved after each turn and can be continued later; see Chats
 and notes.
+
+`-resume` and `-chat` work with the screen, with `-plain` and with `-p`. The
+line-by-line chat is also what you get when input or output is not a terminal,
+so piping into igor works, and when `TERM` is `dumb`. It writes the answers to
+standard output and everything else to standard error.
+
+## The screen
+
+A list of views on the left, the chosen one on the right, and at the bottom a
+line of keys and a status line. The status line shows the model, about how full
+its context window is, and whether `igor-server` is running. Tab and Shift-Tab
+move between the views:
+
+| View | What it is for |
+|---|---|
+| Chat | Talk to igor. Tool steps appear as they happen, one line each. |
+| Chats | Your saved chats, most recently used first. Type to find one by its title. Open, start or delete chats. |
+| Tasks | Background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
+| Schedules | When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. |
+| Inbox | What has happened since you were last told. Opening it counts as telling you. |
+| Notes | What you have asked igor to remember. |
+
+The numbers beside the views are how many entries each has. For Tasks, `1 of 5`
+means one of five has not finished. For the Inbox it is how much is new. The
+views read igor's files again every second, so work done by `igor-server` shows
+up by itself.
+
+| Key | What it does |
+|---|---|
+| Tab, Shift-Tab | Next or previous view |
+| F1, or `?` when nothing is typed | List the keys |
+| Esc | Back. In the Chat view, stop the current turn |
+| Ctrl-N | New chat |
+| Ctrl-C | Stop the current turn. When igor is idle, twice to quit |
+| Ctrl-D | Quit, when nothing is typed. A turn in progress is stopped |
+| Enter | Send the message, or open the chosen entry |
+| Ctrl-J, Alt-Enter or Shift-Enter | New line in the message. Shift-Enter works only in some terminals |
+| Up, Down | Earlier and later messages, or move in a list |
+| Page Up, Page Down | Scroll |
+| Ctrl-O | Choose a tool step with Up and Down; Enter opens it to show everything, `a` opens all |
+| `x` or Ctrl-X | Delete a note, cancel a task or remove a schedule, after asking. In Chats, Ctrl-X only |
+| `r` | Resume a paused schedule |
+
+A stopped or failed turn is not remembered by igor, and the Up key brings the
+message back so you can change it. Opening another chat while igor is working
+asks first, because it stops the turn.
+
+When igor wants to create a schedule, a question takes over the screen. Type
+`yes` and press Enter to approve it; anything else refuses. If the question is
+too long for the window you have to scroll to its end before a yes counts.
+
+Text from tools, files and the web is shown with its control characters replaced
+by visible symbols such as `␛`, so that it cannot change the screen. Answers are
+shown with their headings, lists, bold text and code set apart, and the rest as
+the model wrote it.
+
+It needs a window of at least 40 columns by 12 rows. Below 72 columns the list
+of views is hidden, but the keys still work. It does not use the mouse.
 
 ## Configuration
 
@@ -310,10 +370,17 @@ and math. See its
 every completed turn, so quitting or a crash loses at most the turn in
 progress. `./igor -chats` lists them, most recently used first, with an id,
 the number of turns and how each one started. `./igor -resume` continues the
-latest and `./igor -chat <id>` a particular one. A resumed chat uses igor's
+latest and `./igor -chat <id>` a particular one, and the Chats view does all of
+this without leaving igor. A resumed chat uses igor's
 current instructions and notes, not the ones it was saved with. A chat that
 was trimmed to fit the model's memory is saved in its trimmed form; the
 session logs still hold the full text.
+
+Deleting a chat, in the Chats view or with `-delete-chat`, removes its file and
+every session log that belongs to it, because the logs hold the same
+conversation in full. It cannot be undone. Files igor made in the workspace, and
+tasks and schedules set up in the chat, are left alone. If the chat is also open
+in another igor, its next turn there saves it again.
 
 **Notes.** igor remembers nothing from one chat to the next except notes.
 Ask it to remember something ("remember that reports go in the reports
@@ -358,8 +425,8 @@ igor to do it in the background. A background task sees nothing of the chat
 that started it, and cannot schedule or queue further work.
 
 **Approving a schedule.** A schedule keeps acting after the chat has ended, so
-igor asks first, showing the plugin, its arguments, when it will run and the first run. Only `yes`
-or `y` approves it. With `-p` there is nobody to ask, so igor refuses to create
+igor asks first, showing the plugin, its arguments, when it will run and the
+first run. Only `yes` or `y` approves it. With `-p` there is nobody to ask, so igor refuses to create
 schedules unless `tasks.confirm_schedules` is `false`.
 
 **Timing.** A schedule has one of two forms:
@@ -378,15 +445,16 @@ schedules unless `tasks.confirm_schedules` is `false`.
 If the server was off when runs were due, it does one run when it starts, not
 all the missed ones. Tasks run one at a time, so a long one delays the rest.
 
-**The inbox.** When you start a chat, igor first shows what happened since the
-last one: a line for each schedule that ran, with how many runs failed and the
-last error, and a line for each background task that finished. It says nothing
-if nothing happened. Schedules that are paused are listed every time until you
+**The inbox.** When you start igor, it says if there is news, and the Inbox view
+shows what happened since you last looked. With `-plain` it is printed before the
+chat begins. There is a line for each schedule that ran, with how many runs
+failed and the last error, and a line for each background task that finished.
+Schedules that are paused are listed every time until you
 resume or remove them. You can also ask igor what happened while you were away.
 
 `./igor -inbox` shows the same at any time. Neither it nor `-p` counts as
-telling you, so the next chat still shows everything; only starting a chat moves
-the inbox on. Cancelled tasks and removed schedules are left out.
+telling you, so it is all still news afterwards; only opening the Inbox view or
+starting a chat with `-plain` moves the inbox on. Cancelled tasks and removed schedules are left out.
 
 Records you have not been told about are kept beyond `tasks.keep_finished`: up
 to 500 background tasks, and the last 20 failed runs of each schedule. Past that
@@ -394,8 +462,8 @@ the oldest are deleted unseen, so that a chat you never open cannot fill the
 disk. Each schedule counts its own runs and failures, so those numbers are right
 even when the records have gone.
 
-**Checking and cancelling.** Ask igor, or use `-tasks`, `-task <id>` and
-`-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,
+**Checking and cancelling.** Use the Tasks and Schedules views, ask igor, or use
+`-tasks`, `-task <id>` and `-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,
 but not one that has started. Each prompt task also writes a session log, whose
 path is shown by `-task`.
 
@@ -411,8 +479,8 @@ path is shown by `-task`.
 - A prompt task is stopped after `tasks.prompt_timeout_seconds`, two hours by
   default, in case the model server has hung.
 
-**Resuming.** Once the cause is fixed, ask igor to resume the schedule, or use
-`./igor -unpause <id>`. If the plugin is not the version you approved, you are
+**Resuming.** Once the cause is fixed, press `r` in the Schedules view, ask igor
+to resume the schedule, or use `./igor -unpause <id>`. If the plugin is not the version you approved, you are
 asked to approve it again. The failure count starts afresh, and the next run is
 at the schedule's next usual time; missed runs are not made up. Resuming also
 accepts an edited plugin before the server has paused its schedule. To change a
@@ -448,7 +516,7 @@ limits on number and interval apply only to schedules igor makes.
 - Tasks work in the same workspace as your chats and can change the same files
   at the same time.
 - Results stay in the task's record, and in whatever files the task writes.
-  You are told what finished when you next start a chat, not at the time. A
+  You are told what finished in the inbox, not by a notification at the time. A
   record keeps the first 50,000 characters of a result.
 - A background prompt task and a chat share the model server. On a local model
   they slow each other down, because the server re-reads each conversation when
@@ -483,7 +551,7 @@ text added since the last reply.
 Trimming starts when three quarters of the space left after the system
 prompt and tool list is in use, and continues until half is free. It works in
 large steps because changing earlier messages makes the server re-read
-everything after them. igor prints a line when it happens, and the session
+everything after them. igor says so when it happens, and the session
 log records it as a `trim` event.
 
 Set `model.context_tokens` to match your server. Ollama shows the value in
@@ -493,11 +561,12 @@ igor trims; too low, and igor forgets sooner than it needs to.
 ## Session logs
 
 Each run writes a file such as `logs/session-20261223-210937.jsonl`, with one
-JSON object per line. Every entry has a `time` and an `event`:
+JSON object per line. On the screen, each chat you open gets its own from the
+first message you send in it. Every entry has a `time` and an `event`:
 
 | Event | Contents |
 |---|---|
-| `session` | Model, endpoint and workspace for the run |
+| `session` | Model, endpoint, workspace and chat id for the run |
 | `user` | Your message |
 | `assistant` | The model's reply and any tool calls, with full arguments, plus the server's token counts for the request when it reports them |
 | `tool_result` | The result exactly as the model saw it, and whether the tool failed |
@@ -564,11 +633,13 @@ text of the answer only, so a model that guesses the right number passes.
 
 | Path | Purpose |
 |---|---|
-| `cmd/igor` | Command-line entry point |
+| `cmd/igor` | Command-line entry point, the line-by-line chat and the flags |
 | `cmd/igor-server` | Runs background tasks and schedules |
 | `cmd/igor-eval` | Reliability measurement command |
 | `internal/eval` | Task loading, run loop, metrics and report |
 | `eval/` | The shipped tasks and their fixture data |
+| `internal/app` | igor without a face: what both kinds of chat and the flags are built on |
+| `internal/tui` | The screen, built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) |
 | `internal/agent` | The core loop and the system prompt |
 | `internal/llm` | Chat model client |
 | `internal/plugin` | Plugin loading and execution; built-in plugins in `builtin/` |
@@ -588,12 +659,12 @@ text of the answer only, so a model that guesses the right number passes.
 go test ./...
 ```
 
-The agent tests use a scripted stand-in for the model, so they need no network.
+The tests use a scripted stand-in for the model, so they need no network.
 
 ## Known limits
 
 - Replies are not streamed; the answer appears when the model finishes.
-- To switch to another chat you have to quit and start igor again with `-resume` or `-chat`.
+- Finding a chat searches titles, not what was said in it.
 - Notes are only written when you ask. igor does not decide for itself what is worth remembering.
 - Trimming summarises removed turns mechanically, from your message and igor's final answer; it does not ask the model to write a summary.
 - No secrets handling for plugins.
