@@ -16,9 +16,11 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/sessionlog"
 )
 
 // Chat is one saved conversation.
@@ -46,6 +48,24 @@ func (c *Chat) Turns() int {
 // Store reads and writes the chats in one folder.
 type Store struct {
 	dir string
+
+	// summaries remembers what Summaries read, by id, so that a screen
+	// refreshed every second does not read every conversation each time.
+	mu        sync.Mutex
+	summaries map[string]cachedSummary
+}
+
+// Summary is what a list of chats shows of each one.
+type Summary struct {
+	ID, Title string
+	Updated   time.Time
+	Turns     int
+}
+
+type cachedSummary struct {
+	Summary
+	modified time.Time
+	size     int64
 }
 
 // Open returns a store for dir. The folder is created on first save.
@@ -109,10 +129,41 @@ func (s *Store) Save(c *Chat, messages []llm.Message) error {
 	return os.Rename(tmp.Name(), s.path(c.ID))
 }
 
+// checkID keeps an id that is really a path from reaching any other file.
+func checkID(id string) error {
+	if !idRE.MatchString(id) {
+		return fmt.Errorf("%q is not a chat id; ids look like 20261224-093015", id)
+	}
+	return nil
+}
+
+// Delete removes a saved chat and the session logs in logDir that belong to
+// it, which hold the same conversation in full. It returns how many logs were
+// removed. logDir may be "" if there are none. A damaged chat can be deleted
+// too.
+func (s *Store) Delete(id, logDir string) (logs int, err error) {
+	if err := checkID(id); err != nil {
+		return 0, err
+	}
+	if _, err := os.Stat(s.path(id)); errors.Is(err, fs.ErrNotExist) {
+		return 0, fmt.Errorf("no saved chat with id %s", id)
+	} else if err != nil {
+		return 0, err
+	}
+	// The logs go first. If one cannot be removed the chat is still listed,
+	// so the user can see that it is not all gone and try again.
+	if logDir != "" {
+		if logs, err = sessionlog.RemoveChat(logDir, id); err != nil {
+			return logs, fmt.Errorf("remove the logs of chat %s: %w", id, err)
+		}
+	}
+	return logs, os.Remove(s.path(id))
+}
+
 // Load reads one chat by id.
 func (s *Store) Load(id string) (*Chat, error) {
-	if !idRE.MatchString(id) {
-		return nil, fmt.Errorf("%q is not a chat id; ids look like 20261224-093015", id)
+	if err := checkID(id); err != nil {
+		return nil, err
 	}
 	data, err := os.ReadFile(s.path(id))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -125,12 +176,14 @@ func (s *Store) Load(id string) (*Chat, error) {
 	if err := json.Unmarshal(data, &c); err != nil {
 		return nil, fmt.Errorf("chat %s is damaged: %w", id, err)
 	}
+	c.ID = id // the file's name is what counts, or saving would write another file
 	return &c, nil
 }
 
-// List returns every saved chat, most recently used first. Chats that cannot
-// be read are skipped.
-func (s *Store) List() ([]*Chat, error) {
+// Summaries describes every saved chat, most recently used first. Chats that
+// cannot be read are skipped. Only files that changed since the last call are
+// read.
+func (s *Store) Summaries() ([]Summary, error) {
 	entries, err := os.ReadDir(s.dir)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -138,27 +191,58 @@ func (s *Store) List() ([]*Chat, error) {
 	if err != nil {
 		return nil, err
 	}
-	var chats []*Chat
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	known := map[string]cachedSummary{}
+	var all []Summary
 	for _, e := range entries {
 		id, ok := strings.CutSuffix(e.Name(), ".json")
 		if !ok || !idRE.MatchString(id) {
 			continue
 		}
-		if c, err := s.Load(id); err == nil {
+		info, err := e.Info()
+		if err != nil {
+			continue // deleted a moment ago
+		}
+		c, ok := s.summaries[id]
+		if !ok || !c.modified.Equal(info.ModTime()) || c.size != info.Size() {
+			full, err := s.Load(id)
+			if err != nil {
+				continue
+			}
+			// The file's name is what opens it, whatever a hand-edited file says.
+			c = cachedSummary{Summary{ID: id, Title: full.Title, Updated: full.Updated, Turns: full.Turns()}, info.ModTime(), info.Size()}
+		}
+		known[id] = c
+		all = append(all, c.Summary)
+	}
+	s.summaries = known
+	sort.SliceStable(all, func(a, b int) bool { return all[a].Updated.After(all[b].Updated) })
+	return all, nil
+}
+
+// List returns every saved chat in full, most recently used first.
+func (s *Store) List() ([]*Chat, error) {
+	all, err := s.Summaries()
+	if err != nil {
+		return nil, err
+	}
+	var chats []*Chat
+	for _, summary := range all {
+		if c, err := s.Load(summary.ID); err == nil {
 			chats = append(chats, c)
 		}
 	}
-	sort.Slice(chats, func(a, b int) bool { return chats[a].Updated.After(chats[b].Updated) })
 	return chats, nil
 }
 
 // Latest returns the most recently used chat, or nil if there are none.
 func (s *Store) Latest() (*Chat, error) {
-	chats, err := s.List()
+	chats, err := s.Summaries()
 	if err != nil || len(chats) == 0 {
 		return nil, err
 	}
-	return chats[0], nil
+	return s.Load(chats[0].ID)
 }
 
 func clip(s string, max int) string {

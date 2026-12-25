@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -121,6 +122,21 @@ func (s *Store) Remove(text string) (removed string, err error) {
 		b.WriteString("\n- " + notes[i])
 	}
 	return "", errors.New(b.String())
+}
+
+// Delete removes one note, given exactly as List returned it. Unlike Remove it
+// can tell apart two notes when one contains the other, and it is for a user
+// who picked the note from a list.
+func (s *Store) Delete(note string) error {
+	notes, err := s.List()
+	if err != nil {
+		return err
+	}
+	i := slices.Index(notes, note)
+	if i < 0 {
+		return errors.New("that note is no longer there")
+	}
+	return s.write(slices.Delete(notes, i, i+1))
 }
 
 // Prompt returns the notes as a section to add to the system prompt, or ""

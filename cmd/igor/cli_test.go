@@ -270,3 +270,34 @@ func TestCtrlCStopsOnlyTheTurn(t *testing.T) {
 		t.Errorf("after the interrupt: %v, stdout %q", err, out.String())
 	}
 }
+
+func TestDeleteChatFromTheCommandLine(t *testing.T) {
+	c := newCommand(t)
+	c.script(text("one"), text("two"))
+	c.run("", "-p", "keep")
+	c.run("", "-p", "drop")
+	stdout, _, _ := c.run("", "-chats")
+	id := regexp.MustCompile(`(?m)^(\S+) .*  drop$`).FindStringSubmatch(stdout)
+	if id == nil {
+		t.Fatal(stdout)
+	}
+	if stdout, _, code := c.run("", "-delete-chat", id[1]); code != 0 || stdout != "Deleted chat "+id[1]+" and 1 session log.\n" {
+		t.Errorf("exit %d, %q", code, stdout)
+	}
+	if stdout, _, _ := c.run("", "-chats"); !strings.Contains(stdout, "keep") || strings.Contains(stdout, "drop") {
+		t.Errorf("left:\n%s", stdout)
+	}
+	if _, stderr, code := c.run("", "-delete-chat", "../notes"); code != 1 || !strings.Contains(stderr, "is not a chat id") {
+		t.Errorf("a bad id: exit %d, %q", code, stderr)
+	}
+}
+
+// With no server running, the user is told what to do rather than spoken of.
+func TestServerStateAddressesTheUser(t *testing.T) {
+	c := newCommand(t)
+	for _, flag := range []string{"-inbox", "-tasks"} {
+		if stdout, _, _ := c.run("", flag); !strings.Contains(stdout, "will run until you start it") || strings.Contains(stdout, "the user") {
+			t.Errorf("%s printed:\n%s", flag, stdout)
+		}
+	}
+}

@@ -164,7 +164,11 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			if _, err := t.Store.Schedule(id); err != nil {
 				return "", hintID(err)
 			}
-			return ResumeSchedule(ctx, t.TaskOptions, t.plugins, id)
+			said, err := ResumeSchedule(ctx, t.TaskOptions, t.plugins, id)
+			if err != nil {
+				return "", err
+			}
+			return t.withServerState(said), nil
 		})
 }
 
@@ -215,7 +219,7 @@ func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 	if sch, err = t.Store.Resume(id, fingerprint); err != nil {
 		return "", err
 	}
-	return t.withServerState(fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun))), nil
+	return fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun)), nil
 }
 
 // checkRequired reports an argument the plugin needs that is not there.
@@ -235,12 +239,19 @@ func hintID(err error) error {
 // withServerState adds whether anything is there to do the work. Without it
 // the model would tell the user a job is under way when nothing will happen.
 func (t *taskTools) withServerState(text string) string {
-	return strings.TrimRight(text, "\n") + "\n\n" + ServerState(t.ServerRunning(), t.Limits)
+	return strings.TrimRight(text, "\n") + "\n\n" + serverState(t.ServerRunning(), t.Limits,
+		"until the user starts it with the igor-server command.")
 }
 
-// ServerState says in a sentence whether igor-server is running and what
-// that means.
+// ServerState tells the user in a sentence whether igor-server is running and
+// what that means.
 func ServerState(running bool, limits config.Tasks) string {
+	return serverState(running, limits, "until you start it. To do that, run igor-server in another terminal.")
+}
+
+// serverState is worded for its reader by until, which finishes the sentence
+// saying that nothing will run.
+func serverState(running bool, limits config.Tasks, until string) string {
 	if running {
 		state := "igor-server is running."
 		if limits.ChatIdleSeconds > 0 {
@@ -249,7 +260,7 @@ func ServerState(running bool, limits config.Tasks) string {
 		}
 		return state
 	}
-	return "igor-server is NOT running, so no task or schedule will run until the user starts it with the igor-server command."
+	return "igor-server is NOT running, so no task or schedule will run " + until
 }
 
 func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, error) {
