@@ -125,7 +125,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 		})
 
 	a.AddTool("whats_new",
-		"Tell what happened while the user was away: schedules that ran or failed, background tasks that finished, and paused schedules.",
+		"Read the user's inbox, which tells what happened while they were away: schedules that ran or failed, background tasks that finished, and paused schedules.",
 		map[string]any{"type": "object", "properties": map[string]any{}, "required": []string{}},
 		func(context.Context, string) (string, error) {
 			inbox, err := t.Store.Inbox(t.Seen)

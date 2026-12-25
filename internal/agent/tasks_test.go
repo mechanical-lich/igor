@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"maps"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -214,6 +215,11 @@ func TestTaskToolNamesAndInstructions(t *testing.T) {
 	ag.UseTasks(TaskOptions{Store: tasks.Open(t.TempDir()), ServerRunning: func() bool { return false }})
 	if !strings.Contains(ag.Messages()[0].Content, "schedule_plugin") {
 		t.Error("the instructions should explain the tools")
+	}
+	// Without this, a model asked to put something in the inbox made a folder
+	// of that name.
+	if !strings.Contains(ag.Messages()[0].Content, "not a file or folder") {
+		t.Error("the instructions should say what the inbox is")
 	}
 	if _, err := ag.Send(context.Background(), "go"); err != nil {
 		t.Fatal(err)
@@ -555,16 +561,115 @@ func TestTimingRefusals(t *testing.T) {
 			}
 		}
 	}
-	// An interval spelled out was meant to repeat.
-	results, _ := taskChat(t, func(*TaskOptions) {}, schedule(both("every", "10 minutes")))
-	if !strings.Contains(results[0], "is not an interval") || strings.Contains(results[0], "once") {
-		t.Errorf("got %q", results[0])
-	}
 	// One-offs and schedules share a limit.
 	results, store := taskChat(t, func(o *TaskOptions) { o.Limits.ConfirmSchedules, o.Limits.MaxSchedules = false, 2 },
 		schedule(only("once", "in 1 minute")), recurring(nil), schedule(only("once", "in 1 minute")))
 	if store.Pending() != 2 || !strings.Contains(results[2], "limit is 2") {
 		t.Errorf("%d pending: %q", store.Pending(), results)
+	}
+}
+
+// timed sets only the given timing fields, for either schedule tool.
+func timed(timing map[string]any) func(map[string]any) {
+	return func(a map[string]any) {
+		delete(a, "every")
+		maps.Copy(a, timing)
+	}
+}
+
+func TestTimingGivenTwiceIsAccepted(t *testing.T) {
+	type fields = map[string]any
+	thursday := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	for _, c := range []struct {
+		timing fields
+		runs   string // as the user is asked to approve it
+	}{
+		{fields{"every": "15m", "at": "every 15m"}, "every 15m"}, // seen from a real model
+		{fields{"every": "15m", "at": "15m"}, "every 15m"},
+		{fields{"every": "15m", "at": "Every 15 minutes"}, "every 15m"},
+		{fields{"every": "15 minutes", "at": "15m"}, "every 15m"},
+		{fields{"every": "24h", "at": "every 1 day"}, "every 24h"},
+		{fields{"every": "08:00", "at": "8am"}, "every day at 08:00"},
+		{fields{"every": "every day at 08:00", "at": "08:00"}, "every day at 08:00"},
+		{fields{"every": "8am", "at": "08:00", "days": "weekdays"}, "Mon to Fri at 08:00"},
+		{fields{"once": "in 10 minutes", "every": "in 10 minutes"}, "once, on Thu 2026-12-24 10:10"},
+		{fields{"once": "in 10 minutes", "at": "10m"}, "once, on Thu 2026-12-24 10:10"},
+		{fields{"once": "tomorrow at 09:00", "at": "2026-12-25 09:00"}, "once, on Fri 2026-12-25 09:00"},
+		{fields{"once": "tomorrow at 09:00", "at": "tomorrow 9am", "every": "tomorrow at 09:00"}, "once, on Fri 2026-12-25 09:00"},
+
+		// One field, whose own words say how it repeats.
+		{fields{"at": "every 15m"}, "every 15m"},
+		{fields{"at": "every 1 hour and 30 minutes"}, "every 1h30m"},
+		{fields{"every": "every 15m"}, "every 15m"},
+		{fields{"every": "15 minutes"}, "every 15m"},
+		{fields{"every": "day at 8am"}, "every day at 08:00"},
+		{fields{"at": "every day at 08:00"}, "every day at 08:00"},
+	} {
+		for _, call := range []llm.Message{schedule(timed(c.timing)), recurring(timed(c.timing))} {
+			var asked string
+			results, store := taskChat(t, func(o *TaskOptions) {
+				o.Confirm = answer(true, &asked)
+				o.Store.SetClock(func() time.Time { return thursday })
+			}, call)
+			if store.Pending() != 1 || !strings.Contains(asked, ":  "+c.runs+"\n") && !strings.Contains(asked, ":       "+c.runs+"\n") {
+				t.Errorf("%v: got %q after asking:\n%s", c.timing, results[0], asked)
+				continue
+			}
+			if all := store.Schedules(); len(all) == 1 && all[0].InWords() != c.runs {
+				t.Errorf("%v: asked about %q but saved %q", c.timing, c.runs, all[0].InWords())
+			} else if strings.HasPrefix(c.runs, "once") != (len(all) == 0) {
+				t.Errorf("%v: %d schedules", c.timing, len(all))
+			}
+		}
+	}
+}
+
+func TestTimingsThatDifferAreRefused(t *testing.T) {
+	type fields = map[string]any
+	for _, c := range []struct {
+		timing fields
+		want   string
+	}{
+		{fields{"every": "12h", "at": "08:00"}, "not both"},
+		{fields{"every": "15m", "at": "every 30m"}, "not both"},
+		{fields{"every": "08:00", "at": "09:00"}, "not both"},
+		{fields{"every": "15m", "at": "in 15 minutes"}, "not both"},
+		{fields{"every": "1d", "at": "08:00"}, "not both"},
+		{fields{"every": "every day at 08:00", "at": "08:00", "days": "mon"}, "not both"},
+		{fields{"every": "15m", "at": "every 15m", "days": "mon"}, `"days" only works with "at"`},
+		{fields{"every": "08:00", "at": "08:00", "start_now": true}, `"start_now" only works with "every"`},
+
+		// The other field repeats and "once" does not, even in the same words.
+		{fields{"once": "15m", "every": "15m"}, "cannot be combined"},
+		{fields{"once": "in 10 minutes", "every": "10 minutes"}, "cannot be combined"},
+		{fields{"once": "09:00", "at": "09:00"}, "cannot be combined"},
+		{fields{"once": "tomorrow at 09:00", "at": "09:00"}, "cannot be combined"},
+		{fields{"once": "at 09:00", "at": "at 09:00"}, "cannot be combined"},
+		{fields{"once": "in 10 minutes", "at": "in 20 minutes"}, "cannot be combined"},
+		{fields{"once": "in 10 minutes", "at": "in 10 minutes", "every": "12h"}, "cannot be combined"},
+		{fields{"once": "in 10 minutes", "every": "in 10 minutes", "start_now": true}, "cannot be combined"},
+		{fields{"once": "tomorrow at 09:00", "at": "tomorrow at 09:00", "days": "fri"}, "cannot be combined"},
+
+		// One field, holding what could be meant in more than one way.
+		{fields{"at": "15m"}, `{"every": "15m"}`},
+		{fields{"at": "15m"}, `{"once": "15m"}`},
+		{fields{"every": "08:00"}, `{"at": "08:00"}`},
+		{fields{"every": "8am"}, `{"at": "08:00"}`},
+		{fields{"every": "tomorrow at 09:00"}, `{"once": "tomorrow at 09:00"}`},
+		{fields{"at": "every day at 08:00", "days": "mon"}, "not a clear time of day"},
+		{fields{"at": "every 1m"}, "too often"},
+	} {
+		for _, call := range []llm.Message{schedule(timed(c.timing)), recurring(timed(c.timing))} {
+			results, store := taskChat(t, func(*TaskOptions) {}, call)
+			if !strings.Contains(results[0], "error: ") || !strings.Contains(results[0], c.want) || store.Pending() != 0 {
+				t.Errorf("%v: want %q, got %q", c.timing, c.want, results[0])
+			}
+		}
+	}
+	// "08:00" is not a single moment, so "once" would be the wrong advice.
+	results, _ := taskChat(t, func(*TaskOptions) {}, schedule(timed(fields{"every": "08:00"})))
+	if strings.Contains(results[0], "once") {
+		t.Errorf("got %q", results[0])
 	}
 }
 

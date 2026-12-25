@@ -59,13 +59,13 @@ func (t Timing) Normal() (Timing, error) {
 			return t, errors.New(`"days" only works with "at": give a time of day, as in {"at": "08:00", "days": ["mon"]}, or remove "days"`)
 		}
 		if _, err := ParseInterval(every); err != nil {
-			return t, err
+			return t, fmt.Errorf("%w%s", err, otherField(every, false))
 		}
 		return Timing{Every: every}, nil
 	}
 	hour, minute, err := parseClock(at)
 	if err != nil {
-		return t, err
+		return t, fmt.Errorf("%w%s", err, otherField(at, true))
 	}
 	days, err := parseDays(t.Days)
 	if err != nil {

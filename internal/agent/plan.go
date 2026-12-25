@@ -46,22 +46,21 @@ func (t *taskTools) plan(args timingArgs, least int, what string) (plan, error) 
 	now := t.Store.Now()
 	repeats := args.Every != "" || args.At != "" || len(args.Days) > 0
 	if args.Once != "" {
-		if repeats || bool(args.StartNow) {
+		once, err := tasks.ParseMoment(args.Once, now)
+		// The same moment given again in "at" or "every" changes nothing.
+		again, _, isMoment := args.Timing.Moment(now)
+		restated := err == nil && isMoment && again.Equal(once) && len(args.Days) == 0
+		if (repeats && !restated) || bool(args.StartNow) {
 			return plan{}, errors.New(`"once" is for a single run and cannot be combined with "at", "every", "days" or "start_now": to run once keep only "once"; to repeat, remove it`)
 		}
-		once, err := tasks.ParseMoment(args.Once, now)
 		return plan{once: once}, err
 	}
-	timing, err := args.Timing.Normal()
+	timing, err := args.Timing.Tidy().Normal()
 	if err != nil {
 		// A single moment in the wrong place is better pointed out than
-		// explained as a bad time of day. "10 minutes" as an interval is not
-		// one: that was meant to repeat.
-		text := args.At
-		if strings.HasPrefix(strings.ToLower(args.Every), "in ") {
-			text = args.Every
-		}
-		if _, notMoment := tasks.ParseMoment(text, now); notMoment == nil && (args.At == "" || args.Every == "") {
+		// explained as a bad time of day. It is not taken as "once" without
+		// asking, because the field it is in says that it repeats.
+		if _, text, ok := args.Timing.Moment(now); ok {
 			return plan{}, fmt.Errorf(`%w. For a single run use "once" instead, as in {"once": %q}`, err, text)
 		}
 		if !repeats {
