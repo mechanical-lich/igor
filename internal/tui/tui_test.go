@@ -52,6 +52,12 @@ func call(name string, args map[string]any) llm.Message {
 	return llm.Message{ToolCalls: []llm.ToolCall{{ID: "1", Type: "function", Function: llm.FunctionCall{Name: name, Arguments: string(raw)}}}}
 }
 
+// remark has the model say something alongside its tool calls.
+func remark(text string, m llm.Message) llm.Message {
+	m.Content = text
+	return m
+}
+
 // screen drives the model as Bubble Tea would: messages one at a time, commands
 // on goroutines of their own.
 type screen struct {
@@ -98,6 +104,7 @@ func start(t *testing.T, prepare func(s *screen), steps ...any) *screen {
 	}
 	approver := &approver{questions: make(chan question)}
 	a.SetApprover(approver)
+	a.SetStreaming(true)
 	session, err := a.NewChat()
 	if err != nil {
 		t.Fatal(err)
@@ -263,14 +270,14 @@ func TestSendingAMessage(t *testing.T) {
 	s.press("ctrl+j")
 	s.write("there")
 	s.press("enter")
-	s.shows("igor is working")
+	s.shows("waiting for the model")
 	s.shows("busy")
 	s.press("enter") // nothing typed, so nothing happens
 	s.write("next")
 	s.press("enter")
 	s.shows("still working on your last message")
 	s.idle()
-	s.inOrder("> hello", "there", "-> write_file", "<- wrote", "trying again", "-> read_file", "<- FAILED", "Done", "It is ready.", "> next")
+	s.inOrder("> hello", "there", "-> Writing file a.txt", "<- wrote", "trying again", "-> Reading b.txt", "<- FAILED", "Done", "It is ready.", "> next")
 	if got := len(s.files("chats")); got != 1 {
 		t.Errorf("%d chats saved", got)
 	}
@@ -279,6 +286,7 @@ func TestSendingAMessage(t *testing.T) {
 	s.lacks("     milk")
 	s.press("ctrl+o", "up", "enter")
 	s.shows("     milk")
+	s.inOrder("-> Writing file a.txt", "tool: write_file", "content:", "buy", "path: a.txt", "<-", "wrote")
 	s.press("enter")
 	s.lacks("     milk")
 	s.press("a", "esc")
@@ -346,7 +354,7 @@ func TestQuittingDuringATurn(t *testing.T) {
 	var screen, after bytes.Buffer
 	done := make(chan error, 1)
 	go func() {
-		done <- run(a, func() (*app.Session, error) { return session, nil }, "igor.json", &after,
+		done <- run(a, func() (*app.Session, error) { return session, nil }, "igor.json", false, &after,
 			tea.WithInput(in), tea.WithOutput(&screen), tea.WithWindowSize(80, 24), tea.WithoutSignals())
 	}()
 	select {
@@ -632,14 +640,15 @@ func TestEveryViewAtEverySize(t *testing.T) {
 	nasty := "wide 漢字 and 👩‍👩‍👧 " + strings.Repeat("long", 60) + "\t\x1b[31m"
 	s := start(t, func(s *screen) {
 		s.saveChat("20261220-100000", nasty, 5, llm.Message{Role: llm.RoleSystem}, llm.Message{Role: llm.RoleUser, Content: nasty},
-			call("read_file", map[string]any{"path": nasty}), llm.Message{Role: llm.RoleTool, ToolCallID: "1", Content: nasty},
+			remark(nasty, call("read_file", map[string]any{"path": nasty})), llm.Message{Role: llm.RoleTool, ToolCallID: "1", Content: nasty},
 			llm.Message{Role: llm.RoleAssistant, Content: "- " + nasty + "\n```\n" + nasty + "\n```\n# " + nasty})
 		s.store.Enqueue(tasks.Work{Kind: tasks.KindPrompt, Title: nasty, Prompt: nasty}, "")
 		s.store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Title: nasty, Plugin: "greet"}, tasks.Timing{Every: "12h"}, "", 5)
 		write(t, filepath.Join(s.home, "notes.md"), "- "+nasty+"\n")
 	})
 	s.run(s.m.openChat("20261220-100000"))
-	s.press("ctrl+o", "a")
+	s.m.items = append(s.m.items, &item{kind: itemThinking, text: nasty})
+	s.press("ctrl+r", "ctrl+o", "a")
 	check := func() {
 		t.Helper()
 		for _, size := range [][2]int{{80, 24}, {72, 12}, {71, 13}, {40, 12}, {39, 12}, {1, 1}, {200, 60}, {80, 24}} {

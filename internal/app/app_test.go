@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -90,6 +91,9 @@ func run(t *testing.T, s *Session, text string) (events []string, last Event) {
 			return events, last
 		}
 		last = e
+		if e.Kind == StepStarted {
+			continue
+		}
 		events = append(events, fmt.Sprintf("%d %s %s", e.Kind, e.Name, e.Text))
 	}
 }
@@ -423,5 +427,100 @@ func TestOverviewAndInbox(t *testing.T) {
 	}
 	if err := a.DeleteNote(o.Notes[0]); err == nil {
 		t.Error("deleting a note twice should fail")
+	}
+}
+
+// streamingModel writes its replies in pieces. Each step is what it reports
+// before the reply of the scriptedModel's step in the same place.
+type streamingModel struct {
+	scriptedModel
+	deltas [][]llm.Delta
+}
+
+func (m *streamingModel) Stream(ctx context.Context, messages []llm.Message, tools []llm.ToolDef, onDelta func(llm.Delta)) (llm.Message, error) {
+	for _, d := range m.deltas[0] {
+		onDelta(d)
+	}
+	m.deltas = m.deltas[1:]
+	return m.Chat(ctx, messages, tools)
+}
+
+func TestReportingARepliesPieces(t *testing.T) {
+	listing := call("list_files", map[string]any{})
+	listing.Content = "Let me look."
+	piece := func(args string) llm.Delta {
+		return llm.Delta{Kind: llm.DeltaToolCall, Name: "write_file", Text: args}
+	}
+	model := &streamingModel{
+		scriptedModel{[]any{&llm.StatusError{}, listing, say("Done.")}},
+		[][]llm.Delta{
+			{{Kind: llm.DeltaContent, Text: "Lost"}},
+			{{Kind: llm.DeltaThinking, Text: "pondering"}, {Kind: llm.DeltaContent, Text: "Let me look."},
+				piece(""), piece(`{"content":"a `), piece(`\"b\" c"`), piece(`,"path":"plugins/x.bas"`), piece("}"),
+				{Kind: llm.DeltaToolCall, Name: "list_files", Index: 1}},
+			{{Kind: llm.DeltaContent, Text: "Done."}},
+		},
+	}
+	a := newApp(t)
+	a.SetModel(model)
+	a.SetStreaming(true)
+	s := newChat(t, a)
+	turn, err := s.Start("go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for e, ok := turn.Next(); ok; e, ok = turn.Next() {
+		if e.Kind != ToolResult && e.Kind != Retrying {
+			got = append(got, strings.TrimSpace(fmt.Sprintf("%d %s%s", e.Kind, e.Text, e.Label)))
+			if e.Kind == StepStarted {
+				got[len(got)-1] += fmt.Sprint("step ", e.Step)
+			}
+			continue
+		}
+		got = append(got, fmt.Sprint(int(e.Kind)))
+	}
+	event := func(kind EventKind, text string) string { return strings.TrimSpace(fmt.Sprintf("%d %s", kind, text)) }
+	want := []string{
+		fmt.Sprint(int(StepStarted), "step 1"), event(Writing, "Lost"), event(Retrying, ""),
+		event(Thinking, "pondering"), event(Writing, "Let me look."),
+		event(Preparing, "write_file"), event(Preparing, "Writing plugin x"), event(Preparing, "Listing files"),
+		event(Said, "Let me look."), event(ToolCall, "{}Listing files"), event(ToolResult, ""),
+		fmt.Sprint(int(StepStarted), "step 2"), event(Writing, "Done."), event(Answer, "Done."),
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	for _, m := range s.Saved().Messages {
+		if strings.Contains(m.Content, "pondering") || strings.Contains(m.Content, "Lost") {
+			t.Errorf("kept what was only for show: %+v", m)
+		}
+	}
+
+	// Without SetStreaming the model is asked in the ordinary way.
+	model.steps = []any{say("plain")}
+	b := newApp(t)
+	b.SetModel(model)
+	if _, last := run(t, newChat(t, b), "go"); last.Text != "plain" {
+		t.Errorf("not streaming: %+v", last)
+	}
+}
+
+func TestPiecesThatNobodyCollectedAreJoined(t *testing.T) {
+	turn := &Turn{}
+	turn.more = sync.NewCond(&turn.mu)
+	for _, e := range []Event{
+		{Kind: Thinking, Text: "a"}, {Kind: Thinking, Text: "b"}, {Kind: Writing, Text: "c"}, {Kind: Writing, Text: "d"},
+		{Kind: ToolCall, Text: "e"}, {Kind: ToolCall, Text: "f"}, {Kind: Writing, Text: "g"},
+	} {
+		turn.add(e)
+	}
+	turn.finish(Event{Kind: Answer, Text: "h"})
+	var got []string
+	for e, ok := turn.Next(); ok; e, ok = turn.Next() {
+		got = append(got, e.Text)
+	}
+	if want := []string{"ab", "cd", "e", "f", "g", "h"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q", got)
 	}
 }

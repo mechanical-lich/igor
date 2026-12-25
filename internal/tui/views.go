@@ -487,15 +487,11 @@ func (m *model) drawChat(w int) ([]string, *tea.Cursor) {
 
 	// The line between the transcript and the input box says what is going on.
 	rule := ""
-	switch {
-	case m.turn != nil && m.stopping:
-		rule = "Stopping…"
-	case m.turn != nil:
-		passed := time.Since(m.turnBegan)
-		rule = fmt.Sprintf("%c igor is working, %s. Esc stops it.", `|/-\`[int(passed/(250*time.Millisecond))%4], passed.Truncate(time.Second))
-	}
 	if below := len(lines) - top - len(shown); below > 0 {
-		rule = strings.TrimSpace(rule + " " + plural(below, "more line", "more lines") + " below.")
+		rule = plural(below, "more line", "more lines") + " below."
+	}
+	if m.turn != nil {
+		rule = m.turnRule(w-len("-- ")-1, time.Now(), rule)
 	}
 	if rule != "" {
 		rule = "── " + rule + " "
@@ -659,6 +655,7 @@ func (m *model) drawHelp(w int) []string {
 		{"Up, Down", "earlier and later messages"},
 		{"Page Up, Page Down", "scroll"},
 		{"Ctrl-O", "choose a tool step to open"},
+		{"Ctrl-R", "show or hide the model's thinking"},
 		{"", "Lists"},
 		{"Up, Down, Enter", "choose and open"},
 		{"x", "delete, cancel or remove"},

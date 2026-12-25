@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -19,13 +20,23 @@ import (
 type EventKind int
 
 const (
-	ToolCall   EventKind = iota // igor is about to run the tool Name with the arguments in Text
-	ToolResult                  // the tool Name returned Text; Failed says whether it went wrong
-	Trimmed                     // the conversation was shortened to fit; Text says what was cut
-	Retrying                    // the model server failed, for the reason in Text, and is being tried again
-	SaveFailed                  // the turn worked but the chat could not be saved; see Err
-	Answer                      // the turn is over and Text is igor's answer
-	TurnFailed                  // the turn is over without an answer; see Err
+	ToolCall    EventKind = iota // igor is about to run the tool Name with the arguments in Text
+	ToolResult                   // the tool Name returned Text; Failed says whether it went wrong
+	Trimmed                      // the conversation was shortened to fit; Text says what was cut
+	Retrying                     // the model server failed, for the reason in Text, and is being tried again
+	SaveFailed                   // the turn worked but the chat could not be saved; see Err
+	Answer                       // the turn is over and Text is igor's answer
+	TurnFailed                   // the turn is over without an answer; see Err
+	StepStarted                  // igor is about to ask the model what to do; Step is the number
+	Said                         // Text is what the model wrote alongside the tool calls that follow
+
+	// The rest come only after App.SetStreaming, from a server that streams.
+	// They show a reply that is not complete. The Said or Answer that follows
+	// has the whole text, and after a Retrying or TurnFailed they count for
+	// nothing.
+	Thinking  // the model added Text to its thinking
+	Writing   // the model added Text to its answer, or to what it says with a tool call
+	Preparing // the model is writing a tool call, and Label is what is known of it
 )
 
 // Event is one thing that happened during a turn.
@@ -33,6 +44,8 @@ type Event struct {
 	Kind   EventKind
 	Name   string
 	Text   string
+	Label  string // for a ToolCall, what it does in words; see StepNames
+	Step   int
 	Failed bool
 	Err    error
 }
@@ -57,6 +70,9 @@ type Session struct {
 	resumed bool
 	context atomic.Int64
 	emit    func(Event) // where the turn in progress reports to
+	names   StepNames
+	calling llm.FunctionCall // the tool call that is running
+	coming  comingCall
 
 	mu     sync.Mutex
 	busy   bool
@@ -103,23 +119,72 @@ func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
 		s.context.Store(int64(s.agent.ContextUse()))
 		s.emit(e)
 	}
-	s.agent = agent.New(a.newModel(), bench.plugins, a.cfg.Limits, agent.Observer{
-		ToolCall: func(name, args string) { report(Event{Kind: ToolCall, Name: name, Text: args}) },
+	observer := agent.Observer{
+		Step: func(number int) {
+			s.coming = comingCall{}
+			report(Event{Kind: StepStarted, Step: number})
+		},
+		Said: func(text string) { report(Event{Kind: Said, Text: text}) },
+		ToolCall: func(name, args string) {
+			s.calling = llm.FunctionCall{Name: name, Arguments: args}
+			report(Event{Kind: ToolCall, Name: name, Text: args, Label: s.names.Name(name, args)})
+		},
 		ToolResult: func(name, result string, failed bool) {
+			s.names.Finished(name, s.calling.Arguments, result, failed)
 			report(Event{Kind: ToolResult, Name: name, Text: result, Failed: failed})
 		},
-		Trimmed:  func(summary string) { report(Event{Kind: Trimmed, Text: summary}) },
-		Retrying: func(_ int, reason string) { report(Event{Kind: Retrying, Text: reason}) },
-	})
+		Trimmed: func(summary string) { report(Event{Kind: Trimmed, Text: summary}) },
+		Retrying: func(_ int, reason string) {
+			s.coming = comingCall{}
+			report(Event{Kind: Retrying, Text: reason})
+		},
+	}
+	if a.streaming {
+		observer.Delta = s.delta
+	}
+	s.agent = agent.New(a.newModel(), bench.plugins, a.cfg.Limits, observer)
 	s.agent.SetContextTokens(a.cfg.Model.ContextTokens)
 	s.agent.UseTasks(a.taskOptions())
 	// Last, because the instructions say the notes are at the end.
 	s.agent.UseNotes(a.notes)
 	if resumed {
 		s.agent.Restore(c.Messages)
+		s.names.Replay(c.Messages)
 	}
 	s.context.Store(int64(s.agent.ContextUse()))
 	return s, nil
+}
+
+// comingCall is a tool call that the model is still writing.
+type comingCall struct {
+	index int
+	args  string
+	label string
+}
+
+// delta reports a piece of a reply. The arguments of a tool call can be a whole
+// plugin, so they are not passed on, only what they say about the call.
+func (s *Session) delta(d llm.Delta) {
+	switch d.Kind {
+	case llm.DeltaThinking:
+		s.emit(Event{Kind: Thinking, Text: d.Text})
+	case llm.DeltaContent:
+		s.emit(Event{Kind: Writing, Text: d.Text})
+	case llm.DeltaToolCall:
+		if d.Index != s.coming.index {
+			s.coming = comingCall{index: d.Index}
+		}
+		s.coming.args += d.Text
+		// An argument is complete only after a quote or a bracket, so other
+		// pieces cannot change the label.
+		if s.coming.label != "" && !strings.ContainsAny(d.Text, `"]}`) {
+			return
+		}
+		if label := s.names.Preparing(d.Name, s.coming.args); label != s.coming.label {
+			s.coming.label = label
+			s.emit(Event{Kind: Preparing, Label: label})
+		}
+	}
 }
 
 // ID is the chat's id.
@@ -202,6 +267,7 @@ func (s *Session) send(ctx context.Context, text string, progress func(Event)) (
 		defer s.app.tasks.ChatTurn()()
 	}
 	s.emit = progress
+	s.names.NewTurn()
 	before := s.agent.Messages()
 	answer, err := s.agent.Send(ctx, text)
 	s.context.Store(int64(s.agent.ContextUse()))
@@ -351,6 +417,12 @@ func (t *Turn) Done() <-chan struct{} { return t.done }
 func (t *Turn) add(e Event) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	// A reply arrives in thousands of pieces. Those that nobody has collected
+	// yet become one.
+	if last := len(t.events) - 1; last >= 0 && t.events[last].Kind == e.Kind && (e.Kind == Thinking || e.Kind == Writing) {
+		t.events[last].Text += e.Text
+		return
+	}
 	t.events = append(t.events, e)
 	t.more.Signal()
 }

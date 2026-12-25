@@ -35,6 +35,7 @@ func run() error {
 	showInbox := flag.Bool("inbox", false, "show what happened since the last chat, and paused schedules, and exit")
 	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
 	plain := flag.Bool("plain", false, "chat line by line instead of using the whole screen")
+	showThinking := flag.Bool("thinking", false, "show the model's thinking; with -p and -plain it goes to standard error")
 	flag.Parse()
 
 	a, err := app.Open(*configPath)
@@ -72,12 +73,12 @@ func run() error {
 		return a.NewChat()
 	}
 	if *prompt != "" {
-		return onePrompt(open, *prompt)
+		return onePrompt(a, open, *prompt, *showThinking)
 	}
 	if *plain || !canDraw() {
-		return plainChat(a, open, *configPath)
+		return plainChat(a, open, *configPath, *showThinking)
 	}
-	return fullScreenChat(a, open, *configPath)
+	return fullScreenChat(a, open, *configPath, *showThinking)
 }
 
 func say(said string, err error) error {

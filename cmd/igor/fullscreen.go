@@ -16,6 +16,6 @@ func canDraw() bool {
 	return term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()) && os.Getenv("TERM") != "dumb"
 }
 
-func fullScreenChat(a *app.App, open func() (*app.Session, error), configPath string) error {
-	return tui.Run(a, open, configPath)
+func fullScreenChat(a *app.App, open func() (*app.Session, error), configPath string, showThinking bool) error {
+	return tui.Run(a, open, configPath, showThinking)
 }

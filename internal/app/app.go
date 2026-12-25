@@ -43,6 +43,8 @@ type App struct {
 	seen     tasks.Seen
 	newModel func() llm.Client
 	approver Approver
+	// streaming is whether chats report replies as they are written.
+	streaming bool
 }
 
 // Open reads the config. Nothing is created until something needs it.
@@ -71,6 +73,10 @@ func (a *App) SetModel(model llm.Client) { a.newModel = func() llm.Client { retu
 // refuses to create a schedule that needs approval. Call it before opening a
 // chat.
 func (a *App) SetApprover(approver Approver) { a.approver = approver }
+
+// SetStreaming makes chats report replies while the model is writing them, as
+// Thinking, Writing and Preparing events. Call it before opening a chat.
+func (a *App) SetStreaming(on bool) { a.streaming = on }
 
 // Config returns the settings in use.
 func (a *App) Config() config.Config { return a.cfg }

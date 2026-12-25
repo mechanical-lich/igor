@@ -27,29 +27,73 @@ func (t *askOnTerminal) Approve(ctx context.Context, question string) (bool, err
 	return t.input.confirm(ctx, t.out, question), nil
 }
 
-// printProgress shows what happens during a turn, as it happens.
-func printProgress(e app.Event) {
+// progressPrinter shows what happens during a turn, as it happens.
+type progressPrinter struct {
+	out          io.Writer
+	showThinking bool
+	midLine      bool // thinking is being printed and its line is not finished
+}
+
+// listen makes the chats opened from now on report the model's thinking, if it
+// is to be shown. Otherwise there is no use for a reply that is not complete.
+func (p *progressPrinter) listen(a *app.App) { a.SetStreaming(p.showThinking) }
+
+func (p *progressPrinter) print(e app.Event) {
+	if e.Kind == app.Thinking {
+		p.think(e.Text)
+		return
+	}
+	p.endLine()
 	switch e.Kind {
+	case app.Said:
+		fmt.Fprintf(p.out, "  %s\n", oneLine(e.Text, 300))
 	case app.ToolCall:
-		fmt.Fprintf(os.Stderr, "  -> %s %s\n", e.Name, oneLine(e.Text, 200))
+		fmt.Fprintf(p.out, "  -> %s\n", oneLine(e.Label, 200))
 	case app.ToolResult:
 		mark := "<-"
 		if e.Failed {
 			mark = "<- FAILED"
 		}
-		fmt.Fprintf(os.Stderr, "  %s %s\n", mark, oneLine(e.Text, 200))
+		fmt.Fprintf(p.out, "  %s %s\n", mark, oneLine(e.Text, 200))
 	case app.Trimmed:
-		fmt.Fprintf(os.Stderr, "  (conversation trimmed to fit the model's memory, %s)\n", e.Text)
+		fmt.Fprintf(p.out, "  (conversation trimmed to fit the model's memory, %s)\n", e.Text)
 	case app.Retrying:
-		fmt.Fprintf(os.Stderr, "  (the model server failed, trying again: %s)\n", oneLine(e.Text, 160))
+		fmt.Fprintf(p.out, "  (the model server failed, trying again: %s)\n", oneLine(e.Text, 160))
 	case app.SaveFailed:
-		fmt.Fprintln(os.Stderr, "warning: could not save this chat:", e.Err)
+		fmt.Fprintln(p.out, "warning: could not save this chat:", e.Err)
+	}
+}
+
+// think prints a piece of thinking, marking the start of every line.
+func (p *progressPrinter) think(text string) {
+	if !p.showThinking {
+		return
+	}
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if !p.midLine {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			fmt.Fprint(p.out, "  | ")
+		}
+		fmt.Fprint(p.out, line)
+		p.midLine = !strings.HasSuffix(line, "\n") && (p.midLine || line != "")
+	}
+}
+
+// endLine is to be called before anything else is printed.
+func (p *progressPrinter) endLine() {
+	if p.midLine {
+		fmt.Fprintln(p.out)
+		p.midLine = false
 	}
 }
 
 // onePrompt carries out -p. There is no approver, because nobody is there to
 // approve anything.
-func onePrompt(open func() (*app.Session, error), prompt string) error {
+func onePrompt(a *app.App, open func() (*app.Session, error), prompt string, showThinking bool) error {
+	progress := &progressPrinter{out: os.Stderr, showThinking: showThinking}
+	progress.listen(a)
 	session, err := open()
 	if err != nil {
 		return err
@@ -57,7 +101,8 @@ func onePrompt(open func() (*app.Session, error), prompt string) error {
 	defer session.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	answer, err := session.Send(ctx, prompt, printProgress)
+	answer, err := session.Send(ctx, prompt, progress.print)
+	progress.endLine()
 	if err != nil {
 		return err
 	}
@@ -65,7 +110,9 @@ func onePrompt(open func() (*app.Session, error), prompt string) error {
 	return nil
 }
 
-func plainChat(a *app.App, open func() (*app.Session, error), configPath string) error {
+func plainChat(a *app.App, open func() (*app.Session, error), configPath string, showThinking bool) error {
+	progress := &progressPrinter{out: os.Stderr, showThinking: showThinking}
+	progress.listen(a)
 	approver := &askOnTerminal{out: os.Stderr}
 	a.SetApprover(approver)
 	session, err := open()
@@ -114,7 +161,8 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string)
 
 		// Ctrl-C cancels this turn only, then the chat carries on.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		answer, err := session.Send(ctx, line, printProgress)
+		answer, err := session.Send(ctx, line, progress.print)
+		progress.endLine()
 		stop()
 		switch {
 		case errors.Is(err, context.Canceled):

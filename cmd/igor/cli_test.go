@@ -25,16 +25,18 @@ type command struct {
 	t   *testing.T
 	dir string
 
-	mu      sync.Mutex
-	replies []string // what the server sends next: a message as JSON, "hang" or "fail"
-	asked   chan struct{}
+	mu       sync.Mutex
+	replies  []string // what the server sends next: a message as JSON, "hang" or "fail"
+	asked    chan struct{}
+	requests []string
 }
 
 func newCommand(t *testing.T) *command {
 	c := &command{t: t, dir: t.TempDir(), asked: make(chan struct{}, 100)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.Copy(io.Discard, r.Body)
+		request, _ := io.ReadAll(r.Body)
 		c.mu.Lock()
+		c.requests = append(c.requests, string(request))
 		reply := "fail"
 		if len(c.replies) > 0 {
 			reply, c.replies = c.replies[0], c.replies[1:]
@@ -47,6 +49,10 @@ func newCommand(t *testing.T) *command {
 		case "hang":
 			<-r.Context().Done()
 		default:
+			if strings.HasPrefix(reply, "data: ") {
+				io.WriteString(w, reply)
+				return
+			}
 			io.WriteString(w, `{"choices": [{"message": `+reply+`}]}`)
 		}
 	}))
@@ -126,8 +132,8 @@ func TestPlainChat(t *testing.T) {
 	for _, want := range []string{
 		"igor: model test at http://", "Session log: ", "New chat ", "Continue it later with: igor -resume",
 		"Type a message. Ctrl-C stops the current turn; Ctrl-D quits.\n\n> ",
-		`  -> write_file {"path": "a.txt", "content": "x"}` + "\n", "  <- ",
-		`  -> read_file {"path": "missing.txt"}` + "\n", "  <- FAILED ",
+		"  -> Writing file a.txt\n", "  <- ",
+		"  -> Reading missing.txt\n", "  <- FAILED ",
 		"\n> \n> ", // the empty line is ignored
 		"error: ", "no such model", "\n> ", "\n> \n",
 	} {
@@ -299,5 +305,57 @@ func TestServerStateAddressesTheUser(t *testing.T) {
 		if stdout, _, _ := c.run("", flag); !strings.Contains(stdout, "will run until you start it") || strings.Contains(stdout, "the user") {
 			t.Errorf("%s printed:\n%s", flag, stdout)
 		}
+	}
+}
+
+// stream is a reply that arrives in pieces, each the JSON of a delta.
+func stream(deltas ...string) string {
+	var b strings.Builder
+	for _, d := range deltas {
+		b.WriteString(`data: {"choices":[{"delta":` + d + "}]}\n\n")
+	}
+	return b.String()
+}
+
+func TestThinkingGoesToStandardError(t *testing.T) {
+	t.Parallel()
+	const done = "data: [DONE]\n\n"
+	replies := []string{
+		stream(`{"reasoning":"Which file"}`) + `data: {"error":{"message":"bad tool call"}}` + "\n\n",
+		stream(`{"reasoning":"They want "}`, `{"reasoning":"a list.\n\nEasy."}`, `{"content":"Let me "}`, `{"content":"look."}`,
+			`{"tool_calls":[{"index":0,"id":"1","function":{"name":"list_files","arguments":"{"}}]}`,
+			`{"tool_calls":[{"index":0,"function":{"arguments":"}"}}]}`) + done,
+		stream(`{"content":"It is "}`, `{"content":"empty."}`) + done,
+	}
+	for _, args := range [][]string{{"-thinking", "-p", "what is there?"}, {"-thinking", "-plain"}} {
+		t.Run(args[1], func(t *testing.T) {
+			t.Parallel()
+			c := newCommand(t)
+			c.script(replies...)
+			stdout, stderr, code := c.run("what is there?\n", args...)
+			if stdout != "It is empty.\n" || code != 0 {
+				t.Errorf("%v: exit %d, stdout %q", args, code, stdout)
+			}
+			want := "  | Which file\n  (the model server failed, trying again: model reply failed: bad tool call)\n" +
+				"  | They want a list.\n  | Easy.\n  Let me look.\n  -> Listing files\n  <- (empty)\n"
+			if !strings.Contains(stderr, want) || strings.Contains(stderr, "It is empty") {
+				t.Errorf("%v: stderr:\n%s", args, stderr)
+			}
+			// Thinking is for the user to see, not for the model to read again.
+			if last := c.requests[len(c.requests)-1]; strings.Contains(last, "They want") || !strings.Contains(last, "Let me look.") || !strings.Contains(last, `"stream":true`) {
+				t.Errorf("%v: the last request was %.300s", args, last)
+			}
+			saved, _ := filepath.Glob(c.path("home/chats/*.json"))
+			if raw, _ := os.ReadFile(saved[0]); strings.Contains(string(raw), "They want") {
+				t.Errorf("%v: the thinking was saved", args)
+			}
+		})
+	}
+
+	// Without the flag nothing is streamed, and nothing is said of thinking.
+	c := newCommand(t)
+	c.script(`{"content": "Hi", "reasoning": "A greeting."}`)
+	if stdout, stderr, _ := c.run("", "-p", "hello"); stdout != "Hi\n" || stderr != "" || !strings.Contains(c.requests[0], `"stream":false`) {
+		t.Errorf("without -thinking: stdout %q, stderr %q, request %.100s", stdout, stderr, c.requests[0])
 	}
 }

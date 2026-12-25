@@ -17,9 +17,19 @@ import (
 	"github.com/mechanical-lich/igor/internal/plugin"
 )
 
-// Observer is told about tool activity as it happens, so a front end can
-// show progress. Either field may be nil.
+// Observer is told what happens during a turn as it happens, so a front end
+// can show progress. Any field may be nil.
 type Observer struct {
+	// Step is called before each request to the model, with its number in this
+	// turn, starting at 1. Trying a request again is not a new step.
+	Step func(number int)
+	// Delta is called with each piece of a reply as the model writes it. What
+	// it was given is to be thrown away if Retrying is called, or if the turn
+	// fails. Replies are only streamed if this is set.
+	Delta func(llm.Delta)
+	// Said is called with the whole of what the model wrote alongside its tool
+	// calls, before the first of them is run.
+	Said       func(text string)
 	ToolCall   func(name, args string)
 	ToolResult func(name, result string, failed bool)
 	// Retrying is called when the model server failed and the request is
@@ -208,6 +218,9 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 
 		a.fitContext()
 
+		if a.observer.Step != nil {
+			a.observer.Step(step + 1)
+		}
 		sent := a.messages
 		reply, err := a.chat(ctx, sent, step+1)
 		if err != nil {
@@ -228,6 +241,9 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 
 		if len(reply.ToolCalls) == 0 {
 			return reply.Content, nil
+		}
+		if a.observer.Said != nil && strings.TrimSpace(reply.Content) != "" {
+			a.observer.Said(reply.Content)
 		}
 
 		for _, call := range reply.ToolCalls {
@@ -259,7 +275,7 @@ var retryDelay = time.Second
 // call from the model, rejected by the server, would end the whole turn.
 func (a *Agent) chat(ctx context.Context, messages []llm.Message, step int) (llm.Message, error) {
 	for attempt := 1; ; attempt++ {
-		reply, err := a.model.Chat(ctx, messages, a.turnTools)
+		reply, err := llm.Chat(ctx, a.model, messages, a.turnTools, a.observer.Delta)
 		if err == nil {
 			return reply, nil
 		}
@@ -340,9 +356,9 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 	return append(defs, runPluginDef)
 }
 
-// unwrapRunPlugin turns a run_plugin call into the plugin name and JSON
+// UnwrapRunPlugin turns a run_plugin call into the plugin name and JSON
 // arguments it asks for.
-func unwrapRunPlugin(rawArgs string) (name, args string, err error) {
+func UnwrapRunPlugin(rawArgs string) (name, args string, err error) {
 	var req struct {
 		Name string          `json:"name"`
 		Args json.RawMessage `json:"args"`
@@ -385,7 +401,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 	var err error
 	if name == RunPluginTool {
 		var inner, innerArgs string
-		if inner, innerArgs, err = unwrapRunPlugin(args); err == nil {
+		if inner, innerArgs, err = UnwrapRunPlugin(args); err == nil {
 			result, err = a.plugins.Call(ctx, inner, innerArgs)
 		}
 	} else if tool, ok := a.native[name]; ok {
