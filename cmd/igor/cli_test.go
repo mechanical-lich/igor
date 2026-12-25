@@ -1,0 +1,272 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/tasks"
+)
+
+// command runs igor itself, as a script would, against a scripted model
+// server and a home folder of its own.
+type command struct {
+	t   *testing.T
+	dir string
+
+	mu      sync.Mutex
+	replies []string // what the server sends next: a message as JSON, "hang" or "fail"
+	asked   chan struct{}
+}
+
+func newCommand(t *testing.T) *command {
+	c := &command{t: t, dir: t.TempDir(), asked: make(chan struct{}, 100)}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		c.mu.Lock()
+		reply := "fail"
+		if len(c.replies) > 0 {
+			reply, c.replies = c.replies[0], c.replies[1:]
+		}
+		c.mu.Unlock()
+		c.asked <- struct{}{}
+		switch reply {
+		case "fail":
+			http.Error(w, "no such model", http.StatusBadRequest)
+		case "hang":
+			<-r.Context().Done()
+		default:
+			io.WriteString(w, `{"choices": [{"message": `+reply+`}]}`)
+		}
+	}))
+	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
+	config, _ := json.Marshal(map[string]any{"home": "home", "model": map[string]any{"base_url": server.URL, "name": "test"}})
+	c.write("igor.json", string(config))
+	return c
+}
+
+func (c *command) path(name string) string { return filepath.Join(c.dir, filepath.FromSlash(name)) }
+
+func (c *command) write(name, text string) {
+	c.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(c.path(name)), 0o700); err != nil {
+		c.t.Fatal(err)
+	}
+	if err := os.WriteFile(c.path(name), []byte(text), 0o600); err != nil {
+		c.t.Fatal(err)
+	}
+}
+
+func (c *command) script(replies ...string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.replies = replies
+}
+
+func (c *command) prepare(args ...string) *exec.Cmd {
+	cmd := exec.Command(os.Args[0], args...)
+	cmd.Dir = c.dir
+	cmd.Env = append(os.Environ(), "IGOR_TEST_MAIN=1")
+	return cmd
+}
+
+func (c *command) run(input string, args ...string) (stdout, stderr string, code int) {
+	c.t.Helper()
+	cmd := c.prepare(args...)
+	cmd.Stdin = strings.NewReader(input)
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	if err := cmd.Run(); err != nil {
+		if _, ok := err.(*exec.ExitError); !ok {
+			c.t.Fatal(err)
+		}
+	}
+	return out.String(), errs.String(), cmd.ProcessState.ExitCode()
+}
+
+func text(s string) string {
+	raw, _ := json.Marshal(map[string]any{"role": "assistant", "content": s})
+	return string(raw)
+}
+
+func toolCall(name, args string) string {
+	raw, _ := json.Marshal(map[string]any{"role": "assistant", "tool_calls": []any{map[string]any{
+		"id": "1", "type": "function", "function": map[string]any{"name": name, "arguments": args}}}})
+	return string(raw)
+}
+
+const greetPlugin = `function manifest()
+    return {"name": "greet", "description": "Greet.", "params": []}
+endfunction
+function run(args)
+    return "hello"
+endfunction
+`
+
+func TestPlainChat(t *testing.T) {
+	c := newCommand(t)
+	c.script(toolCall("write_file", `{"path": "a.txt", "content": "x"}`), toolCall("read_file", `{"path": "missing.txt"}`),
+		text("All done"), "fail", text("Second"))
+	stdout, stderr, code := c.run("do it\n\nagain\nonce more\n")
+	if stdout != "All done\nSecond\n" || code != 0 {
+		t.Errorf("exit %d, stdout %q", code, stdout)
+	}
+	at := 0
+	for _, want := range []string{
+		"igor: model test at http://", "Session log: ", "New chat ", "Continue it later with: igor -resume",
+		"Type a message. Ctrl-C stops the current turn; Ctrl-D quits.\n\n> ",
+		`  -> write_file {"path": "a.txt", "content": "x"}` + "\n", "  <- ",
+		`  -> read_file {"path": "missing.txt"}` + "\n", "  <- FAILED ",
+		"\n> \n> ", // the empty line is ignored
+		"error: ", "no such model", "\n> ", "\n> \n",
+	} {
+		i := strings.Index(stderr[at:], want)
+		if i < 0 {
+			t.Fatalf("stderr lacks %q after byte %d:\n%s", want, at, stderr)
+		}
+		at += i + len(want)
+	}
+
+	// The failed turn is not part of the saved chat.
+	stdout, _, _ = c.run("", "-chats")
+	row := regexp.MustCompile(`(?m)^([0-9]{8}-[0-9]{6}) +\d{4}-\d\d-\d\d \d\d:\d\d +2  do it$`).FindStringSubmatch(stdout)
+	if row == nil || !strings.HasPrefix(stdout, "ID ") || !strings.HasSuffix(stdout, "\nContinue one with: igor -chat <ID>    or the most recent with: igor -resume\n") {
+		t.Fatalf("-chats printed:\n%s", stdout)
+	}
+	for _, args := range [][]string{{"-resume"}, {"-chat", row[1]}} {
+		stdout, stderr, code := c.run("", args...)
+		if code != 0 || stdout != "" || !strings.Contains(stderr, "Resumed chat "+row[1]+" (2 turns so far): do it\nLast answer: Second\n") {
+			t.Errorf("%v: exit %d, stdout %q, stderr:\n%s", args, code, stdout, stderr)
+		}
+	}
+	c.script(text("Third"))
+	if stdout, _, _ := c.run("", "-chat", row[1], "-p", "one more"); stdout != "Third\n" {
+		t.Errorf("-chat with -p printed %q", stdout)
+	}
+	if stdout, _, _ := c.run("", "-chats"); !strings.Contains(stdout, "  3  do it") {
+		t.Errorf("the -p turn was not added to the chat:\n%s", stdout)
+	}
+}
+
+func TestOnePromptAndErrors(t *testing.T) {
+	c := newCommand(t)
+	if stdout, _, code := c.run("", "-chats"); stdout != "No saved chats yet.\n" || code != 0 {
+		t.Errorf("-chats: exit %d, %q", code, stdout)
+	}
+	for _, e := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"-resume"}, "igor: there is no saved chat to resume\n"},
+		{[]string{"-chat", "../x"}, `igor: "../x" is not a chat id; ids look like 20261224-093015` + "\n"},
+		{[]string{"-chat", "20261224-999999"}, "igor: no saved chat with id 20261224-999999\n"},
+		{[]string{"-p", "hi"}, "no such model"},
+		{[]string{"-task", "t-20261224-080000-abcd"}, "igor: nothing found with id t-20261224-080000-abcd\n"},
+		{[]string{"-cancel", "x"}, `igor: "x" is not a task or schedule id` + "\n"},
+	} {
+		if stdout, stderr, code := c.run("", e.args...); code != 1 || stdout != "" || !strings.Contains(stderr, e.want) {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q", e.args, code, stdout, stderr)
+		}
+	}
+
+	// With -p there is nobody to approve a schedule, even with a yes waiting.
+	c.write("home/workspace/plugins/greet.bas", greetPlugin)
+	c.script(toolCall("schedule_plugin", `{"plugin": "greet", "every": "12h", "title": "Greet"}`), text("Could not"))
+	stdout, stderr, code := c.run("yes\n", "-p", "schedule it")
+	if code != 0 || stdout != "Could not\n" || !strings.Contains(stderr, "  <- FAILED error: the schedule was not created") || strings.Contains(stderr, "Approve?") {
+		t.Errorf("exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+
+	stdout, _, _ = c.run("", "-tools")
+	if !strings.Contains(stdout, "greet            plugin    Greet.\n") || !strings.Contains(stdout, "read_file        built-in  ") {
+		t.Errorf("-tools printed:\n%s", stdout)
+	}
+}
+
+func TestTasksAndSchedulesFromTheCommandLine(t *testing.T) {
+	c := newCommand(t)
+	c.write("home/workspace/plugins/greet.bas", greetPlugin)
+	schedule := toolCall("schedule_plugin", `{"plugin": "greet", "every": "12h", "title": "Greet"}`)
+	c.script(schedule, text("no"), schedule, text("yes"))
+	_, stderr, _ := c.run("one\nno\ntwo\nyes\n")
+	if n := strings.Count(stderr, "Approve? Type yes to approve, anything else to refuse: "); n != 2 {
+		t.Fatalf("asked %d times:\n%s", n, stderr)
+	}
+	store := tasks.Open(c.path("home/tasks"))
+	all := store.Schedules()
+	if len(all) != 1 {
+		t.Fatalf("%d schedules, want the one approved", len(all))
+	}
+	id := all[0].ID
+
+	if stdout, _, _ := c.run("", "-tasks"); !strings.Contains(stdout, id) || !strings.Contains(stdout, "every 12h") || !strings.Contains(stdout, "igor-server is NOT running") {
+		t.Errorf("-tasks printed:\n%s", stdout)
+	}
+	if stdout, _, _ := c.run("", "-task", id); !strings.Contains(stdout, "Schedule:  "+id) {
+		t.Errorf("-task printed:\n%s", stdout)
+	}
+	if _, stderr, code := c.run("", "-unpause", id); code != 1 || !strings.Contains(stderr, "nothing to resume") {
+		t.Errorf("-unpause on an active schedule: exit %d, %q", code, stderr)
+	}
+
+	store.UpdateSchedule(id, func(s *tasks.Schedule) error { s.Paused, s.PausedReason = true, "broken"; return nil })
+	c.write("home/workspace/plugins/greet.bas", greetPlugin+"' edited\n")
+	stdout, stderr, code := c.run("no\n", "-unpause", id)
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "not the version you approved") || !strings.HasSuffix(stderr, "igor: not approved, so the schedule stays as it was\n") {
+		t.Errorf("refused: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	stdout, _, code = c.run("yes\n", "-unpause", id)
+	if code != 0 || !strings.HasPrefix(stdout, "Schedule "+id+" is active. Its next run is at ") || !strings.Contains(stdout, "igor-server is NOT running") {
+		t.Errorf("approved: exit %d, stdout %q", code, stdout)
+	}
+	if stdout, _, code := c.run("", "-cancel", id); code != 0 || stdout != "Removed schedule "+id+" (Greet). It will not run again.\n" {
+		t.Errorf("-cancel: exit %d, %q", code, stdout)
+	}
+}
+
+func TestCtrlCStopsOnlyTheTurn(t *testing.T) {
+	c := newCommand(t)
+	c.script("hang", text("still here"))
+	cmd := c.prepare()
+	in, _ := cmd.StdinPipe()
+	errPipe, _ := cmd.StderrPipe()
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer cmd.Process.Kill()
+
+	io.WriteString(in, "wait\n")
+	select {
+	case <-c.asked:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the model was never asked")
+	}
+	cmd.Process.Signal(os.Interrupt)
+	scanner := bufio.NewScanner(errPipe)
+	stopped := false
+	for !stopped && scanner.Scan() {
+		stopped = strings.HasSuffix(scanner.Text(), "(stopped)")
+	}
+	if !stopped {
+		t.Fatal("igor did not say it had stopped the turn")
+	}
+	io.WriteString(in, "hello?\n")
+	in.Close()
+	io.Copy(io.Discard, errPipe)
+	if err := cmd.Wait(); err != nil || out.String() != "still here\n" {
+		t.Errorf("after the interrupt: %v, stdout %q", err, out.String())
+	}
+}
