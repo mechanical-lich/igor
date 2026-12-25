@@ -30,6 +30,7 @@ func TestStepNames(t *testing.T) {
 		{"haiku_writer", ``, "Running haiku_writer"},
 		{"haiku_writer", `nonsense`, "haiku_writer"},
 		{"schedule_plugin", `{"plugin":"haiku_writer","every":"12h"}`, "Scheduling haiku_writer"},
+		{"schedule_prompt", `{"prompt":"Write a haiku","title":"Haiku","every":"15m"}`, "Scheduling prompt Haiku"},
 		{"read_file", `{"path":"a.txt"}`, "Reading a.txt"},
 		{"list_files", `{}`, "Listing files"},
 		{"list_files", `{"path":"notes"}`, "Listing files in notes"},
@@ -39,6 +40,18 @@ func TestStepNames(t *testing.T) {
 		var names StepNames
 		if got := names.Name(c.tool, c.args); got != c.want {
 			t.Errorf("%s %s is %q, want %q", c.tool, c.args, got, c.want)
+		}
+	}
+}
+
+// A tool without words of its own is called "Running" and its name, which is
+// right for a plugin but not for one of igor's.
+func TestEveryTaskToolHasWords(t *testing.T) {
+	for _, tool := range agent.TaskToolNames() {
+		var names StepNames
+		args := `{"plugin":"x","title":"x","id":"x"}`
+		if got := names.Name(tool, args); got == tool || strings.HasPrefix(got, "Running ") {
+			t.Errorf("%s is only %q", tool, got)
 		}
 	}
 }

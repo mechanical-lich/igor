@@ -86,6 +86,8 @@ func (s *StepNames) Name(tool, args string) string {
 		return with("Writing file", "path")
 	case "schedule_plugin":
 		return with("Scheduling", "plugin")
+	case "schedule_prompt":
+		return with("Scheduling prompt", "title")
 	case "start_background_task":
 		return with("Queuing background task", "title")
 	case "list_tasks":

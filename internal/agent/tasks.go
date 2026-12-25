@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -38,6 +39,9 @@ var ErrNobodyToAsk = errors.New("there is nobody to ask")
 var ErrDeclined = errors.New("the user was asked and did not approve it")
 
 var taskToolNames = []string{"schedule_plugin", "schedule_prompt", "start_background_task", "list_tasks", "task_status", "cancel_task", "resume_schedule", "whats_new"}
+
+// TaskToolNames lists the tools that UseTasks adds.
+func TaskToolNames() []string { return slices.Clone(taskToolNames) }
 
 // ReserveTaskTools stops plugins from taking the names of the task tools.
 // UseTasks does this by itself. A background task does not have the tools but
