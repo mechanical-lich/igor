@@ -396,6 +396,7 @@ the same name:
 | `http_get` | Fetch a URL |
 | `mermaid_to_svg` | Convert a Mermaid diagram, given as text or as a file, to an SVG file |
 | `svg_to_png` | Convert an SVG file to a PNG file, optionally scaled |
+| `query_csv` | Answer a question about a CSV file: filter rows, then list them, or count, sum, average, min or max them, per group if wanted |
 | `export_csv` | Write rows of data to a CSV file |
 | `export_json` | Write data to a JSON file |
 
@@ -412,6 +413,24 @@ Korean or emoji characters. Anything left out is named in the tool's result.
 `export_csv` and `export_json` write keys in alphabetical order, because maps
 do not keep the order they were written in. For CSV, pass `columns` to choose
 the order.
+
+`query_csv` called with only a `path` shows the columns, five sample rows and
+the number of rows. Otherwise it says how many rows matched, and marks a list
+that `limit` has cut short (20 rows or groups by default). A sorted list always
+includes the column it is sorted by, and comes with how its values were compared
+and whether the limit fell in the middle of a tie. It compares and sorts by these
+rules:
+
+- Two numbers compare as numbers. Two ISO dates or timestamps compare as
+  moments, where a day alone means its start; if either has no time zone, zones
+  are ignored. Anything else compares as text, case included.
+- Blank cells never match `<`, `<=`, `>` or `>=`, and sort last in either
+  direction. Numbers sort before dates, and dates before other text.
+- `sum` and `avg` skip blank cells and say how many. Any other cell that is not
+  a number, such as `$5` or `1,200`, is an error. Results that are not whole
+  are rounded to 6 decimal places.
+- Dates such as `11/30/2026` are refused where order matters, rather than put
+  in the wrong order.
 
 ### Functions available to plugins
 
@@ -721,7 +740,7 @@ go build -o igor-eval ./cmd/igor-eval
 | `-tasks path` | Task file (default `eval/tasks.json`) |
 | `-fixtures path` | Folder copied into every run's workspace (default `eval/fixtures`) |
 | `-timeout 10m` | Limit for one run |
-| `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs |
+| `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs. Instructions about `query_csv` go with it. |
 | `-out path` | Where results go (default `eval-results/<time>`) |
 | `-config path` | Config file; the model, http and limits settings are used. Point it at different files to compare settings. |
 

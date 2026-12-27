@@ -101,7 +101,7 @@ func TestBuiltinToolsRoundTrip(t *testing.T) {
 	if got := lastToolResult(model.seen[3]); got != "todo.txt" {
 		t.Errorf("list_files result was %q", got)
 	}
-	want := "delete_file,export_csv,export_json,http_get,list_files,mermaid_to_svg,read_file,svg_to_png,write_file,run_plugin"
+	want := "delete_file,export_csv,export_json,http_get,list_files,mermaid_to_svg,query_csv,read_file,svg_to_png,write_file,run_plugin"
 	if got := strings.Join(model.tools[0], ","); got != want {
 		t.Errorf("tools offered = %s, want %s", got, want)
 	}
@@ -482,6 +482,37 @@ func TestDisabledBuiltinsAreHiddenAndStayReserved(t *testing.T) {
 	}
 	if got := lastToolResult(model.seen[2]); !strings.Contains(got, "belongs to a built-in tool") {
 		t.Errorf("a plugin should not be able to take a hidden tool's name: %q", got)
+	}
+}
+
+func TestHiddenQueryCSVIsNotMentioned(t *testing.T) {
+	for _, hidden := range []bool{false, true} {
+		cfg := config.Default()
+		cfg.Workspace = filepath.Join(t.TempDir(), "workspace")
+		sb, err := sandbox.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer sb.Close()
+		reg, err := plugin.NewRegistry(sb, cfg.Limits)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if hidden {
+			if err := reg.Disable("query_csv"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ag := New(&scriptedModel{}, reg, cfg.Limits, Observer{})
+		tools, err := json.Marshal(ag.toolDefs())
+		if err != nil {
+			t.Fatal(err)
+		}
+		for where, text := range map[string]string{"system prompt": ag.Messages()[0].Content, "tool list": string(tools)} {
+			if strings.Contains(text, "query_csv") == hidden {
+				t.Errorf("hidden is %v, but that is not what the %s says", hidden, where)
+			}
+		}
 	}
 }
 

@@ -1,5 +1,7 @@
 package agent
 
+import "github.com/mechanical-lich/igor/internal/plugin"
+
 // taskPrompt is added to the instructions of an interactive chat by UseTasks.
 // It is not part of systemPrompt because background tasks and the evaluation
 // harness do not have these tools.
@@ -22,9 +24,25 @@ Only schedule or queue work the user has asked for.`
 // systemPrompt tells the model what igor is and how to extend it. The
 // language notes are deliberately short: just what differs from the BASIC a
 // model is likely to assume.
-const systemPrompt = `You are igor, an assistant that gets things done by calling tools.
+//
+// It comes in two parts so that instructions about a built-in tool can go
+// between them, and be left out when that tool is hidden.
+func systemPrompt(plugins *plugin.Registry) string {
+	if _, ok := plugins.Lookup("query_csv"); ok {
+		return promptStart + csvPrompt + promptRest
+	}
+	return promptStart + promptRest
+}
 
-Your tools can only see one folder, the workspace. Every file path is relative to the workspace root; you cannot reach anything outside it. Network access may be limited to certain hosts. If a tool reports an error, read it and adjust rather than repeating the same call.
+const csvPrompt = `
+
+For a question about the data in a CSV file, use query_csv, not read_file. If you do not know the columns, call it with only the path first. Write a plugin only for what query_csv cannot do.`
+
+const promptStart = `You are igor, an assistant that gets things done by calling tools.
+
+Your tools can only see one folder, the workspace. Every file path is relative to the workspace root; you cannot reach anything outside it. Network access may be limited to certain hosts. If a tool reports an error, read it and adjust rather than repeating the same call.`
+
+const promptRest = `
 
 # Remembering things
 

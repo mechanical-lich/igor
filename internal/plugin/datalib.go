@@ -26,6 +26,7 @@ func registerDataLib(r sandbox.Registrar, ctx func() context.Context) {
 	registerDates(r)
 	r.RegisterFunc("csv_parse", csvParse)
 	r.RegisterFunc("csv_stringify", csvStringify)
+	r.RegisterFunc("csv_query", csvQuery)
 	r.RegisterFunc("mermaid_to_svg", func(args ...any) (any, error) {
 		return mermaidToSVG(ctx(), args...)
 	})
@@ -52,42 +53,21 @@ func csvParse(args ...any) (any, error) {
 		return nil, fmt.Errorf("csv_parse expects the CSV text as a string, got %T", args[0])
 	}
 
-	reader := csv.NewReader(strings.NewReader(strings.TrimPrefix(text, "\uFEFF")))
-	reader.FieldsPerRecord = -1 // rows may differ in length
-	reader.LazyQuotes = true
+	comma := ','
 	if len(args) == 2 {
 		delim, ok := args[1].(string)
 		if !ok || len([]rune(delim)) != 1 {
 			return nil, fmt.Errorf("csv_parse expects the delimiter as a single character")
 		}
-		reader.Comma = []rune(delim)[0]
+		comma = []rune(delim)[0]
 	}
-
-	records, err := reader.ReadAll()
+	header, records, err := readCSV(text, comma)
 	if err != nil {
 		return nil, fmt.Errorf("csv_parse: %v", err)
 	}
-	if len(records) == 0 {
-		return []any{}, nil
-	}
 
-	header := make([]string, len(records[0]))
-	seen := map[string]bool{}
-	for i, name := range records[0] {
-		name = strings.TrimSpace(name)
-		if name == "" || seen[name] {
-			// Keep every column reachable even if the header is blank or repeated.
-			name = fmt.Sprintf("column_%d", i+1)
-		}
-		seen[name] = true
-		header[i] = name
-	}
-
-	rows := make([]any, 0, len(records)-1)
-	for _, record := range records[1:] {
-		if len(record) == 1 && strings.TrimSpace(record[0]) == "" {
-			continue // blank line
-		}
+	rows := make([]any, 0, len(records))
+	for _, record := range records {
 		row := make(map[string]any, len(header))
 		for i, name := range header {
 			if i < len(record) {
@@ -99,6 +79,39 @@ func csvParse(args ...any) (any, error) {
 		rows = append(rows, row)
 	}
 	return rows, nil
+}
+
+// readCSV splits CSV text into its column names and its data rows, leaving out
+// blank lines. A row has as many cells as the file gives it, which may be more
+// or fewer than there are columns. The header is nil if the text is empty.
+func readCSV(text string, comma rune) (header []string, rows [][]string, err error) {
+	reader := csv.NewReader(strings.NewReader(strings.TrimPrefix(text, "\uFEFF")))
+	reader.FieldsPerRecord = -1 // rows may differ in length
+	reader.LazyQuotes = true
+	reader.Comma = comma
+	records, err := reader.ReadAll()
+	if err != nil || len(records) == 0 {
+		return nil, nil, err
+	}
+
+	header = make([]string, len(records[0]))
+	seen := map[string]bool{}
+	for i, name := range records[0] {
+		name = strings.TrimSpace(name)
+		if name == "" || seen[name] {
+			// Keep every column reachable even if the header is blank or repeated.
+			name = fmt.Sprintf("column_%d", i+1)
+		}
+		seen[name] = true
+		header[i] = name
+	}
+	for _, record := range records[1:] {
+		if len(record) == 1 && strings.TrimSpace(record[0]) == "" {
+			continue // blank line
+		}
+		rows = append(rows, record)
+	}
+	return header, rows, nil
 }
 
 // csvStringify implements csv_stringify(rows [, columns]), the reverse of

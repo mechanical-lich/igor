@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -182,5 +183,36 @@ func TestShippedTasksLoad(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join("..", "..", "eval", "fixtures", "data", "users.csv")); err != nil {
 		t.Errorf("fixture data is missing: %v", err)
+	}
+}
+
+// watcher answers at once and keeps what it was sent.
+type watcher struct {
+	prompt string
+	tools  []string
+}
+
+func (m *watcher) Chat(ctx context.Context, messages []llm.Message, tools []llm.ToolDef) (llm.Message, error) {
+	m.prompt = messages[0].Content
+	for _, tool := range tools {
+		m.tools = append(m.tools, tool.Function.Name)
+	}
+	return llm.Message{Role: llm.RoleAssistant, Content: "ok"}, nil
+}
+
+func TestWithoutHidesAToolAndItsInstructions(t *testing.T) {
+	for _, without := range [][]string{nil, {"query_csv"}} {
+		model := &watcher{}
+		_, err := Run(context.Background(), []Task{{Name: "t", Prompt: "p"}}, Options{
+			Config: config.Default(), OutDir: t.TempDir(), Runs: 1, Timeout: time.Minute, Without: without,
+			NewModel: func() llm.Client { return model },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		hidden := without != nil
+		if strings.Contains(model.prompt, "query_csv") == hidden || slices.Contains(model.tools, "query_csv") == hidden {
+			t.Errorf("without %v: tools %v, prompt %q", without, model.tools, model.prompt)
+		}
 	}
 }

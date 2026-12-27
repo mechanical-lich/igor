@@ -32,6 +32,7 @@ func TestStepNames(t *testing.T) {
 		{"schedule_plugin", `{"plugin":"haiku_writer","every":"12h"}`, "Scheduling haiku_writer"},
 		{"schedule_prompt", `{"prompt":"Write a haiku","title":"Haiku","every":"15m"}`, "Scheduling prompt Haiku"},
 		{"read_file", `{"path":"a.txt"}`, "Reading a.txt"},
+		{"query_csv", `{"path":"a.csv"}`, "Querying a.csv"},
 		{"list_files", `{}`, "Listing files"},
 		{"list_files", `{"path":"notes"}`, "Listing files in notes"},
 		{"delete_file", `{"path":"plugins/a.bas"}`, "Deleting plugin a"},

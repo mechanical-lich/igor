@@ -71,6 +71,8 @@ func (s *StepNames) Name(tool, args string) string {
 		return with("Deleting", "path")
 	case "read_file":
 		return with("Reading", "path")
+	case "query_csv":
+		return with("Querying", "path")
 	case "list_files":
 		if argument(given, "path") == "" {
 			return "Listing files"

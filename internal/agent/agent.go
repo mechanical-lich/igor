@@ -142,7 +142,8 @@ var runPluginDef = llm.ToolDef{
 	},
 }
 
-// New starts a conversation with the system prompt in place.
+// New starts a conversation with the system prompt in place. Hide any built-in
+// tools before calling it, as the prompt only mentions tools that are there.
 func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, observer Observer) *Agent {
 	plugins.Reserve(RunPluginTool)
 	return &Agent{
@@ -151,7 +152,7 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 		plugins:  plugins,
 		limits:   limits,
 		observer: observer,
-		messages: []llm.Message{{Role: llm.RoleSystem, Content: systemPrompt}},
+		messages: []llm.Message{{Role: llm.RoleSystem, Content: systemPrompt(plugins)}},
 	}
 }
 
