@@ -26,12 +26,16 @@ type scriptedModel struct {
 	replies []llm.Message
 	system  string
 	tools   []string
+	results []string // of the tools it called
 	block   bool
 	started chan struct{} // closed when a blocking request arrives
 }
 
 func (m *scriptedModel) Chat(ctx context.Context, messages []llm.Message, tools []llm.ToolDef) (llm.Message, error) {
 	m.system = messages[0].Content
+	if last := messages[len(messages)-1]; last.Role == llm.RoleTool {
+		m.results = append(m.results, last.Content)
+	}
 	m.tools = nil
 	for _, t := range tools {
 		m.tools = append(m.tools, t.Function.Name)
@@ -1251,5 +1255,75 @@ func TestOneOffDoesNotHoldUpTheQueue(t *testing.T) {
 	r.settle()
 	if r.task(next).Status != tasks.Done || r.read("ticks.txt") != "x" {
 		t.Error("a task behind a waiting one-off did not run")
+	}
+}
+
+func TestScheduledPromptLooksUpItsEarlierRuns(t *testing.T) {
+	r := newRig(t, nil)
+	look := call("previous_runs", nil)
+	r.model = &scriptedModel{replies: []llm.Message{
+		look, say("snow on the cedar"),
+		say("a secret of another job"),
+		look, say("ice along the pond"),
+	}}
+	r.schedulePrompt("Write a new haiku", tasks.Timing{Every: "1h"})
+	r.now = r.now.Add(time.Minute)
+	r.schedulePrompt("Another job", tasks.Timing{At: "10:30"})
+	for range 8 {
+		r.advance(15 * time.Minute)
+	}
+
+	seen := r.model.results
+	if len(seen) != 2 || len(r.model.replies) != 0 {
+		t.Fatalf("looked up %q, with %d replies left", seen, len(r.model.replies))
+	}
+	if !strings.Contains(seen[0], "no earlier run of this job") {
+		t.Errorf("the first run was told %q", seen[0])
+	}
+	if want := "--- Run of Thu 2026-12-24 10:01 ---\nsnow on the cedar"; !strings.HasSuffix(seen[1], "asks for a comparison.\n\n"+want) {
+		t.Errorf("the second run was told %q, want %q", seen[1], want)
+	}
+	if !strings.Contains(r.model.system, "call previous_runs first") || strings.Contains(r.model.system, "snow on the cedar") {
+		t.Errorf("the instructions of a run:\n%s", r.model.system)
+	}
+}
+
+func TestOnlyRepeatingPromptsHaveEarlierRuns(t *testing.T) {
+	r := newRig(t, nil)
+	r.model = &scriptedModel{replies: []llm.Message{say("one"), say("two")}}
+	r.enqueue(promptWork("in the background"))
+	r.settle()
+	r.once(promptWork("once"), time.Minute, "")
+	for _, wait := range []time.Duration{0, time.Minute} {
+		r.advance(wait)
+		if strings.Contains(strings.Join(r.model.tools, " ")+r.model.system, "previous_runs") {
+			t.Error("a job that does not repeat was told about earlier runs")
+		}
+	}
+}
+
+func TestHistoryOfAPromptOutlivesABusySchedule(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.Tasks.KeepFinished = 0 })
+	r.write("plugins/tick.bas", tick)
+	r.model = &scriptedModel{}
+	for range 25 {
+		r.model.replies = append(r.model.replies, say("answer"))
+	}
+	prompt := r.schedulePrompt("x", tasks.Timing{Every: "1h"})
+	r.schedule("tick", "", "15m")
+	for range 25 * 4 {
+		r.advance(15 * time.Minute)
+	}
+	if n := len(r.store.PreviousRuns(prompt, 100)); n != tasks.HistoryKept || r.sched(prompt).Runs != 25 {
+		t.Errorf("%d of %d runs kept, want %d", n, r.sched(prompt).Runs, tasks.HistoryKept)
+	}
+	if n := len(r.store.Tasks()); n != tasks.HistoryKept+1 {
+		t.Errorf("%d records in all; the plugin should have only its latest", n)
+	}
+	r.store.MarkSeen(&tasks.Inbox{})
+	r.store.Cancel(prompt)
+	r.advance(15 * time.Minute)
+	if n := len(r.store.Tasks()); n != 1 {
+		t.Errorf("%d records left once the schedule is gone", n)
 	}
 }

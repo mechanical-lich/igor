@@ -7,7 +7,7 @@ The first version is done: `igor-server` runs background prompts, and plugins or
 Deliberately left for later:
 
 - More kinds of timing. A schedule has an interval or one time of day, optionally on some days of the week. Still open: cron expressions, days of the month, several times a day in one schedule, and time zones other than the server's
-- Runs of a scheduled prompt that know what earlier runs said, so that they can avoid repeating themselves
+- Making sure a scheduled prompt looks at its earlier runs when it should. It has a tool for that, `previous_runs`, which the model has to think of calling. If it often does not, make the call for it at the start of each run, still as a tool result
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. Tasks run one at a time, but an interactive chat can change the same files while one runs
 - Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox shows news on the screen or with `-inbox`, so nothing reaches a user who is not looking

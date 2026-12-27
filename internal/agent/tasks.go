@@ -43,12 +43,12 @@ var taskToolNames = []string{"schedule_plugin", "schedule_prompt", "start_backgr
 // TaskToolNames lists the tools that UseTasks adds.
 func TaskToolNames() []string { return slices.Clone(taskToolNames) }
 
-// ReserveTaskTools stops plugins from taking the names of the task tools.
-// UseTasks does this by itself. A background task does not have the tools but
-// needs the names kept free, or it could write a plugin that works there and
-// then fails to load in every chat.
+// ReserveTaskTools stops plugins from taking the names of the task tools, in a
+// chat and in a background task alike. Each has some that the other does not,
+// and a plugin with one of those names would work in one place and fail to load
+// in the other. UseTasks does this by itself.
 func ReserveTaskTools(plugins *plugin.Registry) {
-	for _, name := range taskToolNames {
+	for _, name := range append(TaskToolNames(), previousRunsTool) {
 		plugins.Reserve(name)
 	}
 }
@@ -63,6 +63,7 @@ type taskTools struct {
 // tasks folder; igor-server does the work.
 func (a *Agent) UseTasks(opts TaskOptions) {
 	t := &taskTools{TaskOptions: opts, plugins: a.plugins}
+	ReserveTaskTools(a.plugins)
 	a.AddToSystemPrompt(taskPrompt)
 
 	idParam := func(what string) map[string]any {
@@ -87,7 +88,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 		"Give a prompt to a new conversation with you later: once, or again and again until it is cancelled. Only for work that needs the model each time; "+
 			"if a script can do it, use schedule_plugin. Give exactly one of once, at and every.",
 		scheduleParams(map[string]any{
-			"prompt": map[string]any{"type": "string", "description": "Complete instructions for one run, which sees nothing of this conversation or of earlier runs"},
+			"prompt": map[string]any{"type": "string", "description": "Complete instructions for one run, which sees nothing of this conversation. If it should differ from or build on earlier runs, tell it to call previous_runs first"},
 		}, "prompt"), t.schedulePrompt)
 
 	a.AddTool("start_background_task",
@@ -401,14 +402,14 @@ func pluginQuestion(intro string, tool *plugin.Tool, work *tasks.Work, when, aft
 // prompt is marked off line by line, so that nothing in it can pass for igor's
 // own words.
 func promptQuestion(work *tasks.Work, when string, p plan) string {
-	often, run, use := "again and again", "Each run", "it uses the model server every time"
+	often, run, use := "again and again", "Each run", "it can look up its own earlier answers, and it uses the model server every time"
 	if !p.once.IsZero() {
-		often, run, use = "later, once", "The run", "it uses the model server"
+		often, run, use = "later, once", "The run", "and it uses the model server"
 	}
 	return fmt.Sprintf(`igor wants to give the model a prompt %s, with nobody watching:
 %s
   Purpose:    %s
-%s starts a new conversation with the model and lets it use igor's tools without asking you: it can change files in the workspace, write and run plugins, and use the network as far as your settings allow. It sees nothing of this chat, and %s.
+%s starts a new conversation with the model and lets it use igor's tools without asking you: it can change files in the workspace, write and run plugins, and use the network as far as your settings allow. It sees nothing of this chat, %s.
 The whole prompt:
   | %s
 %s`, often, when, work.Title, run, use, strings.ReplaceAll(work.Prompt, "\n", "\n  | "), p.afterwards())

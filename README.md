@@ -527,8 +527,9 @@ plugin directly. For a one-off job, ask igor to do it in the background.
 
 If every run needs the model, igor schedules a prompt instead: for example
 "write a new haiku every morning" or "read the error log every weekday at 9 and
-tell me what matters". Each run is a new conversation, so it does not know what
-earlier runs said. igor should use a plugin wherever a script can do the job,
+tell me what matters". Each run is a new conversation, but it can look up its own
+last 20 answers, so "a haiku you have not written before" or "what has changed
+since yesterday" works. igor should use a plugin wherever a script can do the job,
 because it is quicker, does the same thing every time and leaves the model
 server free.
 
@@ -602,7 +603,8 @@ to 500 background tasks, and the last 20 failed runs of each schedule. Past that
 the oldest are deleted unseen, so that a chat you never open cannot fill the
 disk. Each schedule counts its own runs and failures, so those numbers are right
 even when the records have gone. The record of its latest run is always kept, and
-the schedule itself holds the first 2,000 characters of the latest output.
+the schedule itself holds the first 2,000 characters of the latest output. For a
+scheduled prompt the last 20 runs are kept, for later runs to look up.
 
 **Checking and cancelling.** Use the Tasks and Schedules views, ask igor, or use
 `-tasks`, `-task <id>` and `-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,

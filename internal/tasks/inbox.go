@@ -16,6 +16,10 @@ const (
 	// number, but not without end: a chat may never be opened again.
 	unseenTasksKept    = 500 // background tasks
 	unseenFailuresKept = 20  // failed runs, for each schedule
+
+	// HistoryKept is how many runs of each scheduled prompt are kept, however
+	// busy other schedules are, for later runs to look back on.
+	HistoryKept = 20
 )
 
 // Seen is how far the user has been told what happened.
@@ -223,16 +227,37 @@ func (s *Store) byFinish() []*Task {
 	return finished
 }
 
+// PreviousRuns returns up to n finished runs of a schedule, newest first. Runs
+// that were cancelled are left out.
+func (s *Store) PreviousRuns(scheduleID string, n int) []*Task {
+	var runs []*Task
+	for _, t := range slices.Backward(s.byFinish()) {
+		if len(runs) < n && isRunOf(t, scheduleID) {
+			runs = append(runs, t)
+		}
+	}
+	return runs
+}
+
+func isRunOf(t *Task, scheduleID string) bool {
+	return t.ScheduleID == scheduleID && (t.Status == Done || t.Status == Failed)
+}
+
 // Prune deletes the records of the longest-finished tasks beyond keep. A busy
 // schedule would soon push everything else out, so background tasks and failed
-// runs the user has not been told about stay, up to a limit. Of the successful
-// runs only the latest does: the schedule counts the others.
+// runs the user has not been told about stay, up to a limit. So do the latest
+// runs of a scheduled prompt, which later ones can look back on. Of a plugin's
+// successful runs only the latest does: the schedule counts the others.
 func (s *Store) Prune(keep int) {
 	seen := s.Seen()
 	// The inbox and the schedule point the user to these for the whole of what
 	// they show the start of.
 	pointedTo := map[string]bool{}
+	history := map[string]int{} // how many more runs to keep, by schedule
 	for _, sch := range s.Schedules() {
+		if sch.Kind == KindPrompt {
+			history[sch.ID] = HistoryKept
+		}
 		pointedTo[sch.LastTaskID] = true
 		if sch.LastOutput != nil {
 			pointedTo[sch.LastOutput.TaskID] = true
@@ -250,7 +275,11 @@ func (s *Store) Prune(keep int) {
 			kept[t.ScheduleID]++
 			news = kept[t.ScheduleID] <= limit
 		}
-		if news || pointedTo[t.ID] || len(finished)-i <= keep {
+		remembered := history[t.ScheduleID] > 0 && isRunOf(t, t.ScheduleID)
+		if remembered {
+			history[t.ScheduleID]--
+		}
+		if news || remembered || pointedTo[t.ID] || len(finished)-i <= keep {
 			continue
 		}
 		if path, err := s.path(t.ID); err == nil {

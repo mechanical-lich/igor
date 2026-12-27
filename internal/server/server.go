@@ -501,6 +501,7 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.R
 	ag.AddToSystemPrompt(backgroundPrompt)
 	if t.ScheduleID != "" {
 		ag.AddToSystemPrompt("This is one run of a recurring job. " + inboxPrompt)
+		ag.UsePreviousRuns(s.store, t.ScheduleID)
 	} else if !t.NotBefore.IsZero() {
 		ag.AddToSystemPrompt("The user set this job to run at this time. " + inboxPrompt)
 	}
