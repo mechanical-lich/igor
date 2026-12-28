@@ -4,17 +4,17 @@ function manifest()
         "description": "Count users and add up their logins in one of our sales regions.",
         "params": [
             {"name": "source", "type": "string", "description": "Users CSV file, such as data/users.csv", "required": true},
-            {"name": "region_key", "type": "string", "description": "Sales region: amer, dach, west or apac", "required": true},
+            {"name": "region_key", "type": "string", "description": "Sales region: maple, tulip, channel or lotus", "required": true},
             {"name": "active_only", "type": "boolean", "description": "Leave out inactive accounts; default false"}
         ]
     }
 endfunction
 
 function run(args)
-    let regions = {"amer": ["US", "CA", "BR"], "dach": ["DE", "NL"], "west": ["GB", "FR"], "apac": ["IN", "JP", "AU"]}
+    let regions = {"maple": ["US", "CA", "BR"], "tulip": ["DE", "NL"], "channel": ["GB", "FR"], "lotus": ["IN", "JP", "AU"]}
     let key = lower(args["region_key"])
     if not has(regions, key) then
-        error("region_key must be amer, dach, west or apac")
+        error("region_key must be maple, tulip, channel or lotus")
     endif
     let users = 0
     let logins = 0

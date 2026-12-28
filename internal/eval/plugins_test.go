@@ -104,7 +104,7 @@ func TestPluginTaskAnswers(t *testing.T) {
 			return score >= floor
 		})
 	}
-	dachLogins := func(activeOnly bool) (sum int) {
+	tulipLogins := func(activeOnly bool) (sum int) {
 		for _, u := range all {
 			if (u["country"] == "DE" || u["country"] == "NL") && (!activeOnly || u["is_active"] == "true") {
 				sum += int(u.num("login_count"))
@@ -135,9 +135,10 @@ func TestPluginTaskAnswers(t *testing.T) {
 		"health_of_account":     {health(byName["calm_puffin9"]), nil},
 		"raised_risk_tier":      {count(func(u user) bool { return risk(u) >= 7 && risk(u) < 14 }), []any{count(func(u user) bool { return risk(u) >= 14 }), count(func(u user) bool { return risk(u) < 7 })}},
 		"engagement_floor":      {engaged(80), []any{engaged(50)}},
-		"active_region_logins":  {dachLogins(true), []any{dachLogins(false)}},
+		"active_region_logins":  {tulipLogins(true), []any{tulipLogins(false)}},
 		"promo_points":          {points * 2, []any{points}},
 		"cohort_yearly_value":   {sleepers * 10, []any{sleepers, sleepers * 12}},
+		"document_code":         {fmt.Sprintf("FN-%s-%s%02d", "2603", "TEP", len("Travel Expense Policy")), nil},
 		"signup_fiscal_quarter": {quarter(fiscal), []any{quarter(signup)}},
 	}
 
@@ -181,10 +182,11 @@ func TestPluginTasksCanBeSolved(t *testing.T) {
 		"health_of_account":    {run("account_health", map[string]any{"source": usersPath, "acct_ref": "calm_puffin9"})},
 		"raised_risk_tier":     {call("d", "describe_plugin", map[string]any{"name": "risk_tier_count"}), run("risk_tier_count", map[string]any{"source": usersPath, "tier_code": "T2"})},
 		"engagement_floor":     {run("engaged_users", map[string]any{"source": usersPath, "floor_score": 80})},
-		"active_region_logins": {run("region_rollup", map[string]any{"source": usersPath, "region_key": "dach", "active_only": true})},
+		"active_region_logins": {run("region_rollup", map[string]any{"source": usersPath, "region_key": "tulip", "active_only": true})},
 		"promo_points":         {run("loyalty_points", map[string]any{"source": usersPath, "member": "icy_tapir14", "promo_factor": 2})},
 		"cohort_yearly_value": {run("extract_cohort", map[string]any{"source": usersPath, "cohort_code": "sleepers", "out_file": "s.csv"}),
 			run("cohort_value", map[string]any{"cohort_file": "s.csv", "billing_cycle": "yearly"})},
+		"document_code":         {run("document_ref", map[string]any{"title": "Travel Expense Policy", "owner_unit": "finance", "issued_on": "2026-03-14"})},
 		"signup_fiscal_quarter": {run("fiscal_quarter", map[string]any{"on_date": "2025-08-18T08:02:13Z"})},
 	}
 	tasks, err := LoadTasks(filepath.Join(evalDir, "plugin-tasks.json"))

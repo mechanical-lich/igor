@@ -410,8 +410,8 @@ Arguments in brackets are optional. The description is the plugin's own, cut to
 about 60 characters, with line breaks and anything that could pass for a heading
 or an instruction taken out. The model calls every plugin through `run_plugin`,
 and can ask for all the details of one with another tool, `describe_plugin`. For
-the 32 plugins in `eval/plugins` a line is 90 characters on average and a full
-definition 356.
+the 33 plugins in `eval/plugins` a line is 91 characters on average and a full
+definition 359.
 
 The list in the instructions is not rewritten each time a plugin changes, as
 that would cost the same re-read. The model is kept up to date like this:
@@ -843,10 +843,11 @@ and is refused unless `-seed` supplies them.
 
 ### Comparing the plugin modes
 
-`eval/plugins` holds 32 plugins of the kind igor writes. The tasks in
+`eval/plugins` holds 33 plugins of the kind igor writes. The tasks in
 `eval/plugin-tasks.json` ask for things that only those plugins define, such as
 an account's health score, so the answer comes from calling the right one with
-the right arguments. The ten tasks in `eval/tasks.json` need none of them, and
+the right arguments. The rules are only in the plugins' code: `query_csv`, which
+the model otherwise prefers for CSV files, cannot answer them. The ten tasks in `eval/tasks.json` need none of them, and
 show what having them around costs.
 
 ```bash
@@ -872,6 +873,11 @@ The usual ten, with the same plugins in the workspace:
 ```bash
 ./igor-eval -mode index -seed eval/plugins -runs 5 -out eval-results/tasks-index
 ```
+
+A run that got round the plugins shows up under Used existing. To see whether
+`query_csv` is what draws the model away, add `-without query_csv` to both modes
+as a further pair of runs; it is not the main comparison, because a real chat has
+that tool.
 
 Run them one after another with nothing else using the model server, and use a
 new `-out` folder each time. Compare Correct, Failed calls and Existing calls
