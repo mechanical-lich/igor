@@ -403,15 +403,22 @@ again.
 Workspace plugins are listed at the end of the instructions, one line each:
 
 ```
-- word_count(path, [limit]): "Count the words in a workspace file."
+- csv_head(path, [count integer "Rows to show; default 5"]): "Show the first rows of a CSV file."
 ```
 
-Arguments in brackets are optional. The description is the plugin's own, cut to
-about 60 characters, with line breaks and anything that could pass for a heading
-or an instruction taken out. The model calls every plugin through `run_plugin`,
-and can ask for all the details of one with another tool, `describe_plugin`. For
-the 33 plugins in `eval/plugins` a line is 91 characters on average and a full
-definition 359.
+A line is meant to be enough to call the plugin. Arguments in brackets are
+optional, and each is text unless a type follows its name. After that comes the
+argument's description from the manifest, cut to about 70 characters and left out
+if it adds nothing to the rest of the line, as for `path` here. The values an
+argument accepts are known to the model only from that description, so a plugin
+works best if it names them early: `"T1, T2 or T3"`. The descriptions in one line
+are limited to 240 characters together, required arguments first. The plugin's
+own description is cut to about 60. Line breaks and anything that could pass for
+a heading or an instruction are taken out of all of them.
+
+The model calls every plugin through `run_plugin`. If a line is not enough,
+another tool, `describe_plugin`, gives all the details. For the 33 plugins in
+`eval/plugins` a line is 153 characters on average and a full definition 359.
 
 The list in the instructions is not rewritten each time a plugin changes, as
 that would cost the same re-read. The model is kept up to date like this:

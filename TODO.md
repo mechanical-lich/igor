@@ -37,7 +37,7 @@ Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out 
 - Next: measure it on a real model, with the commands under "Comparing the plugin modes" in the README, and make it the default if it holds up. The risk to look for is the model passing arguments less reliably to a plugin it knows only by its index line
 - If the built-in set grows past roughly 15 to 20, tier it: a core set as real tools, and specialised ones (such as the conversion tools) listed in the index
 - `disabled_tools` covers the built-in plugins only. The tools for schedules, background tasks and notes are written in Go and always there; a way to leave out the scheduling ones would save more than any single built-in
-- Nothing limits how many plugins the index lists. At about 90 characters a line, 100 plugins take some 2,000 tokens
+- Nothing limits how many plugins the index lists. At about 150 characters a line, 100 plugins take some 4,000 tokens
 
 Ruled out for now: choosing the most relevant plugins per turn, or promoting recently used plugins to real tools. Both change the tool list between turns, which is the cache problem again.
 
