@@ -36,6 +36,10 @@ type Task struct {
 	// Expect lists regular expressions that must all match the final answer,
 	// ignoring case. Use \b around numbers so 50 does not match 500.
 	Expect []string `json:"expect"`
+	// Uses names the existing plugins that the task is about. It cannot be
+	// answered without what is in them, so they must be seeded; see
+	// Options.PluginsDir.
+	Uses []string `json:"uses"`
 
 	patterns []*regexp.Regexp
 }
@@ -114,6 +118,23 @@ type Result struct {
 	// LoadErrors holds the message of each load failure, without its position.
 	LoadErrors []string `json:"load_errors,omitempty"`
 
+	PluginMode string `json:"plugin_mode"` // how the model was told about plugins
+	Seeded     int    `json:"seeded"`      // plugins in the workspace before the run
+	// FirstPrompt is the server's token count for the first request: the
+	// instructions, the tool list and the question. 0 if it did not say.
+	FirstPrompt    int `json:"first_prompt_tokens"`
+	RunPluginCalls int `json:"run_plugin_calls"`
+	DescribeCalls  int `json:"describe_plugin_calls"`
+	SeededCalls    int `json:"seeded_calls"`    // calls to seeded plugins, however they were made
+	SeededFailures int `json:"seeded_failures"` // those that returned an error
+	// UsedSeeded is whether the run got a result from every plugin the task
+	// uses, or from any seeded one if it names none. A seeded plugin that the
+	// model has rewritten no longer counts as one.
+	UsedSeeded bool `json:"used_seeded"`
+	// DescribedFirst is whether the model looked a seeded plugin up with
+	// describe_plugin before it first called it.
+	DescribedFirst bool `json:"described_first"`
+
 	Seconds float64 `json:"seconds"`
 	Dir     string  `json:"dir"` // holds this run's session log and workspace
 }
@@ -122,11 +143,15 @@ type Result struct {
 type Options struct {
 	Config      config.Config // model and limits; Workspace and LogDir are replaced per run
 	FixturesDir string        // copied into every workspace; may be empty
-	OutDir      string        // receives one folder per run
-	Runs        int           // repeats of each task
-	Timeout     time.Duration // limit for one run
-	// Without lists built-in tools to hide for these runs, to measure what
-	// their presence in the tool list costs.
+	// PluginsDir is copied into every workspace's plugins folder, so that a run
+	// starts with plugins from earlier sessions; may be empty. How the model is
+	// told about them is Config.PluginMode.
+	PluginsDir string
+	OutDir     string        // receives one folder per run
+	Runs       int           // repeats of each task
+	Timeout    time.Duration // limit for one run
+	// Without lists built-in tools to hide for these runs, besides those the
+	// config disables, to measure what their presence in the tool list costs.
 	Without []string
 	// NewModel returns the client for a run. A fresh client per run keeps
 	// runs independent.
@@ -140,6 +165,9 @@ type Options struct {
 func Run(ctx context.Context, tasks []Task, opts Options) ([]Result, error) {
 	if opts.Runs < 1 {
 		return nil, errors.New("runs must be at least 1")
+	}
+	if err := checkSeeds(tasks, opts); err != nil {
+		return nil, err
 	}
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
 		return nil, err
@@ -163,8 +191,70 @@ func Run(ctx context.Context, tasks []Task, opts Options) ([]Result, error) {
 	return results, nil
 }
 
+// checkSeeds finds out before any time is spent whether the seeded plugins all
+// load and are the ones the tasks need.
+func checkSeeds(tasks []Task, opts Options) error {
+	seeded := map[string]string{}
+	if opts.PluginsDir != "" {
+		dir, err := os.MkdirTemp("", "igor-eval")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(dir)
+		cfg := opts.Config
+		cfg.Workspace = dir
+		if err := seed(cfg, opts.PluginsDir); err != nil {
+			return err
+		}
+		sb, err := sandbox.New(cfg)
+		if err != nil {
+			return err
+		}
+		defer sb.Close()
+		plugins, err := plugin.Open(sb, cfg)
+		if err != nil {
+			return err
+		}
+		plugins.Reload()
+		for file, msg := range plugins.Errors() {
+			return fmt.Errorf("%s in %s does not load: %s", file, opts.PluginsDir, msg)
+		}
+		if seeded = workspacePlugins(plugins); len(seeded) == 0 {
+			return fmt.Errorf("there are no plugins in %s", opts.PluginsDir)
+		}
+	}
+	for _, task := range tasks {
+		for _, name := range task.Uses {
+			if seeded[name] == "" {
+				return fmt.Errorf("task %q is about the plugin %s, which is not in the workspace; seed the folder that has it, such as eval/plugins", task.Name, name)
+			}
+		}
+	}
+	return nil
+}
+
+// seed copies plugins into a run's workspace.
+func seed(cfg config.Config, dir string) error {
+	if err := os.CopyFS(filepath.Join(cfg.Workspace, plugin.Dir), os.DirFS(dir)); err != nil {
+		return fmt.Errorf("copy plugins: %w", err)
+	}
+	return nil
+}
+
+// workspacePlugins returns the file name of each plugin that is not built in,
+// by tool name.
+func workspacePlugins(plugins *plugin.Registry) map[string]string {
+	files := map[string]string{}
+	for _, t := range plugins.Tools() {
+		if !t.Builtin {
+			files[t.Name] = strings.TrimPrefix(t.File, plugin.Dir+"/")
+		}
+	}
+	return files
+}
+
 func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
-	res := Result{Task: task.Name, Run: run}
+	res := Result{Task: task.Name, Run: run, PluginMode: opts.Config.PluginMode}
 	res.Dir = filepath.Join(opts.OutDir, fmt.Sprintf("%s-%d", task.Name, run))
 	start := time.Now()
 
@@ -184,13 +274,18 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 			return fail(fmt.Errorf("copy fixtures: %w", err))
 		}
 	}
+	if opts.PluginsDir != "" {
+		if err := seed(cfg, opts.PluginsDir); err != nil {
+			return fail(err)
+		}
+	}
 
 	sb, err := sandbox.New(cfg)
 	if err != nil {
 		return fail(err)
 	}
 	defer sb.Close()
-	plugins, err := plugin.NewRegistry(sb, cfg.Limits)
+	plugins, err := plugin.Open(sb, cfg)
 	if err != nil {
 		return fail(err)
 	}
@@ -198,14 +293,19 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 		return fail(err)
 	}
 
-	rec := &recorder{}
+	plugins.Reload()
+	seeded := workspacePlugins(plugins)
+	res.Seeded = len(seeded)
+
+	rec := &recorder{seeded: seeded, uses: task.Uses}
 	if log, err := sessionlog.Create(res.Dir); err == nil {
 		rec.log = log
 		defer log.Close()
-		log.Record("session", map[string]any{"model": cfg.Model.Name, "task": task.Name, "run": run})
+		log.Record("session", map[string]any{"model": cfg.Model.Name, "task": task.Name, "run": run, "plugin_mode": cfg.PluginMode, "seeded": len(seeded)})
 	}
 
 	ag := agent.New(opts.NewModel(), plugins, cfg.Limits, agent.Observer{})
+	ag.SetPluginMode(cfg.PluginMode)
 	ag.SetRecorder(rec)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
 	// Give each run the notes tools a real session has, with its own empty
@@ -240,6 +340,8 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 type recorder struct {
 	log    *sessionlog.Log
 	events []event
+	seeded map[string]string // the plugins there were at the start, by name, with their files
+	uses   []string          // the seeded plugins the task is about
 }
 
 type event struct {
@@ -260,14 +362,29 @@ var positionRE = regexp.MustCompile(`^line \d+, column \d+: `)
 func (r *recorder) fill(res *Result) {
 	// The plugin file each pending tool call wrote, by call id.
 	wrote := map[string]string{}
+	// What each pending call was for, and what became of the seeded plugins.
+	pending := map[string]llm.FunctionCall{}
+	rewritten := map[string]bool{} // by file
+	described, called, answered := map[string]bool{}, map[string]bool{}, map[string]bool{}
 
 	for _, ev := range r.events {
 		switch ev.kind {
 		case "assistant":
 			res.Steps++
+			if tokens, _ := ev.fields["prompt_tokens"].(int); res.Steps == 1 {
+				res.FirstPrompt = tokens
+			}
 			calls, _ := ev.fields["tool_calls"].([]llm.ToolCall)
 			for _, call := range calls {
 				res.ToolCalls++
+				switch call.Function.Name {
+				case agent.RunPluginTool:
+					res.RunPluginCalls++
+				case agent.DescribePluginTool:
+					res.DescribeCalls++
+				}
+				call = unwrap(call)
+				pending[call.ID] = call.Function
 				if file := pluginWritten(call); file != "" {
 					res.PluginWrites++
 					wrote[call.ID] = file
@@ -275,13 +392,37 @@ func (r *recorder) fill(res *Result) {
 			}
 
 		case "tool_result":
-			if failed, _ := ev.fields["failed"].(bool); failed {
+			failed, _ := ev.fields["failed"].(bool)
+			if failed {
 				res.ToolFailures++
 			}
 			id, _ := ev.fields["id"].(string)
+			call := pending[id]
+			if file, ok := r.seeded[call.Name]; ok && !rewritten[file] {
+				res.SeededCalls++
+				if failed {
+					res.SeededFailures++
+				} else {
+					answered[call.Name] = true
+				}
+				if described[call.Name] && !called[call.Name] {
+					res.DescribedFirst = true
+				}
+				called[call.Name] = true
+			}
+			if call.Name == agent.DescribePluginTool && !failed {
+				var about struct {
+					Name string `json:"name"`
+				}
+				_ = json.Unmarshal([]byte(call.Arguments), &about)
+				described[strings.TrimSpace(about.Name)] = true
+			}
 			file, ok := wrote[id]
 			if !ok {
 				continue
+			}
+			if !failed {
+				rewritten[file] = true
 			}
 			// A broken plugin stays in every later tool result until it is
 			// fixed. Counting it only against the write that produced it
@@ -297,6 +438,21 @@ func (r *recorder) fill(res *Result) {
 			}
 		}
 	}
+
+	res.UsedSeeded = len(answered) > 0
+	for _, name := range r.uses {
+		res.UsedSeeded = res.UsedSeeded && answered[name]
+	}
+}
+
+// unwrap turns a call made through run_plugin into the call it stands for.
+func unwrap(call llm.ToolCall) llm.ToolCall {
+	if call.Function.Name == agent.RunPluginTool {
+		if name, args, err := agent.UnwrapRunPlugin(call.Function.Arguments); err == nil {
+			call.Function = llm.FunctionCall{Name: name, Arguments: args}
+		}
+	}
+	return call
 }
 
 // pluginWritten returns the plugin file name if call is a write_file to the

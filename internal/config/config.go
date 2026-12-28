@@ -33,6 +33,72 @@ type Config struct {
 	HTTP   HTTP   `json:"http"`
 	Limits Limits `json:"limits"`
 	Tasks  Tasks  `json:"tasks"`
+	// PluginMode is how the model is told about workspace plugins: PluginsFull
+	// or PluginsIndex.
+	PluginMode string `json:"plugin_mode"`
+	// DisabledTools names built-in tools that are neither offered to the model
+	// nor callable. Every tool in the list costs prompt space on every request,
+	// whether it is used or not.
+	DisabledTools []string `json:"disabled_tools"`
+}
+
+// Values for Config.PluginMode.
+const (
+	// PluginsFull puts every workspace plugin in the model's tool list, with
+	// all its parameters described. The list changes when a plugin does, and
+	// then the model server reads the whole conversation again.
+	PluginsFull = "full"
+	// PluginsIndex keeps them out of the tool list, which then never changes,
+	// and gives the model one line about each in its instructions instead.
+	PluginsIndex = "index"
+)
+
+// builtinTools lists the tools compiled into igor, and whether igor can work
+// without each. They live in package plugin, which depends on this one, so the
+// names are repeated here to let a misspelt one be reported when the config
+// loads; a test in that package keeps the two in step.
+//
+// Two cannot be turned off, because making and mending plugins is how igor does
+// anything it has no tool for: write_file is the only way to create one, and
+// read_file the only way to see what an existing one says before replacing it.
+var builtinTools = map[string]bool{
+	"delete_file":    true,
+	"export_csv":     true,
+	"export_json":    true,
+	"http_get":       true,
+	"list_files":     true,
+	"mermaid_to_svg": true,
+	"query_csv":      true,
+	"read_file":      false,
+	"svg_to_png":     true,
+	"write_file":     false,
+}
+
+// BuiltinTools returns the names that DisabledTools is checked against.
+func BuiltinTools() []string { return slices.Sorted(maps.Keys(builtinTools)) }
+
+func (c *Config) checkTools() error {
+	if m := c.PluginMode; m != PluginsFull && m != PluginsIndex {
+		return fmt.Errorf("plugin_mode must be %q or %q, got %q", PluginsFull, PluginsIndex, m)
+	}
+	for _, name := range c.DisabledTools {
+		optional, known := builtinTools[name]
+		if known && optional {
+			continue
+		}
+		var allowed []string
+		for _, tool := range BuiltinTools() {
+			if builtinTools[tool] {
+				allowed = append(allowed, tool)
+			}
+		}
+		can := "; these can be turned off: " + strings.Join(allowed, ", ")
+		if known {
+			return fmt.Errorf("disabled_tools cannot contain %q, because igor needs it to write and change plugins%s", name, can)
+		}
+		return fmt.Errorf("disabled_tools contains %q, which is not a built-in tool that can be turned off%s", name, can)
+	}
+	return nil
 }
 
 // Tasks limits what can be queued and scheduled for igor-server to run
@@ -199,7 +265,8 @@ type Limits struct {
 // Default returns the settings used when no config file overrides them.
 func Default() Config {
 	return Config{
-		Home: "./igor-home",
+		Home:       "./igor-home",
+		PluginMode: PluginsFull,
 		Model: Model{
 			API:       APIOpenAI,
 			BaseURL:   "http://localhost:11434/v1",
@@ -302,6 +369,9 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 		return fmt.Errorf("the workspace %s overlaps the tasks folder %s; plugins could schedule work there", c.Workspace, c.TaskDir())
 	}
 	if err := c.Tasks.validate(); err != nil {
+		return err
+	}
+	if err := c.checkTools(); err != nil {
 		return err
 	}
 	if !logDirSet && c.LogDir == "" {

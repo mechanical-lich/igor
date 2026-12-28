@@ -397,7 +397,7 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task) (result, notRun st
 		return "", "", err
 	}
 	defer sb.Close()
-	plugins, err := plugin.NewRegistry(sb, s.cfg.Limits)
+	plugins, err := plugin.Open(sb, s.cfg)
 	if err != nil {
 		return "", "", err
 	}
@@ -470,6 +470,9 @@ func notAsApproved(plugins *plugin.Registry, name, fingerprint string) string {
 	if ok {
 		return fmt.Sprintf("the plugin %s, or a script it imports, was changed after the schedule was made.", name)
 	}
+	if plugins.Disabled(name) {
+		return fmt.Sprintf("the tool %s is turned off by disabled_tools in the config.", name)
+	}
 	errs := plugins.Errors()
 	if len(errs) == 0 {
 		return fmt.Sprintf("the plugin %s no longer exists.", name)
@@ -497,6 +500,7 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.R
 	defer cancel()
 
 	ag := agent.New(s.newModel(), plugins, s.cfg.Limits, agent.Observer{})
+	ag.SetPluginMode(s.cfg.PluginMode)
 	ag.SetContextTokens(s.cfg.Model.ContextTokens)
 	ag.AddToSystemPrompt(backgroundPrompt)
 	if t.ScheduleID != "" {
@@ -515,6 +519,7 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.R
 		defer log.Close()
 		log.Record("session", map[string]any{
 			"model": s.cfg.Model.Name, "base_url": s.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
+			"plugin_mode": s.cfg.PluginMode,
 		})
 		ag.SetRecorder(log)
 		// Saved now rather than at the end, so a task can be followed while

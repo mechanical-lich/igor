@@ -144,6 +144,7 @@ func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
 		observer.Delta = s.delta
 	}
 	s.agent = agent.New(a.newModel(), bench.plugins, a.cfg.Limits, observer)
+	s.agent.SetPluginMode(a.cfg.PluginMode)
 	s.agent.SetContextTokens(a.cfg.Model.ContextTokens)
 	s.agent.UseTasks(a.taskOptions())
 	// Last, because the instructions say the notes are at the end.
@@ -221,7 +222,7 @@ func (s *Session) StartLog() (path string, err error) {
 	}
 	log.Record("session", map[string]any{
 		"model": cfg.Model.Name, "base_url": cfg.Model.BaseURL, "workspace": cfg.Workspace,
-		"chat": s.chat.ID, "resumed": s.resumed,
+		"chat": s.chat.ID, "resumed": s.resumed, "plugin_mode": cfg.PluginMode,
 	})
 	s.log = log
 	s.agent.SetRecorder(log)

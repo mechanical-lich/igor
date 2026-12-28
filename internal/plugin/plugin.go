@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"regexp"
 	"slices"
@@ -106,6 +107,7 @@ type Registry struct {
 	loaded  map[string]*Tool    // plugins loaded or reloaded by the latest Reload, by file
 	// reserved holds tool names the host keeps for itself.
 	reserved map[string]bool
+	disabled map[string]bool // built-in tools hidden by Disable
 
 	callCtx context.Context // context of the call in progress
 }
@@ -139,6 +141,17 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 		r.builtin[tool.Name] = tool
 	}
 	return r, nil
+}
+
+// Open is NewRegistry with the config's disabled tools hidden. Whatever runs
+// plugins for the user goes through it, so that a tool turned off is off
+// everywhere.
+func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
+	r, err := NewRegistry(sb, cfg.Limits)
+	if err != nil {
+		return nil, err
+	}
+	return r, r.Disable(cfg.DisabledTools...)
 }
 
 // Reload rescans the workspace plugins folder. Unchanged files keep their
@@ -267,19 +280,30 @@ func (r *Registry) NewTools() []*Tool {
 }
 
 // Disable hides built-in tools by name: they are neither listed nor callable.
-// It exists so the evaluation harness can measure what a tool costs just by
-// being in the list. It returns an error for a name that is not a built-in.
+// It serves the disabled_tools setting, and lets the evaluation harness measure
+// what a tool costs just by being in the list. It returns an error for a name
+// that is not a built-in; hiding one twice is fine.
 func (r *Registry) Disable(names ...string) error {
 	for _, name := range names {
+		if r.disabled[name] {
+			continue
+		}
 		if _, ok := r.builtin[name]; !ok {
 			return fmt.Errorf("no built-in tool named %q", name)
 		}
 		delete(r.builtin, name)
+		if r.disabled == nil {
+			r.disabled = map[string]bool{}
+		}
+		r.disabled[name] = true
 		// Keep the name taken, so a workspace plugin cannot slip into its place.
 		r.Reserve(name)
 	}
 	return nil
 }
+
+// Disabled reports whether name is a built-in tool that Disable has hidden.
+func (r *Registry) Disabled(name string) bool { return r.disabled[name] }
 
 // Reserve stops workspace plugins from using a tool name the host needs.
 func (r *Registry) Reserve(name string) {
@@ -493,10 +517,8 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 			return "", fmt.Errorf("arguments are not a JSON object: %v", err)
 		}
 	}
-	for _, p := range tool.Params {
-		if _, ok := args[p.Name]; p.Required && !ok {
-			return "", fmt.Errorf("missing required argument %q", p.Name)
-		}
+	if err := tool.checkRequired(args); err != nil {
+		return "", err
 	}
 
 	ctx, cancel := r.timeout(ctx)
@@ -517,6 +539,58 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 		return printed, err
 	}
 	return printed + toText(result), nil
+}
+
+// checkRequired names every required argument that is missing. A null counts as
+// missing: that is how some models fill in an argument they are unsure about.
+// The error also says what the tool does take, because the usual cause is an
+// argument given under another name.
+func (t *Tool) checkRequired(args map[string]any) error {
+	var missing []string
+	for _, p := range t.Params {
+		if p.Required && args[p.Name] == nil {
+			missing = append(missing, strconv.Quote(p.Name))
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	msg := "missing required argument "
+	if len(missing) > 1 {
+		msg = "missing required arguments "
+	}
+	msg += strings.Join(missing, ", ")
+	if unknown := t.Unknown(args); len(unknown) > 0 {
+		msg += "; it has no argument " + strings.Join(unknown, ", ")
+	}
+	return errors.New(msg + "; " + t.Takes())
+}
+
+// Unknown returns the arguments that the tool's manifest does not mention,
+// quoted and in order.
+func (t *Tool) Unknown(args map[string]any) []string {
+	var unknown []string
+	for _, name := range slices.Sorted(maps.Keys(args)) {
+		if !slices.ContainsFunc(t.Params, func(p Param) bool { return p.Name == name }) {
+			unknown = append(unknown, strconv.Quote(name))
+		}
+	}
+	return unknown
+}
+
+// Takes says in a phrase which arguments the tool has.
+func (t *Tool) Takes() string {
+	if len(t.Params) == 0 {
+		return t.Name + " takes no arguments"
+	}
+	params := make([]string, len(t.Params))
+	for i, p := range t.Params {
+		params[i] = strconv.Quote(p.Name)
+		if p.Required {
+			params[i] += " (required)"
+		}
+	}
+	return t.Name + " takes " + strings.Join(params, ", ")
 }
 
 // normalize converts decoded JSON into the value types scripts expect:

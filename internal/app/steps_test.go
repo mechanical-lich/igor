@@ -27,6 +27,7 @@ func TestStepNames(t *testing.T) {
 		{"run_plugin", `{"args":"{}","name":"haiku_writer"}`, "Running haiku_writer"},
 		{"run_plugin", `{"name":"write_file","args":{"path":"plugins/a.bas"}}`, "Writing plugin a"},
 		{"run_plugin", `{}`, "run_plugin"},
+		{"describe_plugin", `{"name":"haiku_writer"}`, "Looking up plugin haiku_writer"},
 		{"haiku_writer", ``, "Running haiku_writer"},
 		{"haiku_writer", `nonsense`, "haiku_writer"},
 		{"schedule_plugin", `{"plugin":"haiku_writer","every":"12h"}`, "Scheduling haiku_writer"},

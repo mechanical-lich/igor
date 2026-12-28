@@ -102,7 +102,7 @@ func (a *App) openWorkbench() (*workbench, error) {
 	if err != nil {
 		return nil, err
 	}
-	plugins, err := plugin.NewRegistry(sb, a.cfg.Limits)
+	plugins, err := plugin.Open(sb, a.cfg)
 	if err != nil {
 		sb.Close()
 		return nil, err

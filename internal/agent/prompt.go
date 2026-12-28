@@ -25,14 +25,30 @@ Only schedule or queue work the user has asked for.`
 // language notes are deliberately short: just what differs from the BASIC a
 // model is likely to assume.
 //
-// It comes in two parts so that instructions about a built-in tool can go
-// between them, and be left out when that tool is hidden.
-func systemPrompt(plugins *plugin.Registry) string {
+// It comes in parts so that instructions about a built-in tool can be left out
+// when that tool is hidden, and so that how to call a plugin can depend on
+// whether plugins are in the tool list.
+func systemPrompt(plugins *plugin.Registry, indexed bool) string {
+	prompt := promptStart
 	if _, ok := plugins.Lookup("query_csv"); ok {
-		return promptStart + csvPrompt + promptRest
+		prompt += csvPrompt
 	}
-	return promptStart + promptRest
+	prompt += promptTools
+	if indexed {
+		prompt += callIndexed
+	} else {
+		prompt += callListed
+	}
+	return prompt + promptRest
 }
+
+// How to call a workspace plugin when they are in the tool list, and when they
+// are only in the index.
+const (
+	callListed = `A plugin you have just written is not in your tool list during the same turn: call it with run_plugin, giving its name and its arguments, for example run_plugin with {"name": "word_count", "args": {"path": "notes.txt"}}. From the next turn on it appears as an ordinary tool.`
+
+	callIndexed = `Plugins are never in your tool list: always call one with run_plugin, giving its name and its arguments, for example run_plugin with {"name": "word_count", "args": {"path": "notes.txt"}}. The ones there are, if any, are listed below under "Existing plugins"; use one that fits instead of writing another.`
+)
 
 const csvPrompt = `
 
@@ -42,7 +58,7 @@ const promptStart = `You are igor, an assistant that gets things done by calling
 
 Your tools can only see one folder, the workspace. Every file path is relative to the workspace root; you cannot reach anything outside it. Network access may be limited to certain hosts. If a tool reports an error, read it and adjust rather than repeating the same call.`
 
-const promptRest = `
+const promptTools = `
 
 # Remembering things
 
@@ -50,7 +66,9 @@ Everything said earlier in this conversation is available to you, so answer from
 
 # Making new tools
 
-Each tool is a plugin: a script in the workspace at plugins/<name>.bas. When you need a capability you do not have, write a plugin with write_file. The result tells you whether it loaded. A plugin you have just written is not in your tool list during the same turn: call it with run_plugin, giving its name and its arguments, for example run_plugin with {"name": "word_count", "args": {"path": "notes.txt"}}. From the next turn on it appears as an ordinary tool. If it fails to load, the error is reported back so you can fix it. Keep plugins small and single-purpose.
+Each tool is a plugin: a script in the workspace at plugins/<name>.bas. When you need a capability you do not have, write a plugin with write_file. The result tells you whether it loaded. `
+
+const promptRest = ` If it fails to load, the error is reported back so you can fix it. Keep plugins small and single-purpose.
 
 A plugin defines two functions:
 

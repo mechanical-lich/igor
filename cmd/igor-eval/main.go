@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,7 +28,7 @@ func main() {
 }
 
 func run() error {
-	configPath := flag.String("config", "igor.json", "config file; only the model, http and limits settings are used")
+	configPath := flag.String("config", "igor.json", "config file; the model, http, limits, plugin_mode and disabled_tools settings are used")
 	tasksPath := flag.String("tasks", "eval/tasks.json", "task definitions")
 	fixtures := flag.String("fixtures", "eval/fixtures", "folder copied into each run's workspace")
 	out := flag.String("out", "", "folder for results (default eval-results/<time>)")
@@ -35,11 +36,20 @@ func run() error {
 	only := flag.String("task", "", "comma-separated task names to run (default all)")
 	timeout := flag.Duration("timeout", 10*time.Minute, "limit for a single run")
 	without := flag.String("without", "", "comma-separated built-in tools to hide, to measure what their presence costs")
+	mode := flag.String("mode", "", "how the model is told about workspace plugins, full or index (default: plugin_mode in the config)")
+	seed := flag.String("seed", "", "folder of plugins to put in each run's workspace, such as eval/plugins (default none)")
 	flag.Parse()
 
 	cfg, _, err := config.Load(*configPath)
 	if err != nil {
 		return err
+	}
+	switch *mode {
+	case "":
+	case config.PluginsFull, config.PluginsIndex:
+		cfg.PluginMode = *mode
+	default:
+		return fmt.Errorf("-mode must be %s or %s, not %q", config.PluginsFull, config.PluginsIndex, *mode)
 	}
 	tasks, err := eval.LoadTasks(*tasksPath)
 	if err != nil {
@@ -71,9 +81,14 @@ func run() error {
 		extra, _ := json.Marshal(cfg.Model.ExtraBody)
 		fmt.Fprintf(os.Stderr, "Extra request fields: %s\n", extra)
 	}
-	if *without != "" {
-		fmt.Fprintf(os.Stderr, "Hidden built-in tools: %s\n", *without)
+	if hidden := append(slices.Clone(cfg.DisabledTools), splitList(*without)...); len(hidden) > 0 {
+		fmt.Fprintf(os.Stderr, "Hidden built-in tools: %s\n", strings.Join(hidden, ", "))
 	}
+	seeded := "no plugins seeded"
+	if *seed != "" {
+		seeded = "plugins seeded from " + *seed
+	}
+	fmt.Fprintf(os.Stderr, "Plugin mode: %s, %s\n", cfg.PluginMode, seeded)
 	fmt.Fprintf(os.Stderr, "%d task(s) x %d run(s), results in %s\n", len(tasks), *runs, outDir)
 	fmt.Fprintln(os.Stderr, "Ctrl-C stops after the current run and reports what finished.")
 
@@ -84,6 +99,7 @@ func run() error {
 	results, runErr := eval.Run(ctx, tasks, eval.Options{
 		Config:      cfg,
 		FixturesDir: *fixtures,
+		PluginsDir:  *seed,
 		OutDir:      outDir,
 		Runs:        *runs,
 		Timeout:     *timeout,

@@ -203,3 +203,26 @@ func TestExtraBody(t *testing.T) {
 		t.Errorf("the example config: %v", err)
 	}
 }
+
+func TestPluginModeAndDisabledTools(t *testing.T) {
+	cfg, _, err := Load(write(t, `{}`))
+	if err != nil || cfg.PluginMode != PluginsFull || len(cfg.DisabledTools) != 0 {
+		t.Errorf("defaults: %q, %v, %v", cfg.PluginMode, cfg.DisabledTools, err)
+	}
+	cfg, _, err = Load(write(t, `{"plugin_mode": "index", "disabled_tools": ["http_get", "svg_to_png"]}`))
+	if err != nil || cfg.PluginMode != PluginsIndex || len(cfg.DisabledTools) != 2 {
+		t.Errorf("got %q, %v, %v", cfg.PluginMode, cfg.DisabledTools, err)
+	}
+
+	for body, want := range map[string]string{
+		`{"plugin_mode": "list"}`:            `plugin_mode must be "full" or "index", got "list"`,
+		`{"disabled_tools": ["htp_get"]}`:    `"htp_get", which is not a built-in tool that can be turned off; these can be turned off: delete_file, `,
+		`{"disabled_tools": ["run_plugin"]}`: `"run_plugin", which is not a built-in tool that can be turned off`,
+		`{"disabled_tools": ["write_file"]}`: `cannot contain "write_file", because igor needs it`,
+		`{"disabled_tools": ["read_file"]}`:  `cannot contain "read_file", because igor needs it`,
+	} {
+		if _, _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: got %v, want %s", body, err, want)
+		}
+	}
+}

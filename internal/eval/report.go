@@ -14,6 +14,11 @@ type taskStats struct {
 	steps, writes, failures, warning int
 	firstTry                         int // passed with no load failures or warnings
 	seconds                          float64
+
+	prompts, promptTokens            int // first requests that were counted, and their tokens
+	failedCalls, runPlugin, describe int
+	usedSeeded, wroteOwn, lookedUp   int // runs
+	seededCalls, seededFailures      int
 }
 
 // Report renders results as a table per task, followed by the most common
@@ -51,6 +56,24 @@ func Report(results []Result) string {
 			s.failures += r.LoadFailures
 			s.warning += r.Warnings
 			s.seconds += r.Seconds
+			if r.FirstPrompt > 0 {
+				s.prompts++
+				s.promptTokens += r.FirstPrompt
+			}
+			s.failedCalls += r.ToolFailures
+			s.runPlugin += r.RunPluginCalls
+			s.describe += r.DescribeCalls
+			s.seededCalls += r.SeededCalls
+			s.seededFailures += r.SeededFailures
+			if r.UsedSeeded {
+				s.usedSeeded++
+			}
+			if r.PluginWrites > 0 {
+				s.wroteOwn++
+			}
+			if r.DescribedFirst {
+				s.lookedUp++
+			}
 		}
 		for _, msg := range r.LoadErrors {
 			errorCounts[msg]++
@@ -58,6 +81,9 @@ func Report(results []Result) string {
 	}
 
 	var b strings.Builder
+	if mode := results[0].PluginMode; mode != "" {
+		fmt.Fprintf(&b, "Plugin mode: %s. Plugins in the workspace at the start: %d.\n\n", mode, results[0].Seeded)
+	}
 	tw := tabwriter.NewWriter(&b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(tw, "TASK\tCORRECT\tCLEAN\tNO ANSWER\tAVG STEPS\tPLUGIN WRITES\tLOAD FAILURES\tWARNINGS\tAVG TIME")
 	row := func(s *taskStats) {
@@ -76,6 +102,40 @@ func Report(results []Result) string {
 
 	b.WriteString("\nCORRECT: the final answer matched. CLEAN: correct with no plugin load failures or warnings on the way.\n")
 	b.WriteString("NO ANSWER: the turn ended in an error, such as the step limit or a timeout.\n")
+
+	seeded := results[0].Seeded > 0
+	b.WriteString("\n")
+	fmt.Fprint(tw, "TASK\tFIRST PROMPT\tFAILED CALLS\tRUN_PLUGIN\tDESCRIBE_PLUGIN")
+	if seeded {
+		fmt.Fprint(tw, "\tUSED EXISTING\tWROTE ONE\tLOOKED UP FIRST\tEXISTING CALLS\tFAILED")
+	}
+	fmt.Fprintln(tw)
+	usage := func(s *taskStats) {
+		prompt := "-"
+		if s.prompts > 0 {
+			prompt = fmt.Sprint((s.promptTokens + s.prompts/2) / s.prompts)
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%d", s.name, prompt, s.failedCalls, s.runPlugin, s.describe)
+		if seeded {
+			fmt.Fprintf(tw, "\t%d/%d\t%d/%d\t%d/%d\t%d\t%d",
+				s.usedSeeded, s.runs, s.wroteOwn, s.runs, s.lookedUp, s.runs, s.seededCalls, s.seededFailures)
+		}
+		fmt.Fprintln(tw)
+	}
+	for _, name := range order {
+		usage(byTask[name])
+	}
+	if len(order) > 1 {
+		usage(total)
+	}
+	tw.Flush()
+	b.WriteString("\nFIRST PROMPT: average tokens in a run's first request, as the server counted them. FAILED CALLS: tool calls of any kind that returned an error.\n")
+	b.WriteString("RUN_PLUGIN, DESCRIBE_PLUGIN: calls to those tools.\n")
+	if seeded {
+		b.WriteString("USED EXISTING: runs that got a result from the plugins the task is about, or from any that was there at the start if it names none.\n")
+		b.WriteString("WROTE ONE: runs that wrote a plugin. LOOKED UP FIRST: runs that called describe_plugin on an existing plugin before using it.\n")
+		b.WriteString("EXISTING CALLS, FAILED: calls to plugins that were there at the start, directly or through run_plugin, and how many returned an error.\n")
+	}
 
 	if len(errorCounts) > 0 {
 		type kv struct {

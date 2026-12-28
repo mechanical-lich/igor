@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -55,6 +56,12 @@ type Agent struct {
 	limits   config.Limits
 	observer Observer
 	messages []llm.Message
+
+	// The system prompt is base, the sections added to it and, in index mode,
+	// the plugin index.
+	base     string
+	sections []string
+	index    pluginIndex
 
 	// turnTools is the tool list sent to the model for the whole of the
 	// current turn. See Send for why it is not refreshed between steps.
@@ -102,13 +109,15 @@ func (a *Agent) AddTool(name, description string, parameters map[string]any, run
 // server re-read the whole conversation.
 func (a *Agent) AddToSystemPrompt(section string) {
 	if strings.TrimSpace(section) != "" {
-		a.messages[0].Content += "\n\n" + section
+		a.sections = append(a.sections, section)
+		a.messages = a.withInstructions(a.index)
 	}
 }
 
 // Restore replaces the conversation with a saved one, so a chat can be
 // resumed. The saved system prompt is dropped in favour of the current one,
-// which may have newer instructions and notes.
+// which may have newer instructions and notes, and lists the plugins there are
+// now.
 func (a *Agent) Restore(messages []llm.Message) {
 	restored := []llm.Message{a.messages[0]}
 	for i, m := range messages {
@@ -119,6 +128,9 @@ func (a *Agent) Restore(messages []llm.Message) {
 	}
 	a.messages = restored
 	a.meter = newMeter()
+	a.index.asked = false
+	a.index = a.freshIndex()
+	a.messages = a.withInstructions(a.index)
 }
 
 // RunPluginTool is the name of the tool that calls a plugin by name. It is
@@ -142,17 +154,33 @@ var runPluginDef = llm.ToolDef{
 	},
 }
 
+// indexedRunPluginDef is the same tool in index mode, where it is how every
+// plugin is called.
+var indexedRunPluginDef = llm.ToolDef{
+	Type: "function",
+	Function: llm.FunctionDef{
+		Name: RunPluginTool,
+		Description: "Call a workspace plugin by name. Plugins are not in your tool list: this is how to call the ones " +
+			"listed in your instructions and the ones a tool result says are ready.",
+		Parameters: runPluginDef.Function.Parameters,
+	},
+}
+
 // New starts a conversation with the system prompt in place. Hide any built-in
 // tools before calling it, as the prompt only mentions tools that are there.
 func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, observer Observer) *Agent {
 	plugins.Reserve(RunPluginTool)
+	// In both modes, so that switching does not stop a plugin from loading.
+	plugins.Reserve(DescribePluginTool)
+	base := systemPrompt(plugins, false)
 	return &Agent{
 		meter:    newMeter(),
 		model:    model,
 		plugins:  plugins,
 		limits:   limits,
 		observer: observer,
-		messages: []llm.Message{{Role: llm.RoleSystem, Content: systemPrompt(plugins)}},
+		messages: []llm.Message{{Role: llm.RoleSystem, Content: base}},
+		base:     base,
 	}
 }
 
@@ -196,8 +224,8 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 	// the model on the next turn.
 	// Trimming may rewrite earlier messages, so keep the whole state rather
 	// than just a length.
-	savedMessages, savedMeter := a.messages, a.meter
-	rollback := func() { a.messages, a.meter = savedMessages, savedMeter }
+	savedMessages, savedMeter, savedIndex := a.messages, a.meter, a.index
+	rollback := func() { a.messages, a.meter, a.index = savedMessages, savedMeter, savedIndex }
 
 	a.messages = append(a.messages, llm.Message{Role: llm.RoleUser, Content: text})
 	a.record("user", map[string]any{"text": text})
@@ -207,8 +235,10 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 	// start of it, so adding a tool mid-turn throws the cache away and the
 	// whole conversation is read again: tens of seconds on a local model.
 	// A plugin written during the turn is called through run_plugin instead,
-	// and joins the list at the start of the next turn.
+	// and joins the list at the start of the next turn. In index mode it never
+	// does; see index.go.
 	a.plugins.Reload()
+	a.startTurnIndex()
 	a.turnTools = a.toolDefs()
 	if encoded, err := json.Marshal(a.turnTools); err == nil {
 		a.toolChars = len(encoded)
@@ -223,6 +253,7 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 		if a.observer.Step != nil {
 			a.observer.Step(step + 1)
 		}
+		a.index.asked = true
 		sent := a.messages
 		reply, err := a.chat(ctx, sent, step+1)
 		if err != nil {
@@ -366,17 +397,26 @@ func (a *Agent) fitContext() {
 		return
 	}
 
+	// Trimming can cut the tool result that announced a plugin, so the index is
+	// brought up to date with it. The new one may be longer.
+	index := a.freshIndex()
+	messages := a.withInstructions(index)
+	fixed += int(float64(chars(messages[:1])-chars(a.messages[:1])) / a.meter.charsPerToken)
+	if usable = float64(a.contextTokens - fixed); usable <= 0 {
+		return
+	}
+
 	// Once messages are edited the server's last count no longer describes
 	// them, so candidates are sized by text alone.
 	m := a.meter
 	m.reset()
 	size := func(msgs []llm.Message) int { return m.estimate(msgs, a.toolChars) }
 
-	trimmed, info := compact(a.messages, fixed+int(compactTo*usable), size)
+	trimmed, info := compact(messages, fixed+int(compactTo*usable), size)
 	if !info.changed() {
 		return
 	}
-	a.messages, a.meter = trimmed, m
+	a.messages, a.meter, a.index = trimmed, m, index
 
 	a.record("trim", map[string]any{
 		"tokens_before": info.Before, "tokens_after": info.After,
@@ -392,6 +432,9 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 	tools := a.plugins.Tools()
 	defs := make([]llm.ToolDef, 0, len(tools)+1)
 	for _, t := range tools {
+		if a.index.on && !t.Builtin {
+			continue
+		}
 		defs = append(defs, llm.ToolDef{
 			Type: "function",
 			Function: llm.FunctionDef{
@@ -403,6 +446,9 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 	}
 	for _, name := range a.nativeOrder {
 		defs = append(defs, a.native[name].def)
+	}
+	if a.index.on {
+		return append(defs, indexedRunPluginDef, describePluginDef)
 	}
 	return append(defs, runPluginDef)
 }
@@ -424,6 +470,22 @@ func UnwrapRunPlugin(rawArgs string) (name, args string, err error) {
 	}
 	if req.Name == RunPluginTool {
 		return "", "", errors.New("run_plugin cannot call itself")
+	}
+	if given := strings.Join(strings.Fields(string(req.Args)), ""); given == "" || given == "null" || given == "{}" {
+		// Arguments beside "args" instead of in it would be dropped without a
+		// word, and a plugin whose arguments are all optional would then answer
+		// another question than the one asked.
+		var all map[string]json.RawMessage
+		_ = json.Unmarshal([]byte(rawArgs), &all)
+		var stray []string
+		for _, key := range sortedKeys(all) {
+			if !strings.EqualFold(key, "name") && !strings.EqualFold(key, "args") {
+				stray = append(stray, strconv.Quote(key))
+			}
+		}
+		if len(stray) > 0 {
+			return "", "", fmt.Errorf(`run_plugin takes only "name" and "args", but was given %s; put the plugin's arguments inside "args", as in {"name": "word_count", "args": {"path": "notes.txt"}}`, strings.Join(stray, ", "))
+		}
 	}
 	args = strings.TrimSpace(string(req.Args))
 	if args == "null" {
@@ -448,17 +510,23 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 
 	// A plugin called directly by name works whether or not it is in this
 	// turn's tool list, so a model that skips run_plugin is still served.
-	var result string
+	var result, note string
 	var err error
+	callPlugin := func(name, args string) {
+		result, err = a.plugins.Call(ctx, name, args)
+		note, err = a.afterPluginCall(name, args, err)
+	}
 	if name == RunPluginTool {
 		var inner, innerArgs string
 		if inner, innerArgs, err = UnwrapRunPlugin(args); err == nil {
-			result, err = a.plugins.Call(ctx, inner, innerArgs)
+			callPlugin(inner, innerArgs)
 		}
 	} else if tool, ok := a.native[name]; ok {
 		result, err = tool.run(ctx, args)
+	} else if name == DescribePluginTool && a.index.on {
+		result, err = a.describePlugin(ctx, args)
 	} else {
-		result, err = a.plugins.Call(ctx, name, args)
+		callPlugin(name, args)
 	}
 	failed := err != nil
 	if failed {
@@ -467,7 +535,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 	if result == "" {
 		result = "(no output)"
 	}
-	result = truncate(result, a.limits.MaxToolOutput)
+	result = truncate(result, a.limits.MaxToolOutput) + note
 
 	// The call may have written or changed a plugin. Load it now so any
 	// problem is reported in this result, while the model still has context.
@@ -503,7 +571,11 @@ func (a *Agent) pluginReport() string {
 		}
 	}
 
-	if tools := a.plugins.NewTools(); len(tools) > 0 {
+	tools, removed := a.plugins.NewTools(), []string(nil)
+	if a.index.on {
+		tools, removed = a.indexNews()
+	}
+	if len(tools) > 0 {
 		b.WriteString("\n\n" + NewToolHeader)
 		for _, t := range tools {
 			params := make([]string, len(t.Params))
@@ -521,6 +593,10 @@ func (a *Agent) pluginReport() string {
 				fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, w)
 			}
 		}
+	}
+
+	if len(removed) > 0 {
+		b.WriteString("\n\n" + RemovedHeader + "\n- " + strings.Join(removed, "\n- "))
 	}
 	return b.String()
 }

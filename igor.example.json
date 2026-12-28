@@ -1,5 +1,7 @@
 {
   "home": "./igor-home",
+  "plugin_mode": "full",
+  "disabled_tools": [],
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",

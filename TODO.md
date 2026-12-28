@@ -32,17 +32,12 @@ Deliberately left for later:
 
 ## Plugin index
 
-Keep workspace plugins out of the model's tool list, so the prompt stays small and its cached start never changes as plugins accumulate. Today every plugin is sent as a full tool definition (about 100 tokens each) on every turn, and adding one makes the server re-read the whole conversation on the next turn.
+Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out of the model's tool list and gives it one line about each instead. See "How the model sees plugins" in the README. `disabled_tools` drops built-in tools you never use.
 
-- Fixed tool list: built-in tools, `run_plugin`, `remember` and `forget` only
-- An index of workspace plugins in the instructions, one line each: name, short description, argument names (about 15 to 20 tokens each)
-- Workspace plugins are always called through `run_plugin`
-- New plugins keep being announced in the `write_file` result, as now; that is appended to the conversation, so it costs nothing in cache
-- A `describe_plugin(name)` tool returning a plugin's full parameter descriptions, for when the index line is not enough
-- Measure before making it the default: seed a workspace with 30 or more plugins and compare time and correctness against sending full definitions. Untested risk: the model passing arguments less reliably through `run_plugin` to a plugin from an earlier session that it knows only by its index line
-- Built-in tools stay as full tool definitions: they never change during a session, are used constantly, and cost little (the whole fixed prompt is about 2,760 tokens)
+- Next: measure it on a real model, with the commands under "Comparing the plugin modes" in the README, and make it the default if it holds up. The risk to look for is the model passing arguments less reliably to a plugin it knows only by its index line
 - If the built-in set grows past roughly 15 to 20, tier it: a core set as real tools, and specialised ones (such as the conversion tools) listed in the index
-- A `disabled_tools` config setting to drop built-ins you never use from the prompt; the registry can already hide them, as `igor-eval -without` does
+- `disabled_tools` covers the built-in plugins only. The tools for schedules, background tasks and notes are written in Go and always there; a way to leave out the scheduling ones would save more than any single built-in
+- Nothing limits how many plugins the index lists. At about 90 characters a line, 100 plugins take some 2,000 tokens
 
 Ruled out for now: choosing the most relevant plugins per turn, or promoting recently used plugins to real tools. Both change the tool list between turns, which is the cache problem again.
 

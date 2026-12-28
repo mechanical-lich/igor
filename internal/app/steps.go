@@ -102,6 +102,8 @@ func (s *StepNames) Name(tool, args string) string {
 		return with("Resuming schedule", "id")
 	case "whats_new":
 		return "Checking what is new"
+	case agent.DescribePluginTool:
+		return with("Looking up plugin", "name")
 	case "remember":
 		return "Saving a note"
 	case "forget":
@@ -255,7 +257,7 @@ var (
 // the agent adds to it.
 func section(result, heading string) string {
 	_, after, _ := strings.Cut(result, heading)
-	for _, next := range []string{agent.LoadFailureHeader, agent.NewToolHeader, agent.WarningHeader} {
+	for _, next := range []string{agent.LoadFailureHeader, agent.NewToolHeader, agent.WarningHeader, agent.RemovedHeader} {
 		after, _, _ = strings.Cut(after, next)
 	}
 	return after

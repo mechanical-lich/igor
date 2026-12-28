@@ -171,6 +171,8 @@ for the workspace.
 ```json
 {
   "home": "./igor-home",
+  "plugin_mode": "full",
+  "disabled_tools": [],
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
@@ -217,6 +219,8 @@ for the workspace.
 | `home` | igor's working folder, holding the workspace, chats, logs and notes. Created if missing. It must not be inside the workspace. |
 | `workspace` | Optional. Puts the one folder plugins can read and write somewhere other than `workspace` in the home folder. |
 | `log_dir` | Optional. Puts session logs somewhere other than `logs` in the home folder. Must be outside the workspace. `""` turns logging off. |
+| `plugin_mode` | How the model is told about the plugins in the workspace: `"full"` (the default) puts each in its tool list, `"index"` gives it one line about each in its instructions. See How the model sees plugins. |
+| `disabled_tools` | Built-in tools you never use, such as `["http_get", "svg_to_png"]`. They are left out of what the model is sent, which makes every request smaller, and cannot be called, by schedules either. Any tool under Built-in tools can be named except `read_file` and `write_file`: without them igor could not write a plugin, or look at one before changing it. Unknown names are an error. |
 | `model.api` | `"openai"` (the default) for any OpenAI-compatible server, including Ollama, or `"ollama"` for Ollama's own API, which accepts settings the other ignores. |
 | `model.base_url` | Base URL of the server's API. For Ollama the same `/v1` address works with either `model.api`. |
 | `model.name` | Model to request. |
@@ -259,6 +263,7 @@ so these are the settings that change how fast igor feels:
 | `limits.max_tool_output` | The largest lever measured so far. Every character of tool output is read by the model, and re-read whenever the server's cache is lost. Lowering this from 20,000 to 6,000 roughly halved run times in testing. Too low and the model sees too little of a file to work with. |
 | `model.reasoning_effort` | `"none"` or `"low"` shortens the model's thinking. In testing on simple tasks, turning thinking off saved a few seconds per step without costing accuracy; harder tasks may need it. |
 | `model.api`, `model.draft_num_predict`, `model.num_batch` and `model.keep_alive` | With `"api": "ollama"`, igor talks to Ollama's own endpoint, which accepts runtime options the OpenAI-compatible one silently ignores. `draft_num_predict` and `num_batch` are two of them, and their best values depend on the hardware. `keep_alive` avoids waiting for the model to load again after a break. |
+| `plugin_mode` | `"index"` keeps the prompt small when there are many plugins, and saves reading the conversation again after one is written. How reliably your model works with it has to be measured; see Measuring reliability. |
 | `model.temperature` | Does not change speed, but a lower value makes the model's plugins more consistent from run to run, which means fewer retries. |
 | `model.context_tokens` | Keep it equal to the server's context size. It decides when igor trims the conversation, and each trim makes the server re-read what is left. |
 
@@ -365,12 +370,7 @@ endfunction
   Anything the plugin `print`s is included before the return value.
 
 Plugins are rescanned on every step, so a new or edited file can be run
-immediately. Within the turn that created it, the model calls a new plugin
-through the built-in `run_plugin` tool, giving the plugin's name and
-arguments. From the next turn on the plugin appears in the model's tool list
-like any other. The list is held fixed during a turn because model servers
-cache the prompt they have already read, and changing the tool list discards
-that cache: on a local model it costs tens of seconds per new plugin. If a plugin fails to load, the error, with the offending line, is
+immediately. If a plugin fails to load, the error, with the offending line, is
 reported to the model alongside the result of the tool call that wrote it.
 
 A plugin that loads can still draw a warning. igor runs Mechanical Basic's
@@ -384,6 +384,49 @@ reported to the model once, when the file is written.
 Shared code goes in `workspace/plugins/lib/<name>.bas` and is loaded with
 `import "name"`. Files there are not tools themselves. Editing one reloads the
 plugins that import it.
+
+### How the model sees plugins
+
+Model servers cache the prompt they have already read, and the tool list sits at
+its start. Changing the list discards that cache, and the whole conversation is
+read again: tens of seconds on a local model. `plugin_mode` offers two ways of
+dealing with that.
+
+**`"full"`**, the default. Every plugin is in the model's tool list with all its
+parameters described. The list is held fixed during a turn: a plugin written in
+that turn is called through the built-in `run_plugin` tool, with its name and
+arguments, and joins the list on the next turn. Each plugin adds to every
+request, and the turn after one is written or changed reads the conversation
+again.
+
+**`"index"`**. The tool list holds only igor's own tools, so it never changes.
+Workspace plugins are listed at the end of the instructions, one line each:
+
+```
+- word_count(path, [limit]): "Count the words in a workspace file."
+```
+
+Arguments in brackets are optional. The description is the plugin's own, cut to
+about 60 characters, with line breaks and anything that could pass for a heading
+or an instruction taken out. The model calls every plugin through `run_plugin`,
+and can ask for all the details of one with another tool, `describe_plugin`. For
+the 32 plugins in `eval/plugins` a line is 90 characters on average and a full
+definition 356.
+
+The list in the instructions is not rewritten each time a plugin changes, as
+that would cost the same re-read. The model is kept up to date like this:
+
+| What happens | How the model finds out |
+|---|---|
+| It writes, edits, renames or deletes a plugin | The result of that tool call says which plugins are ready, with their arguments, and which are gone |
+| The conversation is trimmed, which can remove such a result | The list is rewritten. Most of the conversation has to be read again then anyway |
+| Something else adds a plugin or changes its arguments: you, a background task, another chat, or a turn that failed or was stopped | The list is rewritten at the start of the next turn. This costs a re-read, but nothing else would tell the model |
+| Something else deletes a plugin, or changes only what it does or says | The list stays until it is next rewritten. Calling a plugin that is gone gives an error naming the closest ones there are |
+| You open a saved chat, or go to another and come back | The chat starts with the current list |
+
+In both modes a call that leaves out a required argument fails with the names of
+what is missing and of what the plugin takes. In index mode the result also says
+so if the model gave an argument the plugin does not have.
 
 ### Built-in tools
 
@@ -474,7 +517,7 @@ progress. `./igor -chats` lists them, most recently used first, with an id,
 the number of turns and how each one started. `./igor -resume` continues the
 latest and `./igor -chat <id>` a particular one, and the Chats view does all of
 this without leaving igor. A resumed chat uses igor's
-current instructions and notes, not the ones it was saved with. A chat that
+current instructions, notes and list of plugins, not the ones it was saved with. A chat that
 was trimmed to fit the model's memory is saved in its trimmed form; the
 session logs still hold the full text.
 
@@ -742,9 +785,11 @@ go build -o igor-eval ./cmd/igor-eval
 | `-tasks path` | Task file (default `eval/tasks.json`) |
 | `-fixtures path` | Folder copied into every run's workspace (default `eval/fixtures`) |
 | `-timeout 10m` | Limit for one run |
+| `-mode full` or `-mode index` | How the model is told about plugins, in place of `plugin_mode` in the config |
+| `-seed path` | Folder of plugins to put in every run's workspace, such as `eval/plugins`, as if they had been written in earlier sessions |
 | `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs. Instructions about `query_csv` go with it. |
 | `-out path` | Where results go (default `eval-results/<time>`) |
-| `-config path` | Config file; the model, http and limits settings are used. Point it at different files to compare settings. |
+| `-config path` | Config file; the model, http, limits, `plugin_mode` and `disabled_tools` settings are used. Point it at different files to compare settings. |
 
 Every run gets a fresh workspace, so runs cannot affect each other or your
 own workspace. Ctrl-C stops after the current run and reports what finished.
@@ -756,7 +801,25 @@ The report has one row per task:
 - **No answer**: the turn ended in an error such as the step limit or a timeout.
 - **Plugin writes, load failures, warnings**: totals across the task's runs.
 
-Below the table it lists the plugin load errors seen, most common first,
+A second table shows how plugins were used:
+
+- **First prompt**: the average size in tokens of a run's first request, as the
+  server counted it: instructions, tool list and question. `-` if the server does
+  not say.
+- **Failed calls**: tool calls of any kind that returned an error.
+- **run_plugin, describe_plugin**: calls to those tools.
+
+With `-seed` it also has these, about the plugins that were there at the start:
+
+- **Used existing**: runs that got a result from every plugin the task is about,
+  or from any plugin if the task names none. A plugin the model has rewritten no
+  longer counts.
+- **Wrote one**: runs that wrote a plugin of their own.
+- **Looked up first**: runs that called `describe_plugin` on a plugin before using it.
+- **Existing calls, failed**: calls to those plugins, directly or through
+  `run_plugin`, and how many returned an error.
+
+Below the tables it lists the plugin load errors seen, most common first,
 which shows what syntax the model gets wrong, and the folder of every run
 that failed. Each run folder holds that run's session log and workspace,
 including the plugins the model wrote. `results.json` has the raw numbers.
@@ -775,6 +838,48 @@ final answer (case-insensitive):
 Put `\b` around numbers so that 50 does not match 500. The check is on the
 text of the answer only, so a model that guesses the right number passes.
 
+A task about existing plugins also names them, as `"uses": ["account_health"]`,
+and is refused unless `-seed` supplies them.
+
+### Comparing the plugin modes
+
+`eval/plugins` holds 32 plugins of the kind igor writes. The tasks in
+`eval/plugin-tasks.json` ask for things that only those plugins define, such as
+an account's health score, so the answer comes from calling the right one with
+the right arguments. The ten tasks in `eval/tasks.json` need none of them, and
+show what having them around costs.
+
+```bash
+go build -o igor-eval ./cmd/igor-eval
+```
+
+The tasks about the plugins, in each mode:
+
+```bash
+./igor-eval -mode full -seed eval/plugins -tasks eval/plugin-tasks.json -runs 5 -out eval-results/plugins-full
+```
+
+```bash
+./igor-eval -mode index -seed eval/plugins -tasks eval/plugin-tasks.json -runs 5 -out eval-results/plugins-index
+```
+
+The usual ten, with the same plugins in the workspace:
+
+```bash
+./igor-eval -mode full -seed eval/plugins -runs 5 -out eval-results/tasks-full
+```
+
+```bash
+./igor-eval -mode index -seed eval/plugins -runs 5 -out eval-results/tasks-index
+```
+
+Run them one after another with nothing else using the model server, and use a
+new `-out` folder each time. Compare Correct, Failed calls and Existing calls
+with their failures for reliability, and First prompt and Avg time for cost. Each
+run is a single turn in a new conversation, so what index mode saves in a long
+chat, where a new plugin no longer makes the server read everything again, does
+not show here.
+
 ## Project layout
 
 | Path | Purpose |
@@ -783,7 +888,7 @@ text of the answer only, so a model that guesses the right number passes.
 | `cmd/igor-server` | Runs background tasks and schedules |
 | `cmd/igor-eval` | Reliability measurement command |
 | `internal/eval` | Task loading, run loop, metrics and report |
-| `eval/` | The shipped tasks and their fixture data |
+| `eval/` | The shipped tasks, their fixture data, and a set of plugins to seed runs with |
 | `internal/app` | igor without a face: what both kinds of chat and the flags are built on |
 | `internal/tui` | The screen, built with [Bubble Tea](https://github.com/charmbracelet/bubbletea) |
 | `internal/agent` | The core loop and the system prompt |

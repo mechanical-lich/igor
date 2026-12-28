@@ -1,0 +1,44 @@
+[
+  {
+    "name": "health_of_account",
+    "prompt": "Using data/users.csv, what is the health score of the account calm_puffin9?",
+    "uses": ["account_health"],
+    "expect": ["\\b37\\b"]
+  },
+  {
+    "name": "raised_risk_tier",
+    "prompt": "Using data/users.csv, how many accounts are in our raised risk tier?",
+    "uses": ["risk_tier_count"],
+    "expect": ["\\b31\\b"]
+  },
+  {
+    "name": "engagement_floor",
+    "prompt": "Using data/users.csv, how many users have an engagement score of at least 80?",
+    "uses": ["engaged_users"],
+    "expect": ["\\b92\\b"]
+  },
+  {
+    "name": "active_region_logins",
+    "prompt": "Using data/users.csv, how many logins do the active users in our dach sales region have in total? Leave inactive accounts out.",
+    "uses": ["region_rollup"],
+    "expect": ["\\b12[,.]?717\\b"]
+  },
+  {
+    "name": "promo_points",
+    "prompt": "Using data/users.csv, how many loyalty points has the member icy_tapir14 earned if a promotion that doubles the points is running?",
+    "uses": ["loyalty_points"],
+    "expect": ["\\b2[,.]?854\\b"]
+  },
+  {
+    "name": "cohort_yearly_value",
+    "prompt": "Using data/users.csv, what are the accounts in our sleepers cohort worth on yearly billing, by our rate card?",
+    "uses": ["extract_cohort", "cohort_value"],
+    "expect": ["\\b9[,.]?270\\b"]
+  },
+  {
+    "name": "signup_fiscal_quarter",
+    "prompt": "In which quarter of our fiscal year did keen_quokka19 sign up? The sign-up dates are in data/users.csv. Name the fiscal year and the quarter.",
+    "uses": ["fiscal_quarter"],
+    "expect": ["2025", "\\bQ4\\b|fourth quarter"]
+  }
+]
