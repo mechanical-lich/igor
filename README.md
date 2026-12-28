@@ -5,6 +5,10 @@ every tool is a plugin written in [Mechanical Basic](https://github.com/mechanic
 Plugins can only touch one folder on disk, the workspace, and the model can
 write new plugins for itself while it works.
 
+New here? [Getting started](GETTING_STARTED.md) walks through building igor,
+pointing it at a model, a first conversation, notes, and scheduled work. This
+README is the reference.
+
 ## How it works
 
 1. You send a message.
