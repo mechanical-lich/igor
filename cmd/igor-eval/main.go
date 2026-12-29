@@ -38,9 +38,10 @@ func run() error {
 	without := flag.String("without", "", "comma-separated built-in tools to hide, to measure what their presence costs")
 	mode := flag.String("mode", "", "how the model is told about workspace plugins, full or index (default: plugin_mode in the config)")
 	seed := flag.String("seed", "", "folder of plugins to put in each run's workspace, such as eval/plugins (default none)")
+	profile := flag.String("profile", "", "model profile to measure (default: the one the config names)")
 	flag.Parse()
 
-	cfg, _, err := config.Load(*configPath)
+	cfg, _, err := config.LoadProfile(*configPath, *profile)
 	if err != nil {
 		return err
 	}
@@ -74,8 +75,8 @@ func run() error {
 	if effort == "" {
 		effort = "model default"
 	}
-	fmt.Fprintf(os.Stderr, "Model %s at %s, reasoning effort: %s, tool output limit: %d\n",
-		cfg.Model.Name, cfg.Model.BaseURL, effort, cfg.Limits.MaxToolOutput)
+	fmt.Fprintf(os.Stderr, "Using %s, reasoning effort: %s, tool output limit: %d\n",
+		cfg.Using(), effort, cfg.Limits.MaxToolOutput)
 	if len(cfg.Model.ExtraBody) > 0 {
 		// It can hold the reasoning effort too, in a provider's own form.
 		extra, _ := json.Marshal(cfg.Model.ExtraBody)

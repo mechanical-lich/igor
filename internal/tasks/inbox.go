@@ -176,7 +176,15 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			}
 			ran = append(ran, Entry{"Schedules that ran:", sch.ID, about, text})
 		}
-		if a := sch.Accepted; a != nil && a.At.After(since.At) {
+		if a := sch.Accepted; a != nil && a.Was != nil && a.At.After(since.At) {
+			in.News++
+			text := fmt.Sprintf("%s (%s): the change was accepted on %s and applies from now on\n", OneLine(sch.Name(), 60), sch.ID, s.Show(a.At))
+			for _, c := range a.ProfileChanges {
+				text += "  " + OneLine(c, 300) + "\n"
+			}
+			accepted = append(accepted, Entry{"Changed model profiles that were accepted automatically:", "accepted " + sch.ID, sch.ID,
+				text + "  To approve it yourself: igor -unpause " + sch.ID + "\n  To use another profile: igor -task " + sch.ID + " -set-profile <name>"})
+		} else if a != nil && a.At.After(since.At) {
 			in.News++
 			accepted = append(accepted, Entry{"Changed plugins that were accepted automatically:", "accepted " + sch.ID, sch.ID,
 				fmt.Sprintf("%s (%s): the new version was accepted on %s and runs from now on\n%s  To see what is different: igor -task %s\n  To put back the version you approved: igor -unpause %s",

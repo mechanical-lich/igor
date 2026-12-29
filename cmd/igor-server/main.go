@@ -27,12 +27,13 @@ func main() {
 
 func run() error {
 	configPath := flag.String("config", "igor.json", "path to the config file")
+	profile := flag.String("profile", "", "model profile for prompt tasks that have none of their own (default: the one the config names)")
 	flag.Parse()
 	if flag.NArg() > 0 {
 		return fmt.Errorf("unexpected argument %q", flag.Arg(0))
 	}
 
-	cfg, found, err := config.Load(*configPath)
+	cfg, found, err := config.LoadProfile(*configPath, *profile)
 	if err != nil {
 		return err
 	}
@@ -52,6 +53,12 @@ func run() error {
 	say(fmt.Sprintf("igor-server started: home %s, %d schedules, %d tasks waiting. Ctrl-C stops it.",
 		cfg.Home, len(store.Schedules()), len(store.Unfinished())))
 
+	if cfg.Profile == "" {
+		say("prompt tasks use " + cfg.Using())
+	} else {
+		say("each prompt task uses its own model profile; one that has none gets " + cfg.Using())
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	told := make(chan struct{})
@@ -64,7 +71,7 @@ func run() error {
 		say("stopping; a plugin that is running will finish first, and a prompt task is interrupted (Ctrl-C again to quit at once)")
 	}()
 
-	server.New(cfg, store, func() llm.Client {
+	server.New(cfg, store, func(cfg config.Config) llm.Client {
 		return llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
 	}, say).Run(ctx)
 	<-told

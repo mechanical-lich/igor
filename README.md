@@ -47,6 +47,9 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor` | Open igor on a new chat, using the whole terminal. See The screen. |
 | `./igor -plain` | Chat line by line instead. Ctrl-C stops the current turn, Ctrl-D quits. |
 | `./igor -p "..."` | Run one prompt, print the answer and exit. |
+| `./igor -profile <name>` | Use another model profile. Works with the other flags. See Model profiles. |
+| `./igor -task <id> -set-profile <name>` | Have a prompt run on another model profile from now on. |
+| `./igor -profiles` | List the model profiles in the config. |
 | `./igor -tools` | List the loaded tools and any plugins that failed to load. |
 | `./igor -resume` | Continue the most recent saved chat. |
 | `./igor -chats` | List saved chats with their ids. |
@@ -100,6 +103,7 @@ up by itself.
 | F1, or `?` when nothing is typed | List the keys |
 | Esc | Back. In the Chat view, stop the current turn |
 | Ctrl-N | New chat, from any view |
+| Ctrl-P | Choose the model profile this chat uses |
 | Ctrl-C | Stop the current turn. When igor is idle, twice to quit |
 | Ctrl-D | Quit, when nothing is typed. A turn in progress is stopped |
 | Enter | Send the message, or open the chosen entry |
@@ -110,6 +114,7 @@ up by itself.
 | Ctrl-R | Show or hide the model's thinking |
 | `x` or Ctrl-X | Delete a note, cancel a task or remove a schedule, after asking. In Chats, Ctrl-X only |
 | `r` | Resume a paused schedule |
+| `p` | In Tasks and Schedules: choose the model profile a prompt runs on |
 
 While igor works, the line above the input box says which step it is on, what it
 is doing and how long the whole turn has taken so far, for example `step 3,
@@ -215,7 +220,10 @@ for the workspace.
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
     "chat_idle_seconds": 0
-  }
+  },
+  "approved_servers": [],
+  "profile": "",
+  "profiles": {}
 }
 ```
 
@@ -236,7 +244,7 @@ for the workspace.
 | `model.draft_num_predict` | How many tokens the model guesses ahead (speculative decoding). Needs `model.api` set to `"ollama"`; anything else is an error. `0` turns guessing off. The best value depends on the hardware, and too high is slower than none. Left out or `null` uses the model's default. |
 | `model.num_batch` | How many prompt tokens Ollama reads at once. Larger reads long text faster but uses more memory and slows the start of each task, because Ollama reads about one batch of the cached instructions again. The two can cancel out, so measure with `igor-eval` before changing it. Needs `model.api` set to `"ollama"`. Left out or `null` uses the model's default. |
 | `model.keep_alive` | How long Ollama keeps the model loaded after a request: a duration such as `"30m"`, `"0"` to unload at once, or `"-1"` to keep it loaded until the server restarts. A loaded model answers sooner after a break but holds its memory the whole time. Needs `model.api` set to `"ollama"`. Empty uses the server's default, normally 5 minutes. |
-| `model.context_tokens` | Size of the model's context window as the server runs it. igor trims the conversation to stay inside it; see Conversation memory. `0` turns trimming off. |
+| `model.context_tokens` | Size of the model's context window. igor trims the conversation to stay inside it; see Conversation memory. With `model.api` set to `"ollama"`, igor also has Ollama run the model with this size. With `"openai"` there is no way to ask for one, so set it to what the server uses. `0` turns trimming off and leaves the size to the server. |
 | `http.allow_hosts` | Host names plugins may contact. Empty means any public host. |
 | `http.allow_private` | Allow loopback, private-network and link-local addresses. |
 | `http.timeout_seconds`, `http.max_body_bytes` | Limits on each plugin HTTP request. |
@@ -251,13 +259,124 @@ for the workspace.
 | `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
-| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. The only kind so far is `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed. Read Accepting changes automatically before you use it. Creating a schedule still asks. |
+| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read Accepting changes automatically before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see Model profiles. Creating a schedule still asks. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see The inbox. |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
+| `profile`, `profiles` | Several models to choose from, and which one to use. See Model profiles. |
+| `approved_servers` | Addresses of model servers that chats and prompts may move to without asking you. See Model profiles. |
 
 A setting that is `null` in the example above can simply be left out. Unknown
 setting names are rejected, so a misspelt one is reported when igor starts.
+
+### Model profiles
+
+If you use more than one model, give each a profile: a name, and the settings that
+suit that model.
+
+```json
+{
+  "profile": "qwen4",
+  "model": {
+    "api": "ollama",
+    "base_url": "http://localhost:11434/v1",
+    "keep_alive": "2h"
+  },
+  "profiles": {
+    "qwen4": {
+      "description": "Good at tools and at writing plugins.",
+      "model": { "name": "qwen4:latest", "reasoning_effort": "low", "draft_num_predict": 1 }
+    },
+    "muse": {
+      "description": "Good at stories and long prose. Poor at writing plugins.",
+      "model": { "name": "muse-glimmer-1.5:latest", "context_tokens": 65536 },
+      "write_plugins": false
+    }
+  }
+}
+```
+
+`profile` names the one to use. To use another, start `igor`, `igor-server` or
+`igor-eval` with `-profile muse`. `./igor -profiles` lists them. The profile in use
+and the address of its server are shown when a chat starts and when `igor-server`
+starts, and the profile is in the bottom line of the screen.
+
+A profile holds only what differs. Everything it leaves out comes from the rest of
+the config, and `null` puts a setting back to igor's default. It can have:
+
+| In a profile | Meaning |
+|---|---|
+| `description` | What the model is good and bad at. The model you chat with reads this when it chooses who does a task. |
+| `model` | Any of the `model` settings. `extra_body` replaces the shared one as a whole. |
+| `limits` | `max_steps` and `max_tool_output` only. |
+| `plugin_mode` | As in the rest of the config. |
+| `write_plugins` | `false` for a model that writes plugins badly. It can still use them, and write any other file, but nothing in the `plugins` folder can be created, changed or deleted, by the model or by a plugin it runs. Its instructions leave out how to write plugins, which makes every request shorter. |
+
+A profile cannot change folders, network access or the settings for tasks, so
+choosing another model never changes what plugins may reach.
+
+- **Keys.** A profile with a `base_url` of its own does not get the shared
+  `api_key_env`, as that would send one server's key to another. Name the key's
+  variable in the profile, even if the address is the same.
+- **Another `api`.** Shared settings that only the other `api` accepts, such as
+  `keep_alive`, are dropped. One that the profile sets itself is an error.
+- **Mistakes.** Every profile is checked when igor starts, not only the one in use.
+  If there are profiles, one has to be chosen, by `profile` or `-profile`.
+
+**In a chat.** Press Ctrl-P to choose another profile, or type `/profile <name>` with
+`-plain`; `/profile` alone lists them. The conversation goes on with the new model,
+which first reads all of it again. A new chat starts on the config's profile. A saved
+chat goes on with the one it last used, unless you give `-profile`.
+
+**For prompts that run by themselves.** A background task or scheduled prompt runs on
+the profile of the chat that made it, and keeps it: starting `igor-server` or a chat
+with another profile does not move it.
+
+The model can also choose another profile for such a prompt, if you ask for one or if
+its `description` clearly fits the job better: with a profile described as good at
+stories, "write me a story every evening" can run there while you chat on your usual
+model. So say in each `description` what the model is good and bad at. If the profile
+is on another server than the chat, igor asks you first, even for a background task,
+unless the server is in `approved_servers`. With `-p`, where nobody can answer, it is
+refused.
+
+The question that asks you to approve a
+schedule names the model and server. To change the profile afterwards, press `p` on
+it in the Tasks or Schedules view and choose, or use:
+
+```bash
+./igor -task <id> -set-profile muse
+```
+
+A task that is running cannot be changed. If a schedule has a run in progress, that
+run keeps its profile and the change counts from the next. Plugin tasks do not use a
+model, so they have no profile. The model can choose a profile when it makes a task,
+but has no way to change it afterwards.
+Prompts from before you had profiles stay on the one `igor-server` uses when it first
+runs them. `igor-server` reads the config when it starts, so restart it after changing
+profiles.
+
+**Going to another server.** Before a chat, or a prompt you change, moves to a model
+server at another address, igor names both and asks. For a chat, everything said so
+far is sent there, with your notes and what tools returned. It asks each time a chat
+moves, and also if the address of its profile was changed in the config. With `-p`
+there is nobody to ask, so nothing is sent. Servers in `approved_servers` are never
+asked about:
+
+```json
+"approved_servers": ["http://localhost:11434"]
+```
+
+A server is known by its scheme, host and port, not by the name of a profile. Only
+the config can approve one, and a config file inside the workspace cannot.
+
+**If a profile changes in the config.** If its server address, `api`, model name or
+`extra_body` is not what it was when you approved a scheduled prompt, the schedule is
+paused. Resuming it shows what changed and asks. A one-off or background prompt fails
+instead. Other settings, such as `temperature` or `keep_alive`, can be changed freely.
+If the profile is no longer there, give the prompt another one. With
+`"profile_changes"` in `tasks.auto_approve`, changed profiles are accepted without
+asking, **even if they lead to another server**, and the inbox tells you.
 
 ### Tuning a local model
 
@@ -271,7 +390,7 @@ so these are the settings that change how fast igor feels:
 | `model.api`, `model.draft_num_predict`, `model.num_batch` and `model.keep_alive` | With `"api": "ollama"`, igor talks to Ollama's own endpoint, which accepts runtime options the OpenAI-compatible one silently ignores. `draft_num_predict` and `num_batch` are two of them, and their best values depend on the hardware. `keep_alive` avoids waiting for the model to load again after a break. |
 | `plugin_mode` | `"index"` keeps the prompt small when there are many plugins, and saves reading the conversation again after one is written. How reliably your model works with it has to be measured; see Measuring reliability. |
 | `model.temperature` | Does not change speed, but a lower value makes the model's plugins more consistent from run to run, which means fewer retries. |
-| `model.context_tokens` | Keep it equal to the server's context size. It decides when igor trims the conversation, and each trim makes the server re-read what is left. |
+| `model.context_tokens` | With `"api": "ollama"` this sets the size, and a larger one takes more memory. Otherwise keep it equal to the server's. It decides when igor trims the conversation, and each trim makes the server re-read what is left. |
 
 Measure rather than guess: `igor-eval` runs the same tasks under any config
 file and reports average time per run, so two configs can be compared
@@ -634,7 +753,8 @@ all the missed ones.
 **What runs at the same time.** At most one plugin task and one prompt task. The
 two kinds do not wait for each other, so your 8am report is on time even if a
 prompt has been running for an hour. Within a kind, tasks run one at a time, oldest
-first: two prompts would slow each other down on one model, and two scripts could
+first, except that prompts waiting for the same model profile run together, so that
+the model server changes model less often. Two prompts at once would slow each other down on one model, and two scripts could
 collide on the same files. A schedule whose previous run has not finished when the
 next is due skips that one.
 
@@ -872,8 +992,11 @@ large steps because changing earlier messages makes the server re-read
 everything after them. igor says so when it happens, and the session
 log records it as a `trim` event.
 
-Set `model.context_tokens` to match your server. Ollama shows the value in
-use under `CONTEXT` in `ollama ps`. Too high, and the server drops text before
+With `"api": "ollama"`, igor asks Ollama to run the model with a window of
+`model.context_tokens`. If the model is loaded with another size, Ollama loads it
+again. With `"api": "openai"` igor cannot ask for a size, so set
+`model.context_tokens` to match your server. Ollama shows the value in use under
+`CONTEXT` in `ollama ps`. Too high, and the server drops text before
 igor trims; too low, and igor forgets sooner than it needs to.
 
 ## Session logs
@@ -918,6 +1041,7 @@ go build -o igor-eval ./cmd/igor-eval
 | `-seed path` | Folder of plugins to put in every run's workspace, such as `eval/plugins`, as if they had been written in earlier sessions |
 | `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs. Instructions about `query_csv` go with it. |
 | `-out path` | Where results go (default `eval-results/<time>`) |
+| `-profile name` | Model profile to measure, in place of the one the config names |
 | `-config path` | Config file; the model, http, limits, `plugin_mode` and `disabled_tools` settings are used. Point it at different files to compare settings. |
 
 Every run gets a fresh workspace, so runs cannot affect each other or your
@@ -951,7 +1075,8 @@ With `-seed` it also has these, about the plugins that were there at the start:
 Below the tables it lists the plugin load errors seen, most common first,
 which shows what syntax the model gets wrong, and the folder of every run
 that failed. Each run folder holds that run's session log and workspace,
-including the plugins the model wrote. `results.json` has the raw numbers.
+including the plugins the model wrote. `results.json` has the raw numbers, and
+`settings.json` the profile and all the settings the runs were made with.
 
 A task is a name, a prompt, and regular expressions that must all match the
 final answer (case-insensitive):

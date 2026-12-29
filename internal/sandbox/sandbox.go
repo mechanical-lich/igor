@@ -26,6 +26,7 @@ type Sandbox struct {
 	httpCfg      config.HTTP
 	maxFileBytes int64
 	onChange     func(changed string)
+	protected    string // a folder scripts may not change; "" for none
 }
 
 // New opens the workspace, creating it if needed.

@@ -65,6 +65,9 @@ this, because any setting you leave out takes its default:
 
 `igor.json` is ignored by git, so your settings stay local.
 
+**More than one model?** Give each a profile, and press Ctrl-P in a chat to
+switch. See "Model profiles" in the README.
+
 **Using a hosted service?** Set `base_url` to the service's address and
 `api_key_env` to the *name* of the environment variable that holds your key,
 then export that variable in your shell. The key itself never goes in the

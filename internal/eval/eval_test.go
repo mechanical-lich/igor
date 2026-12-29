@@ -216,3 +216,30 @@ func TestWithoutHidesAToolAndItsInstructions(t *testing.T) {
 		}
 	}
 }
+
+func TestSettingsAreSavedWithTheResults(t *testing.T) {
+	t.Setenv("SECRET_KEY", "hunter2")
+	cfg := config.Default()
+	draft := 1
+	cfg.Profile, cfg.WritePlugins = "muse", false
+	cfg.Model.Name, cfg.Model.DraftNumPredict, cfg.Model.APIKeyEnv = "muse-1.5", &draft, "SECRET_KEY"
+	cfg.DisabledTools = []string{"http_get"}
+	dir := t.TempDir()
+	if err := SaveSettings(Options{Config: cfg, OutDir: dir, Runs: 5, Without: []string{"query_csv"}}); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(filepath.Join(dir, "settings.json"))
+	var got Settings
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Profile != "muse" || got.Model.Name != "muse-1.5" || *got.Model.DraftNumPredict != 1 || got.WritePlugins || got.Runs != 5 || len(got.DisabledTools) != 2 {
+		t.Errorf("saved %s", raw)
+	}
+	if strings.Contains(string(raw), "hunter2") {
+		t.Error("the key itself was saved")
+	}
+	if got := Report([]Result{{Task: "a", Profile: "muse", Model: "muse-1.5"}}); !strings.HasPrefix(got, "Profile: muse (muse-1.5).\n") {
+		t.Errorf("report:\n%s", got)
+	}
+}

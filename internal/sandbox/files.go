@@ -256,6 +256,35 @@ func (s *Sandbox) resolve(clean string) (string, error) {
 	return at, nil
 }
 
+// Protect keeps scripts from changing anything in a folder, or the folder
+// itself. They can still read it. WriteFile is igor's own and is not affected.
+func (s *Sandbox) Protect(folder string) { s.protected = folder }
+
+// mayChange returns an error if a cleaned path is in the protected folder, under
+// whatever name. In doubt it is: names that differ only in case are one folder
+// on some systems.
+func (s *Sandbox) mayChange(op, p, clean string) error {
+	if s.protected == "" {
+		return nil
+	}
+	folders := []string{s.protected}
+	if real, err := s.resolve(s.protected); err == nil {
+		folders = append(folders, real)
+	}
+	for _, find := range []func(string) (string, error){s.entry, s.resolve} {
+		found, err := find(clean)
+		if err != nil {
+			continue // the operation itself reports it
+		}
+		for _, folder := range folders {
+			if n := len(folder); strings.EqualFold(found, folder) || len(found) > n && found[n] == '/' && strings.EqualFold(found[:n], folder) {
+				return fmt.Errorf("%s %q: nothing in %s may be changed with this model. Use the plugins there are, or tell the user what is missing", op, p, s.protected)
+			}
+		}
+	}
+	return nil
+}
+
 // OnChange has f called with the path of every file that a script is about to
 // write or delete, before it does. The path is only for giving to Same.
 func (s *Sandbox) OnChange(f func(changed string)) { s.onChange = f }
@@ -349,6 +378,13 @@ func (s *Sandbox) registerFiles(r Registrar) {
 			if err != nil {
 				return nil, err
 			}
+			clean, err := scriptPath("write", p)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.mayChange("write", p, clean); err != nil {
+				return nil, err
+			}
 			return true, s.writeFile(p, content, add)
 		}
 	}
@@ -413,6 +449,9 @@ func (s *Sandbox) registerFiles(r Registrar) {
 		if clean == "." {
 			return nil, errors.New("file_delete: refusing to delete the workspace itself")
 		}
+		if err := s.mayChange("delete", p, clean); err != nil {
+			return nil, err
+		}
 		if entry, err := s.entry(clean); err == nil {
 			s.changing(entry)
 		}
@@ -433,6 +472,9 @@ func (s *Sandbox) registerFiles(r Registrar) {
 		}
 		clean, err := scriptPath("create folder", p)
 		if err != nil {
+			return nil, err
+		}
+		if err := s.mayChange("create folder", p, clean); err != nil {
 			return nil, err
 		}
 		if err := s.root.MkdirAll(clean, 0o755); err != nil {

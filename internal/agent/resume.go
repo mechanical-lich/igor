@@ -7,6 +7,7 @@ import (
 	"path"
 	"strings"
 
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/review"
 	"github.com/mechanical-lich/igor/internal/tasks"
@@ -31,9 +32,12 @@ const (
 	AskBroken
 	// AskOverwrite: approve overwriting the files named.
 	AskOverwrite
+	// AskServer: approve sending something to another model server.
+	AskServer
 )
 
-// Question is one about a schedule whose plugin is not the approved version.
+// Question is one that needs more than Confirm: about a schedule whose plugin is
+// not the approved version, or about another model server.
 type Question struct {
 	Kind QuestionKind
 	Text string
@@ -62,10 +66,63 @@ func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 	if sch.Kind == tasks.KindPlugin {
 		return t.resumePlugin(ctx, sch)
 	}
-	if !sch.Paused {
-		return "", fmt.Errorf("schedule %s is not paused, so there is nothing to resume", id)
+	return t.resumePrompt(ctx, sch)
+}
+
+// resumePrompt sets a scheduled prompt going again. Its prompt cannot change,
+// but its model profile can, in the config, and then the user is asked.
+func (t *taskTools) resumePrompt(ctx context.Context, sch *tasks.Schedule) (string, error) {
+	nothing := fmt.Errorf("schedule %s is not paused, so there is nothing to resume", sch.ID)
+	if sch.Profile == nil || t.Target == nil {
+		if !sch.Paused {
+			return "", nothing
+		}
+		return t.resume(sch.ID, plugin.Version{}, true)
 	}
-	return t.resume(id, plugin.Version{}, true)
+	now, err := t.Target(sch.Profile.Profile)
+	if err != nil {
+		return "", fmt.Errorf("%s%w. Give the schedule another profile first, in the Schedules view or with: igor -task %s -set-profile <name>", notResumed, err, sch.ID)
+	}
+	approved := *sch.Profile
+	if sch.Accepted != nil && sch.Accepted.Was != nil {
+		approved = *sch.Accepted.Was
+	}
+	changes := now.Changes(approved)
+	if !sch.Paused && len(changes) == 0 && sch.Accepted == nil {
+		return "", nothing
+	}
+	moves := t.MayMove == nil || !t.MayMove(approved.BaseURL, now.BaseURL)
+	asked := len(changes) > 0 && (t.Limits.ConfirmSchedules || !sch.Paused || moves)
+	if asked {
+		if err := t.approve(ctx, profileQuestion(sch, now, changes, t.Store), notResumed); err != nil {
+			return "", err
+		}
+	}
+	if len(now.Changes(*sch.Profile)) > 0 {
+		if _, err := t.Store.UpdateSchedule(sch.ID, func(s *tasks.Schedule) error { s.Profile = now; return nil }); err != nil {
+			return "", err
+		}
+	}
+	return t.resume(sch.ID, plugin.Version{}, asked || len(changes) == 0)
+}
+
+// profileQuestion asks about a scheduled prompt whose profile has changed.
+func profileQuestion(sch *tasks.Schedule, now *config.Target, changes []string, store *tasks.Store) string {
+	next := "unknown"
+	if at, err := sch.Upcoming(store.Now()); err == nil {
+		next = store.Show(at)
+	}
+	lines := ""
+	for _, c := range changes {
+		lines += "\n  " + tasks.OneLine(c, 500)
+	}
+	return fmt.Sprintf(`The model profile %s has changed in the config since you approved this recurring prompt for it:%s
+
+%s%s
+  Purpose:    %s
+Each run sends the prompt, your notes and whatever it reads, such as files in the workspace, to %s, with nobody watching.
+The whole prompt:
+  | %s`, now.Profile, lines, whenLines(sch.Timing, "Next run", next), modelLine(now), sch.Title, now.BaseURL, strings.ReplaceAll(sch.Prompt, "\n", "\n  | "))
 }
 
 // resume sets a schedule going with a version of its plugin. seen says whether

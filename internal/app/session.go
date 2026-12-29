@@ -12,6 +12,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/agent"
 	"github.com/mechanical-lich/igor/internal/chat"
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/sessionlog"
 )
@@ -73,9 +74,12 @@ type Session struct {
 	emit    func(Event) // where the turn in progress reports to
 	names   StepNames
 	calling llm.FunctionCall // the tool call that is running
+	note    string
+	cleared string // the server the user agreed to send this chat to
 	coming  comingCall
 
 	mu     sync.Mutex
+	cfg    config.Config // with the chat's profile
 	busy   bool
 	turn   *Turn
 	closed bool
@@ -111,11 +115,37 @@ func (a *App) OpenLatest() (*Session, error) {
 }
 
 func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
-	bench, err := a.openWorkbench()
-	if err != nil {
+	s := &Session{app: a, chat: c, resumed: resumed}
+	cfg := a.cfg
+	if c.Profile != "" && c.Profile != cfg.Profile && !a.asked {
+		if own, err := a.cfg.UseProfile(c.Profile); err == nil {
+			cfg = own
+			if config.ServerKey(cfg.Model.BaseURL) != config.ServerKey(a.cfg.Model.BaseURL) {
+				s.note = "This chat goes on with the profile it used last, which is on another server than your usual one."
+			}
+		} else {
+			s.note = "The profile this chat used last, " + c.Profile + ", is no longer in the config."
+		}
+	}
+	if err := s.equip(cfg); err != nil {
 		return nil, err
 	}
-	s := &Session{app: a, bench: bench, chat: c, resumed: resumed}
+	if resumed {
+		s.agent.Restore(c.Messages)
+		s.names.Replay(c.Messages)
+	}
+	s.context.Store(int64(s.agent.ContextUse()))
+	return s, nil
+}
+
+// equip gives the chat a new agent, with the model and settings of cfg. The
+// conversation has to be put back afterwards.
+func (s *Session) equip(cfg config.Config) error {
+	a := s.app
+	bench, err := a.openWorkbench(cfg)
+	if err != nil {
+		return err
+	}
 	report := func(e Event) {
 		s.context.Store(int64(s.agent.ContextUse()))
 		s.emit(e)
@@ -143,18 +173,18 @@ func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
 	if a.streaming {
 		observer.Delta = s.delta
 	}
-	s.agent = agent.New(a.newModel(), bench.plugins, a.cfg.Limits, observer)
-	s.agent.SetPluginMode(a.cfg.PluginMode)
-	s.agent.SetContextTokens(a.cfg.Model.ContextTokens)
-	s.agent.UseTasks(a.taskOptions())
+	s.bench = bench
+	s.agent = agent.New(a.newModel(cfg), bench.plugins, cfg.Limits, observer)
+	s.agent.SetWritePlugins(cfg.WritePlugins)
+	s.agent.SetPluginMode(cfg.PluginMode)
+	s.agent.SetContextTokens(cfg.Model.ContextTokens)
+	s.agent.UseTasks(a.taskOptions(cfg))
 	// Last, because the instructions say the notes are at the end.
 	s.agent.UseNotes(a.notes)
-	if resumed {
-		s.agent.Restore(c.Messages)
-		s.names.Replay(c.Messages)
-	}
-	s.context.Store(int64(s.agent.ContextUse()))
-	return s, nil
+	s.mu.Lock()
+	s.cfg = cfg
+	s.mu.Unlock()
+	return nil
 }
 
 // comingCall is a tool call that the model is still writing.
@@ -209,7 +239,7 @@ func (s *Session) ContextUse() int { return int(s.context.Load()) }
 func (s *Session) StartLog() (path string, err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cfg := &s.app.cfg
+	cfg := &s.cfg
 	if cfg.LogDir == "" {
 		return "", nil
 	}
@@ -222,7 +252,7 @@ func (s *Session) StartLog() (path string, err error) {
 	}
 	log.Record("session", map[string]any{
 		"model": cfg.Model.Name, "base_url": cfg.Model.BaseURL, "workspace": cfg.Workspace,
-		"chat": s.chat.ID, "resumed": s.resumed, "plugin_mode": cfg.PluginMode,
+		"chat": s.chat.ID, "resumed": s.resumed, "plugin_mode": cfg.PluginMode, "profile": cfg.Profile,
 	})
 	s.log = log
 	s.agent.SetRecorder(log)
@@ -264,6 +294,12 @@ func (s *Session) send(ctx context.Context, text string, progress func(Event)) (
 	if _, err := s.StartLog(); err != nil {
 		return "", err
 	}
+	cfg := s.Config()
+	if err := s.clear(ctx, cfg); err != nil {
+		return "", fmt.Errorf("your message was not sent, as this chat would go to another server: %w. To carry on where it was, choose another profile", err)
+	}
+	// From here on it has been there, even if no answer comes back.
+	s.chat.Server = cfg.Model.Server()
 	if s.app.cfg.Tasks.ChatIdleSeconds > 0 {
 		// Lets igor-server see that the model is wanted here.
 		defer s.app.tasks.ChatTurn()()
@@ -313,6 +349,7 @@ func (s *Session) save() error {
 	if !s.unsaved || s.closed {
 		return nil
 	}
+	s.chat.Profile, s.chat.Model = s.cfg.Profile, s.cfg.Model.Name
 	if err := s.app.chats.Save(s.chat, s.agent.Messages()); err != nil {
 		return err
 	}

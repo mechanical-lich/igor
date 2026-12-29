@@ -206,10 +206,17 @@ func (m *model) show(session *app.Session) {
 	m.items, m.typed = transcriptOf(session.Saved().Messages)
 	m.typedAt, m.unsent = len(m.typed), ""
 	m.browsing, m.following = false, true
+	using := ""
+	if cfg := session.Config(); cfg.Profile != "" {
+		using = " Using " + oneLine(cfg.Using()) + "."
+	}
+	if note := session.Note(); note != "" {
+		using += " " + note
+	}
 	if session.Resumed() {
-		m.say(itemNotice, "Continuing chat "+session.ID()+".")
+		m.say(itemNotice, "Continuing chat "+session.ID()+"."+using)
 	} else {
-		m.say(itemNotice, "This is a new chat. Type a message and press Enter. F1 lists the keys.")
+		m.say(itemNotice, "This is a new chat. Type a message and press Enter. F1 lists the keys."+using)
 	}
 	m.title = oneLine(session.Saved().Title)
 	m.view = viewChat
@@ -288,6 +295,15 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		}
 	case refreshMsg:
 		return m.refresh(true)
+	case profileMsg:
+		switch {
+		case msg.err != nil:
+			m.complain(msg.err)
+		case msg.session == m.session:
+			m.say(itemNotice, msg.said)
+			m.tell(msg.said)
+		}
+		return m.refresh(false)
 	case doneMsg:
 		if msg.err != nil {
 			m.complain(msg.err)
@@ -465,6 +481,73 @@ func (m *model) leaveChat(doing string, open func() (*app.Session, error)) tea.C
 	return nil
 }
 
+// profileMsg is the outcome of changing the profile of a chat.
+type profileMsg struct {
+	session *app.Session
+	said    string
+	err     error
+}
+
+// chooseChatProfile lets the user pick the model profile this chat goes on with.
+func (m *model) chooseChatProfile() tea.Cmd {
+	if m.turn != nil {
+		m.tell("igor is working. Wait for the answer, or stop it with Esc in the Chat view, before changing profile.")
+		return nil
+	}
+	session, ctx := m.session, m.ctx
+	m.chooseProfile("Which model should this chat use?", session.Profiles(), session.Config().Profile, func(name string) tea.Cmd {
+		return func() tea.Msg {
+			said, err := session.SetProfile(ctx, name)
+			return profileMsg{session, said, err}
+		}
+	})
+	return nil
+}
+
+// chooseTaskProfile does the same for a task or schedule.
+func (m *model) chooseTaskProfile(id string) {
+	choices, current, err := m.app.TaskProfiles(id)
+	if err != nil {
+		m.tell(capitalised(err.Error()) + ".")
+		return
+	}
+	a, ctx := m.app, m.ctx
+	title := "Which model should this task use?"
+	if isSchedule(id) {
+		title = "Which model should this schedule use?"
+	}
+	m.chooseProfile(title, choices, current, func(name string) tea.Cmd {
+		return func() tea.Msg {
+			said, err := a.SetTaskProfile(ctx, id, name)
+			return doneMsg{said, err}
+		}
+	})
+}
+
+func (m *model) chooseProfile(title string, choices []app.ProfileChoice, current string, pick func(string) tea.Cmd) {
+	if len(choices) == 0 {
+		m.tell("There are no model profiles in the config. The README says how to add them.")
+		return
+	}
+	d := &dialog{title: title, pick: pick}
+	for i, c := range choices {
+		name := c.Name
+		if c.Name == current {
+			name += " (now)"
+			d.at = i
+		}
+		o := option{value: c.Name, lines: []string{name, oneLine(c.Model) + " at " + oneLine(c.Server)}}
+		if c.Description != "" {
+			o.lines = append(o.lines, oneLine(c.Description))
+		}
+		if c.Asks {
+			o.lines = append(o.lines, "On another server; asks first.")
+		}
+		d.options = append(d.options, o)
+	}
+	m.dialog = d
+}
+
 func (m *model) newChat() tea.Cmd { return m.leaveChat("start a new chat", m.app.NewChat) }
 
 func (m *model) openChat(id string) tea.Cmd {
@@ -579,6 +662,8 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return m.goTo((m.view + viewCount - 1) % viewCount)
 	case "ctrl+n":
 		return m.newChat()
+	case "ctrl+p":
+		return m.chooseChatProfile()
 	}
 	if m.tooSmall() {
 		return nil

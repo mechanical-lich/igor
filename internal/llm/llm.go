@@ -242,6 +242,7 @@ func FromConfig(m config.Model, apiKey string) Client {
 			TopP:            m.TopP,
 			DraftNumPredict: m.DraftNumPredict,
 			NumBatch:        m.NumBatch,
+			ContextTokens:   m.ContextTokens,
 			KeepAlive:       m.KeepAlive,
 		}
 	}

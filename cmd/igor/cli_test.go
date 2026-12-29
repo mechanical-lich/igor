@@ -383,3 +383,47 @@ func TestThinkingCannotControlTheTerminal(t *testing.T) {
 		t.Errorf("printed %q", stderr)
 	}
 }
+
+func TestProfilesFromTheCommandLine(t *testing.T) {
+	c := newCommand(t)
+	if stdout, _, code := c.run("", "-profiles"); code != 0 || !strings.Contains(stdout, "no profiles") {
+		t.Errorf("without any: exit %d, %q", code, stdout)
+	}
+	raw, _ := os.ReadFile(c.path("igor.json"))
+	c.write("igor.json", strings.TrimSuffix(string(raw), "}")+`, "profile": "one", "profiles": {
+		"one": {"description": "Everyday."}, "two": {"description": "Stories.", "model": {"name": "muse"}, "write_plugins": false}}}`)
+	stdout, _, _ := c.run("", "-profiles")
+	if !strings.Contains(stdout, "* one: test at http://") || !strings.Contains(stdout, "  two: muse at http://") || !strings.Contains(stdout, "Stories.\n    May not write plugins.") {
+		t.Errorf("-profiles printed:\n%s", stdout)
+	}
+	for _, args := range [][]string{nil, {"-profile", "two"}} {
+		c.script(text("Hi"))
+		stdout, stderr, _ := c.run("hello\n", args...)
+		profile, model := "one", "test"
+		if args != nil {
+			profile, model = "two", "muse"
+		}
+		if stdout != "Hi\n" || !strings.Contains(stderr, "igor: profile "+profile+", model "+model+" at http://") || !strings.Contains(c.requests[len(c.requests)-1], `"model":"`+model+`"`) {
+			t.Errorf("%v: %q\n%s", args, stdout, stderr)
+		}
+	}
+	// Changing it in a chat, and for a task that the chat made.
+	c.script(text("One"), toolCall("start_background_task", `{"prompt": "x", "title": "Job"}`), text("Two"))
+	stdout, stderr, _ := c.run("hi\n/profile\n/profile two\n/profile nope\ngo on\n")
+	if stdout != "One\nTwo\n" || !strings.Contains(stderr, "* one: test at ") || !strings.Contains(stderr, "Now using profile two, model muse") || !strings.Contains(stderr, "error: there is no profile \"nope\"") {
+		t.Errorf("%q\n%s", stdout, stderr)
+	}
+	all := tasks.Open(c.path("home/tasks")).Tasks()
+	if len(all) != 1 || all[0].Profile.Profile != "two" {
+		t.Fatalf("tasks: %+v", all)
+	}
+	if stdout, stderr, code := c.run("", "-task", all[0].ID, "-set-profile", "one"); code != 0 || !strings.Contains(stdout, "now runs on the profile one (test at") {
+		t.Errorf("exit %d, %q, %q", code, stdout, stderr)
+	}
+	if _, stderr, code := c.run("", "-set-profile", "one"); code != 1 || !strings.Contains(stderr, "needs -task") {
+		t.Errorf("without -task: exit %d, %q", code, stderr)
+	}
+	if _, stderr, code := c.run("", "-profile", "three", "-tasks"); code != 1 || !strings.Contains(stderr, "there are: one, two") {
+		t.Errorf("unknown: exit %d, %q", code, stderr)
+	}
+}

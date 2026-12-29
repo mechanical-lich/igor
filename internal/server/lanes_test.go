@@ -27,7 +27,7 @@ type steered struct {
 
 func (r *rig) steer() *steered {
 	m := &steered{r.t, make(chan struct{}), make(chan llm.Message)}
-	r.newModel = func() llm.Client { return m }
+	r.newModel = func(config.Config) llm.Client { return m }
 	return m
 }
 

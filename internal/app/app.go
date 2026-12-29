@@ -49,6 +49,7 @@ const (
 	AskChanged   = agent.AskChanged
 	AskBroken    = agent.AskBroken
 	AskOverwrite = agent.AskOverwrite
+	AskServer    = agent.AskServer
 )
 
 // App is igor for one config file and home folder.
@@ -62,33 +63,51 @@ type App struct {
 	// started. It stays put when the inbox is marked as seen, so that igor and
 	// the inbox can still say what that news was.
 	seen     tasks.Seen
-	newModel func() llm.Client
+	newModel func(config.Config) llm.Client
 	approver Approver
 	// streaming is whether chats report replies as they are written.
 	streaming bool
+	// asked is set if the profile in use was asked for by name, which goes
+	// before the one a saved chat remembers.
+	asked bool
+	// home is the address of the model server that the config itself names.
+	home string
 }
 
 // Open reads the config. Nothing is created until something needs it.
-func Open(configPath string) (*App, error) {
-	cfg, found, err := config.Load(configPath)
+func Open(configPath string) (*App, error) { return OpenProfile(configPath, "") }
+
+// OpenProfile is Open with a model profile to use in place of the one that the
+// config names. It may be empty.
+func OpenProfile(configPath, profile string) (*App, error) {
+	cfg, found, err := config.LoadProfile(configPath, profile)
 	if err != nil {
 		return nil, err
 	}
+	home := cfg.Model.BaseURL
+	if profile != "" {
+		if plain, _, err := config.Load(configPath); err == nil {
+			home = plain.Model.BaseURL
+		}
+	}
 	store := tasks.Open(cfg.TaskDir())
 	return &App{
+		asked: profile != "", home: home,
 		cfg: cfg, configFound: found,
 		chats: chat.Open(cfg.ChatDir()),
 		tasks: store,
 		notes: notes.Open(cfg.NotesPath()),
 		seen:  store.Seen(),
-		newModel: func() llm.Client {
+		newModel: func(cfg config.Config) llm.Client {
 			return llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
 		},
 	}, nil
 }
 
 // SetModel replaces the model that chats talk to, for tests.
-func (a *App) SetModel(model llm.Client) { a.newModel = func() llm.Client { return model } }
+func (a *App) SetModel(model llm.Client) {
+	a.newModel = func(config.Config) llm.Client { return model }
+}
 
 // SetApprover supplies the user who can approve schedules. Without one, igor
 // refuses to create a schedule that needs approval. Call it before opening a
@@ -118,22 +137,26 @@ type workbench struct {
 	plugins *plugin.Registry
 }
 
-func (a *App) openWorkbench() (*workbench, error) {
-	w, err := a.openTools()
-	if err == nil {
-		w.plugins.Reload()
+func (a *App) openWorkbench(cfg config.Config) (*workbench, error) {
+	w, err := a.openTools(cfg)
+	if err != nil {
+		return nil, err
 	}
-	return w, err
+	if !cfg.WritePlugins {
+		w.sandbox.Protect(plugin.Dir)
+	}
+	w.plugins.Reload()
+	return w, nil
 }
 
 // openTools is openWorkbench without loading the workspace's plugins, which
 // would run code in them.
-func (a *App) openTools() (*workbench, error) {
-	sb, err := sandbox.New(a.cfg)
+func (a *App) openTools(cfg config.Config) (*workbench, error) {
+	sb, err := sandbox.New(cfg)
 	if err != nil {
 		return nil, err
 	}
-	plugins, err := plugin.Open(sb, a.cfg)
+	plugins, err := plugin.Open(sb, cfg)
 	if err != nil {
 		sb.Close()
 		return nil, err
@@ -150,7 +173,7 @@ type Tools struct {
 
 // Tools loads the plugins and reports on them.
 func (a *App) Tools() (*Tools, error) {
-	w, err := a.openWorkbench()
+	w, err := a.openWorkbench(a.cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -158,8 +181,16 @@ func (a *App) Tools() (*Tools, error) {
 	return &Tools{w.plugins.Tools(), w.plugins.Errors(), w.plugins.NewWarnings()}, nil
 }
 
-func (a *App) taskOptions() agent.TaskOptions {
+func (a *App) taskOptions(cfg config.Config) agent.TaskOptions {
+	var profiles []agent.ProfileInfo
+	for _, name := range a.cfg.ProfileNames() {
+		if p, err := a.cfg.UseProfile(name); err == nil {
+			profiles = append(profiles, agent.ProfileInfo{Name: name, Description: p.Description(), WritesPlugins: p.WritePlugins})
+		}
+	}
 	return agent.TaskOptions{
+		Profiles: profiles,
+		Profile:  cfg.Target(), Target: a.target, MayMove: a.cfg.MayMove,
 		Store: a.tasks, Limits: a.cfg.Tasks, ServerRunning: a.ServerRunning, Seen: a.seen,
 		Confirm: func(ctx context.Context, question string) (bool, error) {
 			if a.approver == nil {
@@ -266,12 +297,12 @@ func (a *App) Cancel(id string) (string, error) { return a.tasks.Cancel(id) }
 // first and ErrDeclined is returned if they refuse. It may be called while a
 // chat is in the middle of a turn.
 func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
-	w, err := a.openTools()
+	w, err := a.openTools(a.cfg)
 	if err != nil {
 		return "", err
 	}
 	defer w.sandbox.Close()
-	return agent.ResumeSchedule(ctx, a.taskOptions(), w.plugins, id)
+	return agent.ResumeSchedule(ctx, a.taskOptions(a.cfg), w.plugins, id)
 }
 
 // Inbox is what has happened since the user was last told, as things stood when

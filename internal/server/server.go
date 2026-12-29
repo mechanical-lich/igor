@@ -52,7 +52,7 @@ var errSkip = errors.New("skip")
 type Server struct {
 	cfg      config.Config
 	store    *tasks.Store
-	newModel func() llm.Client
+	newModel func(config.Config) llm.Client
 
 	reporting sync.Mutex // so that report gets one line at a time
 	report    func(line string)
@@ -77,6 +77,11 @@ type Server struct {
 	settling sync.Mutex
 
 	edits edits
+
+	// batch is the profile of the prompt task started last, and batchFrom when
+	// the server began on that profile; see together.
+	batch     string
+	batchFrom time.Time
 }
 
 // lane is where tasks of one kind run, one after the other.
@@ -104,9 +109,9 @@ func (l *lane) wait() {
 }
 
 // New returns a server for the tasks in store. newModel supplies the client
-// for each prompt task and is never called for plugin tasks. report receives
+// for each prompt task, from the config with the task's profile, and is never called for plugin tasks. report receives
 // one line for each thing that happens.
-func New(cfg config.Config, store *tasks.Store, newModel func() llm.Client, report func(line string)) *Server {
+func New(cfg config.Config, store *tasks.Store, newModel func(config.Config) llm.Client, report func(line string)) *Server {
 	return &Server{
 		cfg: cfg, store: store, newModel: newModel, report: report,
 		poll: time.Second, cancelPoll: 500 * time.Millisecond,
@@ -152,6 +157,9 @@ func called(t *tasks.Task) string {
 // limit; a prompt task is stopped.
 func (s *Server) Run(ctx context.Context) {
 	s.Recover()
+	if s.cfg.Tasks.AutoApproves(config.ProfileChanges) {
+		s.sayf("tasks.auto_approve includes %q: when a model profile in the config is changed, scheduled prompts use it without asking you", config.ProfileChanges)
+	}
 	if s.cfg.Tasks.AutoApproves(config.PluginChanges) {
 		s.sayf("tasks.auto_approve includes %q: when a scheduled plugin is changed, the new version is accepted and run without asking you", config.PluginChanges)
 	}
@@ -242,7 +250,39 @@ func (s *Server) runnable(kind tasks.Kind) []*tasks.Task {
 		}
 		out = append(out, t)
 	}
+	if kind == tasks.KindPrompt {
+		return s.together(out)
+	}
 	return out
+}
+
+func profileOf(t *tasks.Task) string {
+	if t.Profile == nil {
+		return ""
+	}
+	return t.Profile.Profile
+}
+
+// together puts tasks on the profile used last before the others, since each
+// change can make the model server load another model. Only those that were
+// waiting when the server began on that profile go first, or a steady supply of
+// them could keep the others waiting for ever.
+func (s *Server) together(waiting []*tasks.Task) []*tasks.Task {
+	if len(waiting) == 0 {
+		return nil
+	}
+	var first, rest []*tasks.Task
+	for _, t := range waiting {
+		if profileOf(t) == s.batch && t.Created.Before(s.batchFrom) {
+			first = append(first, t)
+		} else {
+			rest = append(rest, t)
+		}
+	}
+	if len(first) == 0 {
+		s.batch, s.batchFrom = profileOf(rest[0]), s.store.Now()
+	}
+	return append(first, rest...)
 }
 
 // start runs the first of these tasks that turns out able to, in a goroutine.
@@ -402,6 +442,9 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 		if t.Status != tasks.Queued {
 			return errSkip // cancelled a moment ago
 		}
+		if !sameProfile(t.Profile, queued.Profile) {
+			return errSkip // the user has just chosen another; the next step sees it
+		}
 		t.Status, t.Started = tasks.Running, s.store.Now()
 		return nil
 	})
@@ -542,6 +585,10 @@ type bench struct {
 	sandbox *sandbox.Sandbox
 	plugins *plugin.Registry
 
+	// cfg is the config with the profile of a prompt task.
+	cfg     config.Config
+	profile profileState
+
 	// The rest is for plugin tasks. approved is the fingerprint the plugin has
 	// to have, or "" if none was recorded. present says that there is a script
 	// which may be the plugin, in whatever version.
@@ -569,17 +616,23 @@ func (b *bench) close() {
 // it was loaded here, whatever happens to its files afterwards.
 func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	defer caught(&err)
-	b = &bench{}
+	b = &bench{cfg: s.cfg}
+	if t.Kind == tasks.KindPrompt {
+		b.cfg, b.profile = s.lookUpProfile(t.Profile)
+	}
 	if err := t.Work.Validate(); err != nil {
 		return b, err
 	}
-	if b.sandbox, err = sandbox.New(s.cfg); err != nil {
+	if b.sandbox, err = sandbox.New(b.cfg); err != nil {
 		return b, err
 	}
 	if t.Kind == tasks.KindPrompt {
 		b.sandbox.OnChange(func(path string) { s.writing(t.ID, path) })
+		if !b.cfg.WritePlugins {
+			b.sandbox.Protect(plugin.Dir)
+		}
 	}
-	if b.plugins, err = plugin.Open(b.sandbox, s.cfg); err != nil {
+	if b.plugins, err = plugin.Open(b.sandbox, b.cfg); err != nil {
 		return b, err
 	}
 	agent.ReserveTaskTools(b.plugins)
@@ -681,6 +734,11 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (result,
 			return "", notRun, nil
 		}
 	}
+	if t.Kind == tasks.KindPrompt {
+		if err := s.settleProfile(t, b); err != nil {
+			return "", "", err
+		}
+	}
 	if t.Fingerprint != "" && t.Kind == tasks.KindPlugin {
 		// A one-off has no schedule to pause, so it fails: that is reported to
 		// the user, who can have it set up again.
@@ -703,7 +761,7 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (result,
 		result, err = b.plugins.Call(ctx, t.Plugin, string(t.Args))
 		return result, "", err
 	}
-	result, err = s.runPrompt(ctx, t, b.plugins)
+	result, err = s.runPrompt(ctx, t, b)
 	return result, "", err
 }
 
@@ -744,7 +802,11 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			return errSkip
 		}
 		if t.Kind != tasks.KindPlugin {
-			return errSkip
+			var change bool
+			if notRun, paused, accepted, change = s.checkProfile(sch, t, b); !change {
+				return errSkip
+			}
+			return nil
 		}
 		if sch.Fingerprint != b.approved || sch.Yours() != b.yours {
 			// The version that was loaded is not the one to go by any more.
@@ -850,15 +912,16 @@ const inboxPrompt = `The user's inbox shows the beginning of your final answer, 
 // runPrompt gives the prompt to the model in a fresh conversation, set up as
 // cmd/igor does for a chat but without the tools that manage tasks, so a
 // background task cannot create more of them.
-func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.Registry) (string, error) {
+func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string, error) {
 	limit := time.Duration(s.cfg.Tasks.PromptTimeoutSeconds) * time.Second
 	errTooLong := fmt.Errorf("stopped after running for %s, the limit set by tasks.prompt_timeout_seconds", limit)
 	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTooLong)
 	defer cancel()
 
-	ag := agent.New(s.newModel(), plugins, s.cfg.Limits, agent.Observer{})
-	ag.SetPluginMode(s.cfg.PluginMode)
-	ag.SetContextTokens(s.cfg.Model.ContextTokens)
+	ag := agent.New(s.newModel(b.cfg), b.plugins, b.cfg.Limits, agent.Observer{})
+	ag.SetWritePlugins(b.cfg.WritePlugins)
+	ag.SetPluginMode(b.cfg.PluginMode)
+	ag.SetContextTokens(b.cfg.Model.ContextTokens)
 	ag.AddToSystemPrompt(backgroundPrompt)
 	if t.ScheduleID != "" {
 		ag.AddToSystemPrompt("This is one run of a recurring job. " + inboxPrompt)
@@ -875,8 +938,8 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, plugins *plugin.R
 		}
 		defer log.Close()
 		log.Record("session", map[string]any{
-			"model": s.cfg.Model.Name, "base_url": s.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
-			"plugin_mode": s.cfg.PluginMode,
+			"model": b.cfg.Model.Name, "base_url": b.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
+			"plugin_mode": b.cfg.PluginMode, "profile": b.cfg.Profile,
 		})
 		ag.SetRecorder(log)
 		// Saved now rather than at the end, so a task can be followed while

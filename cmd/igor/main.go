@@ -37,15 +37,23 @@ func run() error {
 	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
 	plain := flag.Bool("plain", false, "chat line by line instead of using the whole screen")
 	showThinking := flag.Bool("thinking", false, "show the model's thinking; with -p and -plain it goes to standard error")
+	profile := flag.String("profile", "", "chat with this model profile instead of the one the config names (see -profiles)")
+	listProfiles := flag.Bool("profiles", false, "list the model profiles in the config and exit")
+	setProfile := flag.String("set-profile", "", "with -task: have that task or schedule run on this model profile from now on")
 	flag.Parse()
+	if *setProfile != "" && *taskID == "" {
+		return errors.New("-set-profile needs -task with the id of the task or schedule to change")
+	}
 
-	a, err := app.Open(*configPath)
+	a, err := app.OpenProfile(*configPath, *profile)
 	if err != nil {
 		return err
 	}
 	switch {
 	case *cancelID != "":
 		return say(a.Cancel(*cancelID))
+	case *setProfile != "":
+		return setTaskProfile(a, *taskID, *setProfile)
 	case *taskID != "":
 		return showTask(a, *taskID)
 	case *listTasks:
@@ -58,6 +66,9 @@ func run() error {
 		return printChats(a)
 	case *deleteChat != "":
 		return removeChat(a, *deleteChat)
+	case *listProfiles:
+		printProfiles(a)
+		return nil
 	case *listTools:
 		return printTools(a)
 	case *unpauseID != "":
@@ -150,6 +161,32 @@ func removeChat(a *app.App, id string) error {
 	return nil
 }
 
+func printProfiles(a *app.App) {
+	cfg := a.Config()
+	if len(cfg.Profiles) == 0 {
+		fmt.Printf("There are no profiles in the config. igor uses %s.\n", cfg.Using())
+		return
+	}
+	for _, name := range cfg.ProfileNames() {
+		p, err := cfg.UseProfile(name)
+		if err != nil { // they have all been checked
+			continue
+		}
+		mark := " "
+		if name == cfg.Profile {
+			mark = "*"
+		}
+		fmt.Printf("%s %s: %s at %s\n", mark, name, safetext.Clean(p.Model.Name), p.Model.Server())
+		if d := p.Description(); d != "" {
+			fmt.Printf("    %s\n", oneLine(d, 300))
+		}
+		if !p.WritePlugins {
+			fmt.Println("    May not write plugins.")
+		}
+	}
+	fmt.Println("\n* is in use. For another, start igor, igor-server or igor-eval with: -profile <name>")
+}
+
 func printTools(a *app.App) error {
 	tools, err := a.Tools()
 	if err != nil {
@@ -171,6 +208,13 @@ func printTools(a *app.App) error {
 		}
 	}
 	return nil
+}
+
+func setTaskProfile(a *app.App, id, name string) error {
+	a.SetApprover(&askOnTerminal{readLines(os.Stdin), os.Stderr})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return say(a.SetTaskProfile(ctx, id, name))
 }
 
 func unpause(a *app.App, id string) error {

@@ -118,6 +118,8 @@ type Result struct {
 	// LoadErrors holds the message of each load failure, without its position.
 	LoadErrors []string `json:"load_errors,omitempty"`
 
+	Profile    string `json:"profile,omitempty"`
+	Model      string `json:"model"`
 	PluginMode string `json:"plugin_mode"` // how the model was told about plugins
 	Seeded     int    `json:"seeded"`      // plugins in the workspace before the run
 	// FirstPrompt is the server's token count for the first request: the
@@ -170,6 +172,10 @@ func Run(ctx context.Context, tasks []Task, opts Options) ([]Result, error) {
 		return nil, err
 	}
 	if err := os.MkdirAll(opts.OutDir, 0o755); err != nil {
+		return nil, err
+	}
+	// Before the runs, so that it is there if they are cut short.
+	if err := SaveSettings(opts); err != nil {
 		return nil, err
 	}
 
@@ -254,7 +260,7 @@ func workspacePlugins(plugins *plugin.Registry) map[string]string {
 }
 
 func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
-	res := Result{Task: task.Name, Run: run, PluginMode: opts.Config.PluginMode}
+	res := Result{Task: task.Name, Run: run, PluginMode: opts.Config.PluginMode, Profile: opts.Config.Profile, Model: opts.Config.Model.Name}
 	res.Dir = filepath.Join(opts.OutDir, fmt.Sprintf("%s-%d", task.Name, run))
 	start := time.Now()
 
@@ -285,6 +291,9 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 		return fail(err)
 	}
 	defer sb.Close()
+	if !cfg.WritePlugins {
+		sb.Protect(plugin.Dir)
+	}
 	plugins, err := plugin.Open(sb, cfg)
 	if err != nil {
 		return fail(err)
@@ -305,6 +314,7 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 	}
 
 	ag := agent.New(opts.NewModel(), plugins, cfg.Limits, agent.Observer{})
+	ag.SetWritePlugins(cfg.WritePlugins)
 	ag.SetPluginMode(cfg.PluginMode)
 	ag.SetRecorder(rec)
 	ag.SetContextTokens(cfg.Model.ContextTokens)
@@ -499,6 +509,32 @@ func entryFor(section, file string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// Settings is what a batch was run with, so that it can be compared with
+// another later, whatever has become of the config by then.
+type Settings struct {
+	Profile       string        `json:"profile,omitempty"`
+	Model         config.Model  `json:"model"` // names the variable with the API key, not the key
+	Limits        config.Limits `json:"limits"`
+	PluginMode    string        `json:"plugin_mode"`
+	WritePlugins  bool          `json:"write_plugins"`
+	DisabledTools []string      `json:"disabled_tools"` // by the config or -without
+	PluginsDir    string        `json:"seeded_from,omitempty"`
+	Runs          int           `json:"runs"`
+}
+
+// SaveSettings writes what the runs are done with beside the run folders.
+func SaveSettings(opts Options) error {
+	cfg := opts.Config
+	data, err := json.MarshalIndent(Settings{
+		Profile: cfg.Profile, Model: cfg.Model, Limits: cfg.Limits, PluginMode: cfg.PluginMode, WritePlugins: cfg.WritePlugins,
+		DisabledTools: append(append([]string{}, cfg.DisabledTools...), opts.Without...), PluginsDir: opts.PluginsDir, Runs: opts.Runs,
+	}, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(opts.OutDir, "settings.json"), data, 0o644)
 }
 
 // SaveResults writes the raw results as JSON beside the run folders.

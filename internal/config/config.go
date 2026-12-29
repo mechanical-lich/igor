@@ -41,6 +41,22 @@ type Config struct {
 	// nor callable. Every tool in the list costs prompt space on every request,
 	// whether it is used or not.
 	DisabledTools []string `json:"disabled_tools"`
+
+	// Profile is the name of the profile in use. Once the config is loaded, the
+	// settings that depend on the model are those of that profile.
+	Profile string `json:"profile"`
+	// Profiles are the models to choose from. There need not be any.
+	Profiles map[string]Profile `json:"profiles"`
+	// ApprovedServers are model servers that chats and tasks may move to without
+	// asking the user, by address. It is not among the settings for tasks
+	// because it is about chats as well, and not in Tasks.AutoApprove because
+	// that lists kinds of change and this lists places.
+	ApprovedServers []string `json:"approved_servers"`
+	// WritePlugins is whether the model may write and change plugins, which only
+	// a profile can turn off.
+	WritePlugins bool `json:"-"`
+
+	shared *Config // as it was before a profile was applied; nil without profiles
 }
 
 // Values for Config.PluginMode.
@@ -216,10 +232,12 @@ type Model struct {
 	// until the server restarts. It needs API to be APIOllama. Empty leaves
 	// the server's default.
 	KeepAlive string `json:"keep_alive"`
-	// ContextTokens is the size of the model's context window as the server
-	// runs it. igor trims the conversation to stay inside it. It should match
-	// the server: too high and the server silently drops the oldest text,
-	// too low and igor forgets sooner than it needs to. 0 turns trimming off.
+	// ContextTokens is the size of the model's context window. igor trims the
+	// conversation to stay inside it. With APIOllama igor also tells the server
+	// to use this size. The other API has no way to say so, and it has to match
+	// what the server uses: too high and the server silently drops the oldest
+	// text, too low and igor forgets sooner than it needs to. 0 turns trimming
+	// off and leaves the size to the server.
 	ContextTokens int `json:"context_tokens"`
 }
 
@@ -275,7 +293,11 @@ type Change string
 // the version that was approved.
 const PluginChanges Change = "plugin_changes"
 
-var changes = []Change{PluginChanges}
+// ProfileChanges is the profile of a scheduled prompt going to another server or
+// model than when it was approved. Target says what counts.
+const ProfileChanges Change = "profile_changes"
+
+var changes = []Change{PluginChanges, ProfileChanges}
 
 // AutoApproves reports whether a kind of change is accepted without asking.
 func (t *Tasks) AutoApproves(kind Change) bool { return slices.Contains(t.AutoApprove, kind) }
@@ -298,6 +320,8 @@ func Default() Config {
 	return Config{
 		Home:       "./igor-home",
 		PluginMode: PluginsFull,
+
+		WritePlugins: true,
 		Model: Model{
 			API:       APIOpenAI,
 			BaseURL:   "http://localhost:11434/v1",
@@ -334,12 +358,19 @@ func Default() Config {
 
 // Load reads the config at path on top of the defaults. A missing file is not
 // an error: the defaults are returned and found is false.
-func Load(path string) (cfg Config, found bool, err error) {
+func Load(path string) (cfg Config, found bool, err error) { return LoadProfile(path, "") }
+
+// LoadProfile is Load with a profile to use in place of the one the file names.
+// It may be empty.
+func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	cfg = Default()
 
 	data, err := os.ReadFile(path)
 	if errors.Is(err, fs.ErrNotExist) {
-		return cfg, false, cfg.resolve(".", false)
+		if err := cfg.resolve(".", false); err != nil {
+			return cfg, false, err
+		}
+		return cfg, false, cfg.chooseProfile(profile, false)
 	}
 	if err != nil {
 		return cfg, false, err
@@ -356,13 +387,19 @@ func Load(path string) (cfg Config, found bool, err error) {
 	var present map[string]json.RawMessage
 	_ = json.Unmarshal(data, &present)
 	_, logDirSet := present["log_dir"]
+	var model map[string]json.RawMessage
+	_ = json.Unmarshal(present["model"], &model)
+	_, modelNamed := model["name"]
 
 	if err := cfg.resolve(filepath.Dir(path), logDirSet); err != nil {
 		return cfg, true, err
 	}
-	// Otherwise a plugin could turn it on.
-	if len(cfg.Tasks.AutoApprove) > 0 && inside(realPath(cfg.Workspace), realPath(path)) {
-		return cfg, true, fmt.Errorf("tasks.auto_approve cannot be used with a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	if err := cfg.chooseProfile(profile, modelNamed); err != nil {
+		return cfg, true, err
+	}
+	// Otherwise a plugin could turn them on.
+	if (len(cfg.Tasks.AutoApprove) > 0 || len(cfg.ApprovedServers) > 0) && inside(realPath(cfg.Workspace), realPath(path)) {
+		return cfg, true, fmt.Errorf("tasks.auto_approve and approved_servers cannot be used with a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
 	}
 	return cfg, true, nil
 }
@@ -423,12 +460,29 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	if err := c.Tasks.checkAutoApprove(); err != nil {
 		return err
 	}
+	if err := c.checkServers(); err != nil {
+		return err
+	}
 	if err := c.checkTools(); err != nil {
 		return err
 	}
 	if !logDirSet && c.LogDir == "" {
 		c.LogDir = filepath.Join(c.Home, "logs")
 	}
+	if c.LogDir == "" {
+		return nil
+	}
+	if c.LogDir, err = absolute(baseDir, c.LogDir); err != nil {
+		return err
+	}
+	if inside(c.Workspace, c.LogDir) {
+		return fmt.Errorf("log_dir %s is inside the workspace; plugins could read and change the logs there", c.LogDir)
+	}
+	return nil
+}
+
+// checkModel looks for mistakes in the model settings.
+func (c *Config) checkModel() error {
 	if t := c.Model.Temperature; t != nil && (*t < 0 || *t > 2) {
 		return fmt.Errorf("model.temperature must be between 0 and 2, got %v", *t)
 	}
@@ -466,15 +520,6 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	}
 	if c.Model.ContextTokens < 0 {
 		return fmt.Errorf("model.context_tokens must not be negative")
-	}
-	if c.LogDir == "" {
-		return nil
-	}
-	if c.LogDir, err = absolute(baseDir, c.LogDir); err != nil {
-		return err
-	}
-	if inside(c.Workspace, c.LogDir) {
-		return fmt.Errorf("log_dir %s is inside the workspace; plugins could read and change the logs there", c.LogDir)
 	}
 	return nil
 }

@@ -143,3 +143,26 @@ func TestOllamaSendsBatchAndKeepAlive(t *testing.T) {
 		t.Error("num_batch should be omitted when unset")
 	}
 }
+
+func TestOllamaIsToldTheContextSize(t *testing.T) {
+	for size, want := range map[int]any{16384: 16384.0, 0: nil} {
+		var raw map[string]any
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			json.NewDecoder(r.Body).Decode(&raw)
+			w.Write([]byte(`{"message":{"role":"assistant","content":"hi"},"done":true}`))
+		}))
+		client := FromConfig(config.Model{API: config.APIOllama, BaseURL: srv.URL, ContextTokens: size}, "")
+		if _, err := Chat(context.Background(), client, nil, nil, func(Delta) {}); err != nil {
+			t.Error(err)
+		}
+		srv.Close()
+		if got := raw["options"].(map[string]any)["num_ctx"]; got != want {
+			t.Errorf("context_tokens %d was sent as %v", size, got)
+		}
+	}
+	// The other API has no field for it.
+	body, _ := json.Marshal(FromConfig(config.Model{API: config.APIOpenAI, ContextTokens: 16384}, "").(*OpenAI).request(nil, nil))
+	if strings.Contains(string(body), "16384") {
+		t.Errorf("sent %s", body)
+	}
+}

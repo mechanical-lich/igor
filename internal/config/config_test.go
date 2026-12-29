@@ -240,7 +240,7 @@ func TestAutoApprove(t *testing.T) {
 	}
 	for _, bad := range []string{`["plugin_change"]`, `["plugin_changes", "all"]`, `[""]`} {
 		_, _, err := Load(write(t, `{"tasks": {"auto_approve": `+bad+`}}`))
-		if err == nil || !strings.Contains(err.Error(), `it can hold: "plugin_changes"`) {
+		if err == nil || !strings.Contains(err.Error(), `it can hold: "plugin_changes", "profile_changes"`) {
 			t.Errorf("%s: %v", bad, err)
 		}
 	}

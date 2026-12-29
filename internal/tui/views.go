@@ -81,7 +81,7 @@ func (m *model) rows(w int) []row {
 			}
 			does := ""
 			if s.Kind == tasks.KindPrompt {
-				does = " · asks the model"
+				does = " · " + asks(&s.Work)
 			}
 			lines := []string{oneLine(s.Name())}
 			lines = append(lines, wrap(s.InWords()+does+" · "+next+" · "+runs, w-2)...)
@@ -96,7 +96,11 @@ func (m *model) rows(w int) []row {
 				}
 			}
 			if a := s.Accepted; a != nil {
-				lines = append(lines, wrap("Its plugin was changed, and accepted automatically on "+m.app.ShowTime(a.At)+". Enter shows what is different. r lets you approve it yourself, or put the old version back.", w-2)...)
+				if a.Was != nil {
+					lines = append(lines, wrap("Its model profile was changed, and that was accepted automatically on "+m.app.ShowTime(a.At)+". Enter shows how. r lets you approve it yourself, and p choose another.", w-2)...)
+				} else {
+					lines = append(lines, wrap("Its plugin was changed, and accepted automatically on "+m.app.ShowTime(a.At)+". Enter shows what is different. r lets you approve it yourself, or put the old version back.", w-2)...)
+				}
 			}
 			rows = append(rows, row{id: s.ID, lines: append(lines, "")})
 		}
@@ -105,7 +109,7 @@ func (m *model) rows(w int) []row {
 			lines := []string{oneLine(t.Name())}
 			does := ""
 			if t.Kind == tasks.KindPrompt {
-				does = " · asks the model"
+				does = " · " + asks(&t.Work)
 			}
 			lines = append(lines, wrap(m.app.DueText(t)+does, w-2)...)
 			rows = append(rows, row{id: t.ID, lines: append(lines, "")})
@@ -131,6 +135,14 @@ func (m *model) rows(w int) []row {
 		}
 	}
 	return rows
+}
+
+// asks says which model a prompt goes to.
+func asks(w *tasks.Work) string {
+	if w.Profile == nil {
+		return "asks the model"
+	}
+	return "asks the model, profile " + oneLine(w.Profile.Profile)
 }
 
 // oneOffs returns the tasks waiting for their moment, the first to be set first.
@@ -257,6 +269,10 @@ func (m *model) listKey(msg tea.KeyPressMsg) tea.Cmd {
 		default:
 			m.cancel(id)
 		}
+	case "p":
+		if m.view == viewTasks || m.view == viewSchedules {
+			m.chooseTaskProfile(id)
+		}
 	case "r":
 		if isSchedule(id) {
 			return m.resume(id)
@@ -290,6 +306,8 @@ func (m *model) detailKey(key string) tea.Cmd {
 		if isSchedule(m.detailID) {
 			return m.resume(m.detailID)
 		}
+	case "p":
+		m.chooseTaskProfile(m.detailID)
 	default:
 		m.detailTop = m.page(key, m.detailTop, len(wrapIndented(clean(m.detail), m.mainWidth())))
 	}
@@ -675,18 +693,21 @@ func (m *model) hints() string {
 		hint = "Up/Down choose a step  Enter opens it  a opens all  Esc back to typing"
 	case m.view == viewChat:
 		hint = "Enter sends  Ctrl-N new chat  Ctrl-J new line  Ctrl-O steps  Tab views  F1 keys"
+		if len(m.session.Config().Profiles) > 0 {
+			hint = "Enter sends  Ctrl-N new chat  Ctrl-P model  Ctrl-O steps  Tab views  F1 keys"
+		}
 	case m.view == viewChats:
 		hint = "Type to find  Enter opens  Ctrl-N new chat  Ctrl-X deletes  F1 keys"
 	case isSchedule(m.detailID):
-		hint = "Up/Down scroll  r resumes  x removes  Esc back  F1 keys"
+		hint = "Up/Down scroll  r resumes  p model  x removes  Esc back  F1 keys"
 	case m.detailID != "":
 		hint = "Up/Down scroll  Esc back  Tab views  F1 keys"
 	case m.view == viewInbox:
 		hint = "Enter shows all of it  Tab views  F1 keys"
 	case m.view == viewTasks:
-		hint = "Enter shows it  x cancels  Tab views  F1 keys"
+		hint = "Enter shows it  p model  x cancels  Tab views  F1 keys"
 	case m.view == viewSchedules:
-		hint = "Enter shows it  r resumes  x removes  Tab views  F1 keys"
+		hint = "Enter shows it  r resumes  p model  x removes  Tab views  F1 keys"
 	case m.view == viewNotes:
 		hint = "x deletes  Tab views  F1 keys"
 	}
@@ -699,7 +720,7 @@ func (m *model) hints() string {
 // status is the bottom line: the model, how full its memory is, and whether
 // igor-server is there.
 func (m *model) status() string {
-	cfg := m.app.Config()
+	cfg := m.session.Config()
 	used, window := m.session.ContextUse(), cfg.Model.ContextTokens
 	context := fmt.Sprintf("context about %s", thousands(used))
 	if window > 0 {
@@ -712,7 +733,11 @@ func (m *model) status() string {
 	if m.latest == 0 {
 		state = ""
 	}
-	name := ansi.Truncate(oneLine(cfg.Model.Name), max(8, m.width-len(context)-len(state)-8), "…")
+	using := oneLine(cfg.Model.Name)
+	if cfg.Profile != "" {
+		using = cfg.Profile + ": " + using
+	}
+	name := ansi.Truncate(using, max(8, m.width-len(context)-len(state)-8), "…")
 	return " " + name + " | " + context + " | " + state
 }
 
@@ -729,6 +754,7 @@ func (m *model) drawHelp(w int) []string {
 		{"Tab, Shift-Tab", "next or previous view"},
 		{"Esc", "back; in the chat, stop igor"},
 		{"Ctrl-N", "new chat"},
+		{"Ctrl-P", "change this chat's model profile"},
 		{"Ctrl-C", "stop igor; twice when idle, quit"},
 		{"Ctrl-D", "quit, if nothing is typed"},
 		{"", "Chat"},
@@ -743,6 +769,7 @@ func (m *model) drawHelp(w int) []string {
 		{"x", "delete, cancel or remove"},
 		{"Ctrl-X", "the same; in Chats, x is for finding"},
 		{"r", "resume a schedule"},
+		{"p", "change the model profile of a prompt"},
 	}
 	var lines []string
 	for _, k := range keys {

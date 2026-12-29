@@ -239,3 +239,44 @@ func TestChangesAreRecognisedUnderAnyName(t *testing.T) {
 		t.Errorf("nothing was written, but it reported %q", changed)
 	}
 }
+
+func TestAProtectedFolderCanOnlyBeRead(t *testing.T) {
+	cfg := config.Default()
+	cfg.Workspace = t.TempDir()
+	sb, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Close()
+	f := funcs{}
+	sb.registerFiles(f)
+	sb.Protect("plugins")
+	refused := func(fn string, args ...any) {
+		t.Helper()
+		if _, err := f[fn](args...); err == nil || !strings.Contains(err.Error(), "nothing in plugins may be changed") {
+			t.Errorf("%s %v: %v", fn, args[0], err)
+		}
+	}
+	refused("file_write", "plugins/a.bas", "x") // before the folder is there too
+	if err := sb.WriteFile("plugins/lib/a.bas", "mine"); err != nil {
+		t.Fatalf("igor itself may write: %v", err)
+	}
+	os.Symlink("plugins", filepath.Join(cfg.Workspace, "way"))
+	os.Symlink("plugins/lib/a.bas", filepath.Join(cfg.Workspace, "link.txt"))
+	for _, p := range []string{"plugins/lib/a.bas", "/plugins/b.bas", "x/../plugins/b.txt", "PLUGINS/b.bas", "way/b.bas", "link.txt", "plugins/new/b.bas"} {
+		refused("file_write", p, "x")
+		refused("file_append", p, "x")
+	}
+	refused("file_delete", "plugins/lib/a.bas")
+	refused("file_delete", "plugins")
+	refused("dir_create", "plugins/more")
+
+	if got, err := f["file_read"]("plugins/lib/a.bas"); err != nil || got != "mine" {
+		t.Errorf("reading: %v, %v", got, err)
+	}
+	for _, p := range []string{"story.txt", "plugins.txt", "pluginsx/a.bas", "notes/plugins/a.txt"} {
+		if _, err := f["file_write"](p, "x"); err != nil {
+			t.Errorf("%s is not in the folder: %v", p, err)
+		}
+	}
+}

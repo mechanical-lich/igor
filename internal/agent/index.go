@@ -84,8 +84,19 @@ type toldPlugin struct{ file, args string }
 // config.PluginsIndex. Call it before the first Send.
 func (a *Agent) SetPluginMode(mode string) {
 	a.index = pluginIndex{on: mode == config.PluginsIndex}
-	a.base = systemPrompt(a.plugins, a.index.on)
+	a.base = systemPrompt(a.plugins, a.index.on, !a.noWriting)
 	a.index = a.freshIndex()
+	a.messages = a.withInstructions(a.index)
+	a.toolChars = 0
+}
+
+// SetWritePlugins says whether the model may write plugins, which an agent
+// starts with. If not, its instructions leave out how to, which is most of them.
+// This is only about what it is told: the sandbox is what stops it. Call it
+// before SetPluginMode and UseTasks.
+func (a *Agent) SetWritePlugins(may bool) {
+	a.noWriting = !may
+	a.base = systemPrompt(a.plugins, a.index.on, may)
 	a.messages = a.withInstructions(a.index)
 	a.toolChars = 0
 }

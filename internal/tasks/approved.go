@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/plugin"
 )
 
@@ -170,6 +171,10 @@ type Accepted struct {
 	Yours   string    `json:"yours"`
 	At      time.Time `json:"at"`      // when the latest version was accepted
 	Changes []Change  `json:"changes"` // from Yours to that
+	// Was is set in place of Yours if it was the profile of a prompt that
+	// changed, and ProfileChanges says how, from Was to what is used now.
+	Was            *config.Target `json:"was,omitempty"`
+	ProfileChanges []string       `json:"profile_changes,omitempty"`
 }
 
 // Yours is the fingerprint of the version that the user approved, which may not
@@ -183,6 +188,9 @@ func (s *Schedule) Yours() string {
 
 // AcceptedText says that a plugin was accepted automatically, and what changed.
 func (s *Store) AcceptedText(a *Accepted) string {
+	if a.Was != nil {
+		return "its model profile was changed, and that was accepted automatically on " + s.Show(a.At) + ". " + OneLine(strings.Join(a.ProfileChanges, "; "), 500) + "."
+	}
 	return strings.TrimSpace("its plugin was changed, and the new version was accepted automatically on " + s.Show(a.At) + ". " + s.Changes(a.Changes))
 }
 

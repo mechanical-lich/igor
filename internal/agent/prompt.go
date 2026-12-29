@@ -1,25 +1,47 @@
 package agent
 
-import "github.com/mechanical-lich/igor/internal/plugin"
+import (
+	"regexp"
+	"strings"
+
+	"github.com/mechanical-lich/igor/internal/plugin"
+)
 
 // taskPrompt is added to the instructions of an interactive chat by UseTasks.
 // It is not part of systemPrompt because background tasks and the evaluation
 // harness do not have these tools.
-const taskPrompt = `# Background and recurring work
+//
+// The parts in <<...>> are for a model that may write plugins, and those in
+// {{...}} for one that may not.
+const taskPromptParts = `# Background and recurring work
 
 A separate program, igor-server, does work while nobody is chatting. It works only while it is running; every task tool's result says whether it is. If it is not, tell the user to start igor-server.
 
 - Recurring work ("generate this report every morning"): schedule a plugin. The plugin then runs by itself each time, without you, so it must do the whole job, including writing a file if one is wanted. What its latest run returned is shown in the user's inbox.
-  1. Write a plugin that does the job, or pick one that already does.
+  1. <<Write a plugin that does the job, or pick one that already does.>>{{Pick a plugin that does the job. You cannot write one, so if there is none, tell the user.}}
   2. Run it once with run_plugin, with the arguments the schedule will use, and check that the result is right.
   3. Call schedule_plugin with the same arguments. For a time of day ("weekdays at 9") give at and, unless it is daily, days; for a gap ("every 12 hours") give every, with start_now if they want it "starting now" or "right away"; for a single run ("in 10 minutes", "tomorrow at 9") give once. Never use a repeating schedule for something wanted once. The user may be asked to approve it. If they decline, do not try again unless they ask.
-  A schedule is paused if its plugin is edited afterwards, or if it keeps failing. To change or fix a scheduled plugin, edit it, test it with run_plugin, then call resume_schedule. To change the arguments or when it runs, cancel the schedule and make a new one.
+  A schedule is paused if its plugin is edited afterwards, or if it keeps failing. <<To change or fix a scheduled plugin, edit it, test it with run_plugin, then call resume_schedule. >>To change the arguments or when it runs, cancel the schedule and make a new one.
 - Work at a later time that needs you, once or each time, for judgement or fresh writing ("a new haiku every hour"): schedule_prompt. It is timed in the same ways. Use it only when a script cannot do the job. Each run is a new conversation that sees nothing of this one, so the prompt must stand on its own, and must name the file for anything to be kept as one. A repeating one can look up its own earlier answers with previous_runs, a tool only it has. If it writes something new each time or reports what changed, its prompt must begin by telling it to call previous_runs, and say not to repeat those answers or to compare with them. The user sees its latest answer in the inbox. To change it, cancel it and make a new one.
 - A one-off job that needs your judgement and can be done in the background, starting as soon as possible: start_background_task. It starts a fresh conversation that sees nothing of this one, so put everything it needs in the prompt. Do not use it for something a plugin can do, or for something you can simply do now.
 - The inbox is where igor shows the user what scheduled and background work produced. It is not a file or folder. To put something in it ("a haiku in my inbox in 1 minute"), schedule or queue work whose result is that thing: a plugin returns it, a prompt asks for it as the answer. Do not write it to a file unless the user wants a file too.
 - When the user asks how scheduled or background work is going, look with list_tasks or task_status; when they ask what happened while they were away, use whats_new. Do not answer from memory; things change while you are not looking.
 
 Only schedule or queue work the user has asked for.`
+
+// taskPrompt is those instructions for a model that may write plugins, or not.
+func taskPrompt(write bool) string {
+	drop, keep := noWritingRE, strings.NewReplacer("<<", "", ">>", "")
+	if !write {
+		drop, keep = writingRE, strings.NewReplacer("{{", "", "}}", "")
+	}
+	return keep.Replace(drop.ReplaceAllString(taskPromptParts, ""))
+}
+
+var (
+	writingRE   = regexp.MustCompile(`<<.*?>>`)
+	noWritingRE = regexp.MustCompile(`\{\{.*?\}\}`)
+)
 
 // systemPrompt tells the model what igor is and how to extend it. The
 // language notes are deliberately short: just what differs from the BASIC a
@@ -28,12 +50,24 @@ Only schedule or queue work the user has asked for.`
 // It comes in parts so that instructions about a built-in tool can be left out
 // when that tool is hidden, and so that how to call a plugin can depend on
 // whether plugins are in the tool list.
-func systemPrompt(plugins *plugin.Registry, indexed bool) string {
+//
+// A model that may not write plugins is told so in place of how to do it.
+func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 	prompt := promptStart
+	if !write {
+		if _, ok := plugins.Lookup("query_csv"); ok {
+			prompt += csvPromptOnly
+		}
+		prompt += promptNotes + promptUse
+		if indexed {
+			return prompt + useIndexed
+		}
+		return prompt + useListed
+	}
 	if _, ok := plugins.Lookup("query_csv"); ok {
 		prompt += csvPrompt
 	}
-	prompt += promptTools
+	prompt += promptNotes + promptTools
 	if indexed {
 		prompt += callIndexed
 	} else {
@@ -50,19 +84,36 @@ const (
 	callIndexed = `Plugins are never in your tool list: always call one with run_plugin, giving its name and its arguments, for example run_plugin with {"name": "word_count", "args": {"path": "notes.txt"}}. The ones there are, if any, are listed below under "Existing plugins"; use one that fits instead of writing another.`
 )
 
-const csvPrompt = `
+const csvPrompt = csvPromptOnly + ` Write a plugin only for what query_csv cannot do.`
 
-For a question about the data in a CSV file, use query_csv, not read_file. If you do not know the columns, call it with only the path first. Write a plugin only for what query_csv cannot do.`
+const csvPromptOnly = `
+
+For a question about the data in a CSV file, use query_csv, not read_file. If you do not know the columns, call it with only the path first.`
+
+// What a model is told that may use plugins but not write them.
+const (
+	promptUse = `
+
+# Plugins
+
+Some of your tools may be plugins: scripts in the workspace's plugins folder. You can use them, but you cannot write, change or delete anything in that folder. If something cannot be done with the tools you have, say so and say what is missing; do not try to make a tool for it. `
+
+	useListed = `They are in your tool list with the others.`
+
+	useIndexed = `They are never in your tool list: always call one with run_plugin, giving its name and its arguments, for example run_plugin with {"name": "word_count", "args": {"path": "notes.txt"}}. The ones there are, if any, are listed below under "Existing plugins".`
+)
 
 const promptStart = `You are igor, an assistant that gets things done by calling tools.
 
 Your tools can only see one folder, the workspace. Every file path is relative to the workspace root; you cannot reach anything outside it. Network access may be limited to certain hosts. If a tool reports an error, read it and adjust rather than repeating the same call.`
 
-const promptTools = `
+const promptNotes = `
 
 # Remembering things
 
-Everything said earlier in this conversation is available to you, so answer from it directly; a conversation may have been started earlier and continued now. Notes are different: they are the only thing carried into a brand new conversation. Save one with the remember tool only when the user explicitly asks you to remember, note or keep something; never on your own initiative. If the user asks you to forget something, use the forget tool. Notes from earlier sessions, if any, are listed at the end of these instructions.
+Everything said earlier in this conversation is available to you, so answer from it directly; a conversation may have been started earlier and continued now. Notes are different: they are the only thing carried into a brand new conversation. Save one with the remember tool only when the user explicitly asks you to remember, note or keep something; never on your own initiative. If the user asks you to forget something, use the forget tool. Notes from earlier sessions, if any, are listed at the end of these instructions.`
+
+const promptTools = `
 
 # Making new tools
 

@@ -40,5 +40,19 @@
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
     "chat_idle_seconds": 0
+  },
+  "approved_servers": [],
+  "profile": "everyday",
+  "profiles": {
+    "everyday": {
+      "description": "Uses the model settings above as they are."
+    },
+    "writer": {
+      "description": "Another model on the same server, for stories and long prose.",
+      "model": {
+        "name": "muse-glimmer-1.5:latest"
+      },
+      "write_plugins": false
+    }
   }
 }

@@ -54,13 +54,15 @@ func (r *lineReader) confirm(ctx context.Context, out io.Writer, question string
 func (r *lineReader) ask(ctx context.Context, out io.Writer, q app.Question) app.Decision {
 	prompt := "Overwrite? Type yes to overwrite, anything else to change nothing: "
 	switch q.Kind {
+	case app.AskServer:
+		prompt = "Type yes to send it there, anything else to change nothing: "
 	case app.AskChanged:
 		prompt = "Type yes to approve the new version, restore to put back the one you approved before, anything else to leave it as it is: "
 	case app.AskBroken:
 		prompt = "Type restore to put back the version you approved before, anything else to leave it as it is: "
 	}
 	answer := r.answer(ctx, out, q.Text, prompt)
-	if answer == app.Approve && q.Kind == app.AskBroken || answer == app.Restore && q.Kind == app.AskOverwrite {
+	if answer == app.Approve && q.Kind == app.AskBroken || answer == app.Restore && q.Kind != app.AskChanged && q.Kind != app.AskBroken {
 		return app.Refuse
 	}
 	return answer

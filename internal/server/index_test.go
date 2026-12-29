@@ -72,3 +72,17 @@ func TestScheduleOfADisabledToolSaysWhy(t *testing.T) {
 		t.Errorf("%+v, %v", saved, err)
 	}
 }
+
+func TestPromptTasksHonourWritePlugins(t *testing.T) {
+	r := newRig(t, func(c *config.Config) { c.WritePlugins = false })
+	r.model = &scriptedModel{replies: []llm.Message{
+		call("write_file", map[string]any{"path": "plugins/tick.bas", "content": tick}),
+		call("write_file", map[string]any{"path": "story.txt", "content": "Once"}),
+		say("done"),
+	}}
+	r.enqueue(promptWork("x"))
+	r.settle()
+	if r.read("plugins/tick.bas") != "" || r.read("story.txt") != "Once" || !strings.Contains(r.model.system, "you cannot write, change or delete") {
+		t.Errorf("plugin %q, story %q", r.read("plugins/tick.bas"), r.read("story.txt"))
+	}
+}

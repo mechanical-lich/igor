@@ -82,10 +82,10 @@ func write(t *testing.T, path, text string) {
 	}
 }
 
-func openApp(t *testing.T, steps ...any) (*app.App, string) {
+func openApp(t *testing.T, settings string, steps ...any) (*app.App, string) {
 	t.Helper()
 	dir := t.TempDir()
-	write(t, filepath.Join(dir, "igor.json"), `{"home": "home", "model": {"name": "test-model"}}`)
+	write(t, filepath.Join(dir, "igor.json"), `{"home": "home", `+settings+`}`)
 	a, err := app.Open(filepath.Join(dir, "igor.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,14 @@ func openApp(t *testing.T, steps ...any) (*app.App, string) {
 // first.
 func start(t *testing.T, prepare func(s *screen), steps ...any) *screen {
 	t.Helper()
-	a, home := openApp(t, steps...)
+	return startWith(t, plainSettings, prepare, steps...)
+}
+
+const plainSettings = `"model": {"name": "test-model"}`
+
+func startWith(t *testing.T, settings string, prepare func(s *screen), steps ...any) *screen {
+	t.Helper()
+	a, home := openApp(t, settings, steps...)
 	s := &screen{t: t, home: home, app: a, msgs: make(chan tea.Msg, 1000), store: tasks.Open(filepath.Join(home, "tasks"))}
 	if prepare != nil {
 		prepare(s)
@@ -338,7 +345,7 @@ func TestStoppingATurnAndQuitting(t *testing.T) {
 // The whole program, with a turn in progress when it is told to quit.
 func TestQuittingDuringATurn(t *testing.T) {
 	t.Parallel()
-	a, home := openApp(t, "first answer", "hang")
+	a, home := openApp(t, plainSettings, "first answer", "hang")
 	session, err := a.NewChat()
 	if err != nil {
 		t.Fatal(err)
@@ -576,6 +583,56 @@ func TestTwoTasksRunningAndOneHeldBack(t *testing.T) {
 	s.inOrder("> held back", "Sales report", "running", "Fetch prices", "running", "Improve report")
 	s.press("enter")
 	s.shows("Held back: its plugin was being changed by task t-1")
+}
+
+func TestChoosingAProfile(t *testing.T) {
+	t.Parallel()
+	var sch *tasks.Schedule
+	s := startWith(t, `"profile": "one", "model": {"base_url": "http://near:1"}, "profiles": {
+		"one": {"model": {"name": "m1"}, "description": "Everyday."}, "two": {"model": {"name": "m2"}},
+		"zfar": {"model": {"name": "m3", "base_url": "https://far.example"}}}`, func(s *screen) {
+		cfg := s.app.Config()
+		sch, _ = s.store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Haiku", Prompt: "x", Profile: cfg.Target()}, tasks.Timing{Every: "1h"}, version(""), 5)
+	}, "first", "second")
+	s.shows("one: m1")
+	s.write("hello")
+	s.press("enter")
+	s.shows("first")
+	s.idle()
+
+	s.press("ctrl+p")
+	s.inOrder("Which model should this chat use?", "> one (now)", "m1 at http://near:1", "Everyday.", "two", "zfar", "asks first")
+	s.press("esc")
+	if s.m.dialog != nil || s.m.session.Config().Profile != "one" {
+		t.Error("Esc should change nothing")
+	}
+	s.press("ctrl+p", "down", "enter")
+	s.shows("Now using profile two")
+	s.shows("two: m2")
+
+	s.press("ctrl+p", "down", "enter")
+	s.shows("Send this to another server?")
+	s.shows("far.example")
+	s.press("esc")
+	s.shows("the profile was not changed")
+	s.shows("two: m2")
+	s.press("ctrl+p", "down", "enter")
+	s.shows("Send this to another server?")
+	s.press("pgdown", "pgdown")
+	s.write("yes")
+	s.press("enter")
+	s.shows("zfar: m3")
+
+	s.open(viewSchedules)
+	s.shows("asks the model, profile one")
+	s.press("p")
+	s.inOrder("Which model should this schedule use?", "> one (now)")
+	s.press("down", "enter")
+	s.shows("now runs on the profile two")
+	s.shows("asks the model, profile two")
+	if got, _ := s.store.Schedule(sch.ID); got.Profile.Profile != "two" {
+		t.Errorf("saved %+v", got.Profile)
+	}
 }
 
 func TestSchedulesView(t *testing.T) {

@@ -24,10 +24,71 @@ type dialog struct {
 	typed    string
 	ctx      context.Context // for an approval: whether the answer is still wanted
 
+	// options are for a dialog that has the user choose one, in place of a
+	// question. pick is called with its value.
+	options []option
+	at      int
+	pick    func(value string) tea.Cmd
+
 	top int
 	// read is set once the end of the body has been on the screen.
 	read bool
 	hint string
+}
+
+// option is one thing to choose. The first line is its name.
+type option struct {
+	value string
+	lines []string
+}
+
+// optionKey handles a key in a dialog with options.
+func (m *model) optionKey(key string) tea.Cmd {
+	d := m.dialog
+	switch key {
+	case "up", "k":
+		d.at = max(0, d.at-1)
+	case "down", "j":
+		d.at = min(len(d.options)-1, d.at+1)
+	case "enter":
+		m.dialog = nil
+		cmd := d.pick(d.options[d.at].value)
+		m.nextDialog()
+		return cmd
+	}
+	return nil
+}
+
+// optionLines lays the options out, and says which lines the chosen one takes.
+func (m *model) optionLines(w int) (lines []string, from, to int) {
+	d := m.dialog
+	for i, o := range d.options {
+		if i == d.at {
+			from = len(lines)
+		}
+		for k, text := range o.lines {
+			indent := "    "
+			if k == 0 {
+				if indent = "  "; i == d.at {
+					indent = "> "
+				}
+			}
+			for n, line := range wrap(clean(text), w-len(indent)) {
+				if n > 0 {
+					indent = "    "
+				}
+				line = indent + line
+				if i == d.at && k == 0 {
+					line = chosen.Render(line)
+				}
+				lines = append(lines, line)
+			}
+		}
+		if i == d.at {
+			to = len(lines)
+		}
+	}
+	return lines, from, to
 }
 
 // question is an approval on its way from the goroutine that needs it.
@@ -56,6 +117,8 @@ func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error
 		title = "Put the approved version back?"
 	case app.AskOverwrite:
 		title = "Overwrite these files?"
+	case app.AskServer:
+		title = "Send this to another server?"
 	}
 	return a.put(question{ctx: ctx, title: title, q: q}), nil
 }
@@ -98,6 +161,8 @@ func (m *model) ask(q question) {
 	case d.kind == app.AskBroken:
 		d.yes, d.restore = nil, restore
 		d.prompts = []string{"Type restore and press Enter to do so. Esc leaves it: ", "restore + Enter, or Esc: ", "Answer: "}
+	case d.kind == app.AskServer:
+		d.prompts = []string{"Type yes and press Enter to send it. Esc changes nothing: ", "yes + Enter sends it, Esc does not: ", "Send it? "}
 	case d.kind == app.AskOverwrite:
 		d.prompts = []string{"Type yes and press Enter to overwrite. Esc changes nothing: ", "yes + Enter overwrites, Esc does not: ", "Overwrite? "}
 	}
@@ -148,6 +213,9 @@ func (m *model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	if m.tooSmall() {
 		return nil // the question cannot be seen
+	}
+	if d.options != nil {
+		return m.optionKey(key)
 	}
 	lines, visible := m.dialogBody()
 	last := max(0, len(lines)-visible)
@@ -225,6 +293,14 @@ func (m *model) drawDialog() (box []string, x, y int) {
 	w := m.dialogWidth()
 	lines, visible := m.dialogBody()
 	top := min(d.top, max(0, len(lines)-visible))
+	if d.options != nil {
+		var from, to int
+		lines, from, to = m.optionLines(w - 4)
+		if d.top = min(d.top, from); to > d.top+visible {
+			d.top = to - visible
+		}
+		top = min(d.top, max(0, len(lines)-visible))
+	}
 	end := min(len(lines), top+visible)
 
 	row := func(s string) string { return "│ " + fit(s, w-4) + " │" }
@@ -234,7 +310,11 @@ func (m *model) drawDialog() (box []string, x, y int) {
 		box = append(box, row(line))
 	}
 	more := ""
-	if end < len(lines) {
+	if d.options != nil {
+		if end < len(lines) || top > 0 {
+			more = faint.Render("There are more. Up and Down show them.")
+		}
+	} else if end < len(lines) {
 		more = warning.Render(plural(len(lines)-end, "more line", "more lines") + " below. Page Down shows them.")
 	} else if top > 0 {
 		more = faint.Render("Page Up goes back.")
@@ -253,6 +333,8 @@ func (m *model) drawDialog() (box []string, x, y int) {
 		}
 		box = append(box, row(prompt+d.typed))
 		x, y = 2+len(prompt)+len([]rune(d.typed)), len(box)-1
+	} else if d.options != nil {
+		box = append(box, row("Enter chooses    Esc changes nothing"))
 	} else {
 		box = append(box, row("y = yes    n or Esc = no"))
 	}

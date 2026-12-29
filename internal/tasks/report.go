@@ -32,7 +32,7 @@ func (s *Store) Listing() string {
 			if last == "" {
 				last = "-"
 			}
-			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, OneLine(string(sch.Kind), 10), sch.InWords(), next, sch.Runs, last, OneLine(sch.Name(), 60))
+			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, sch.kindText(), sch.InWords(), next, sch.Runs, last, OneLine(sch.Name(), 60))
 		}
 		w.Flush()
 		for _, sch := range schedules {
@@ -76,7 +76,7 @@ func (s *Store) Listing() string {
 		if t.HeldBack() {
 			outcome, width = "held back: "+t.Held, 160
 		}
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.Kind,
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.kindText(),
 			OneLine(t.Name(), 40), OneLine(outcome, width))
 	}
 	w.Flush()
@@ -139,6 +139,15 @@ func (s *Store) NextRunText(sch *Schedule) string {
 	return s.Show(next)
 }
 
+// kindText is the kind for a list, with the profile if there is one.
+func (w *Work) kindText() string {
+	kind := OneLine(string(w.Kind), 10)
+	if w.Kind == KindPrompt && w.Profile != nil {
+		kind += " (" + OneLine(w.Profile.Profile, 64) + ")"
+	}
+	return kind
+}
+
 func (w *Work) details(b *strings.Builder) {
 	if w.Title != "" {
 		line(b, "Title", "%s", OneLine(w.Title, 200))
@@ -148,6 +157,9 @@ func (w *Work) details(b *strings.Builder) {
 		line(b, "Arguments", "%s", w.ArgsText())
 	} else {
 		line(b, "Prompt", "%s", w.Prompt)
+		if w.Profile != nil {
+			line(b, "Profile", "%s", OneLine(w.Profile.Describe(), 300))
+		}
 	}
 }
 

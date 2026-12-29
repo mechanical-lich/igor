@@ -23,6 +23,9 @@ type Ollama struct {
 	TopP            *float64
 	DraftNumPredict *int
 	NumBatch        *int
+	// ContextTokens is the size of context window to run the model with; 0
+	// leaves the server's default.
+	ContextTokens int
 	// KeepAlive is a duration such as "30m", "0" or "-1"; empty leaves the
 	// server's default.
 	KeepAlive string
@@ -45,6 +48,7 @@ type ollamaOptions struct {
 	TopP            *float64 `json:"top_p,omitempty"`
 	DraftNumPredict *int     `json:"draft_num_predict,omitempty"`
 	NumBatch        *int     `json:"num_batch,omitempty"`
+	NumCtx          int      `json:"num_ctx,omitempty"`
 }
 
 type ollamaMessage struct {
@@ -85,7 +89,7 @@ func (c *Ollama) request(messages []Message, tools []ToolDef) ollamaRequest {
 		Model:    c.Model,
 		Messages: toOllama(messages),
 		Tools:    tools,
-		Options:  ollamaOptions{Temperature: c.Temperature, TopP: c.TopP, DraftNumPredict: c.DraftNumPredict, NumBatch: c.NumBatch},
+		Options:  ollamaOptions{Temperature: c.Temperature, TopP: c.TopP, DraftNumPredict: c.DraftNumPredict, NumBatch: c.NumBatch, NumCtx: c.ContextTokens},
 	}
 	// Ollama rejects "0" and "-1" as text; without a unit they must be numbers.
 	if n, err := strconv.Atoi(c.KeepAlive); err == nil {

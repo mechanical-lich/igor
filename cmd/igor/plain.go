@@ -130,11 +130,14 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 		return err
 	}
 
-	cfg := a.Config()
+	cfg := session.Config()
 	if !a.ConfigFound() {
 		fmt.Fprintf(os.Stderr, "No %s found; using defaults.\n", configPath)
 	}
-	fmt.Fprintf(os.Stderr, "igor: model %s at %s, workspace %s\n", cfg.Model.Name, cfg.Model.BaseURL, cfg.Workspace)
+	fmt.Fprintf(os.Stderr, "igor: %s, workspace %s\n", cfg.Using(), cfg.Workspace)
+	if note := session.Note(); note != "" {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	if logPath != "" {
 		fmt.Fprintln(os.Stderr, "Session log:", logPath)
 	}
@@ -148,6 +151,9 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 		fmt.Fprintf(os.Stderr, "New chat %s. Continue it later with: igor -resume\n", session.ID())
 	}
 	fmt.Fprintln(os.Stderr, "Type a message. Ctrl-C stops the current turn; Ctrl-D quits.")
+	if len(cfg.Profiles) > 0 {
+		fmt.Fprintln(os.Stderr, "/profile lists the model profiles, and /profile <name> changes to another.")
+	}
 	greetWithInbox(os.Stderr, a)
 
 	input := readLines(os.Stdin)
@@ -166,6 +172,11 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 
 		// Ctrl-C cancels this turn only, then the chat carries on.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		if words := strings.Fields(line); words[0] == "/profile" && len(words) <= 2 {
+			changeProfile(ctx, os.Stderr, session, words[1:])
+			stop()
+			continue
+		}
 		answer, err := session.Send(ctx, line, progress.print)
 		progress.endLine()
 		stop()
@@ -176,6 +187,32 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 			fmt.Fprintln(os.Stderr, "error:", err)
 		default:
 			fmt.Println(answer)
+		}
+	}
+}
+
+// changeProfile carries out /profile.
+func changeProfile(ctx context.Context, out io.Writer, session *app.Session, name []string) {
+	if len(name) == 1 {
+		said, err := session.SetProfile(ctx, name[0])
+		if err != nil {
+			said = "error: " + err.Error()
+		}
+		fmt.Fprintln(out, said)
+		return
+	}
+	choices := session.Profiles()
+	if len(choices) == 0 {
+		fmt.Fprintln(out, "There are no profiles in the config.")
+	}
+	for _, c := range choices {
+		mark := " "
+		if c.Name == session.Config().Profile {
+			mark = "*"
+		}
+		fmt.Fprintf(out, "%s %s: %s at %s\n", mark, c.Name, oneLine(c.Model, 100), c.Server)
+		if c.Description != "" {
+			fmt.Fprintf(out, "    %s\n", oneLine(c.Description, 300))
 		}
 	}
 }

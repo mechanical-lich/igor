@@ -29,6 +29,10 @@ type Chat struct {
 	Started time.Time `json:"started"`
 	Updated time.Time `json:"updated"`
 	Model   string    `json:"model"`
+	// Profile is the model profile the chat used last, and Server the address
+	// of the model server that has been sent the conversation.
+	Profile string `json:"profile,omitempty"`
+	Server  string `json:"server,omitempty"`
 	// Title is the start of the first thing the user said.
 	Title    string        `json:"title"`
 	Messages []llm.Message `json:"messages"`

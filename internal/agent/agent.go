@@ -62,6 +62,8 @@ type Agent struct {
 	base     string
 	sections []string
 	index    pluginIndex
+	// noWriting is set if the model may not write plugins.
+	noWriting bool
 
 	// turnTools is the tool list sent to the model for the whole of the
 	// current turn. See Send for why it is not refreshed between steps.
@@ -172,7 +174,7 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 	plugins.Reserve(RunPluginTool)
 	// In both modes, so that switching does not stop a plugin from loading.
 	plugins.Reserve(DescribePluginTool)
-	base := systemPrompt(plugins, false)
+	base := systemPrompt(plugins, false, true)
 	return &Agent{
 		meter:    newMeter(),
 		model:    model,
@@ -535,7 +537,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 	if result == "" {
 		result = "(no output)"
 	}
-	result = truncate(result, a.limits.MaxToolOutput) + note
+	result = a.truncate(result) + note
 
 	// The call may have written or changed a plugin. Load it now so any
 	// problem is reported in this result, while the model still has context.
@@ -610,7 +612,16 @@ func sortedKeys[V any](m map[string]V) []string {
 	return keys
 }
 
-func truncate(s string, max int) string {
+// truncate cuts a tool result to the length the model is given.
+func (a *Agent) truncate(result string) string {
+	advice := "to work with all of it, write a plugin that processes it and returns only what is needed"
+	if a.noWriting {
+		advice = "to work with all of it, use a tool that returns only the part that is needed, if there is one"
+	}
+	return truncate(result, a.limits.MaxToolOutput, advice)
+}
+
+func truncate(s string, max int, advice string) string {
 	if max <= 0 || len(s) <= max {
 		return s
 	}
@@ -618,6 +629,5 @@ func truncate(s string, max int) string {
 	for cut > 0 && s[cut]&0xC0 == 0x80 { // do not split a UTF-8 character
 		cut--
 	}
-	return fmt.Sprintf("%s\n... (cut off: the first %d of %d characters are shown. Do not guess at the rest; "+
-		"to work with all of it, write a plugin that processes it and returns only what is needed)", s[:cut], cut, len(s))
+	return fmt.Sprintf("%s\n... (cut off: the first %d of %d characters are shown. Do not guess at the rest; %s)", s[:cut], cut, len(s), advice)
 }

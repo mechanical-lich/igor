@@ -84,7 +84,7 @@ func newRig(t *testing.T, edit func(*config.Config)) *rig {
 	r := &rig{t: t, now: time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)}
 	store := tasks.Open(cfg.TaskDir())
 	store.SetClock(func() time.Time { return r.now })
-	r.Server = New(cfg, store, func() llm.Client {
+	r.Server = New(cfg, store, func(config.Config) llm.Client {
 		if r.model == nil {
 			t.Error("the model was called")
 			return &scriptedModel{}
@@ -435,7 +435,7 @@ func (panickingModel) Chat(context.Context, []llm.Message, []llm.ToolDef) (llm.M
 
 func TestCrashInATaskIsContained(t *testing.T) {
 	r := newRig(t, nil)
-	r.newModel = func() llm.Client { return panickingModel{} }
+	r.newModel = func(config.Config) llm.Client { return panickingModel{} }
 	id := r.enqueue(promptWork("x"))
 	r.settle()
 	if got := r.task(id); got.Status != tasks.Failed || !strings.Contains(got.Error, "a bug") {

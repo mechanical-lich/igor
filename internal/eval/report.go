@@ -81,6 +81,11 @@ func Report(results []Result) string {
 	}
 
 	var b strings.Builder
+	if r := results[0]; r.Profile != "" {
+		fmt.Fprintf(&b, "Profile: %s (%s).\n", r.Profile, r.Model)
+	} else if r.Model != "" {
+		fmt.Fprintf(&b, "Model: %s.\n", r.Model)
+	}
 	if mode := results[0].PluginMode; mode != "" {
 		fmt.Fprintf(&b, "Plugin mode: %s. Plugins in the workspace at the start: %d.\n\n", mode, results[0].Seeded)
 	}

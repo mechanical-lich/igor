@@ -29,6 +29,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/filelock"
 	"github.com/mechanical-lich/igor/internal/plugin"
 )
@@ -70,6 +71,9 @@ type Work struct {
 	Args   json.RawMessage `json:"args,omitempty"`
 	// For KindPrompt: what to ask the model.
 	Prompt string `json:"prompt,omitempty"`
+	// Profile is the model profile to use for that, and where it led when it was
+	// chosen. It is nil if the config had no profiles.
+	Profile *config.Target `json:"profile,omitempty"`
 }
 
 // Validate checks that the work is complete enough to run.
@@ -680,7 +684,7 @@ func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule
 			return err
 		}
 		sch.Paused, sch.PausedReason, sch.Changes, sch.Failures = false, "", nil, 0
-		if seen || approved.Fingerprint == sch.Yours() {
+		if seen || sch.Kind == KindPlugin && approved.Fingerprint == sch.Yours() {
 			sch.Accepted = nil
 		}
 		sch.Fingerprint, sch.NextRun = approved.Fingerprint, next
@@ -689,6 +693,74 @@ func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule
 	s.tidyCopies()
 	return sch, err
 }
+
+// SetProfile changes which model profile a prompt runs on: a schedule, or a task
+// that has not started. It returns what to tell the user besides. Whoever calls
+// it has asked them.
+func (s *Store) SetProfile(id string, target *config.Target) (note string, err error) {
+	if strings.HasPrefix(id, "s-") {
+		sch, err := s.UpdateSchedule(id, func(sch *Schedule) error {
+			if err := sch.hasProfile(); err != nil {
+				return err
+			}
+			sch.Profile, sch.Accepted = target, nil
+			// A run that is waiting has not begun, so it is a later run.
+			for _, t := range s.Tasks() {
+				if t.ScheduleID != id {
+					continue
+				}
+				switch t.Status {
+				case Running:
+					note = " The run in progress keeps the profile it started with; this takes effect from the next run."
+				case Queued:
+					t.Profile = target
+					if err := s.write(t.ID, t); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		})
+		if err == nil && sch.Paused {
+			note += " The schedule is still paused, until you resume it."
+		}
+		return note, err
+	}
+	_, err = s.UpdateTask(id, func(t *Task) error {
+		if err := t.MayChangeProfile(); err != nil {
+			return err
+		}
+		t.Profile = target
+		return nil
+	})
+	return "", err
+}
+
+func (w *Work) hasProfile() error {
+	if w.Kind != KindPrompt {
+		return errors.New("this runs a plugin and does not use a model, so it has no profile")
+	}
+	return nil
+}
+
+// MayChangeProfile returns why the profile of a task cannot be changed, if so.
+func (t *Task) MayChangeProfile() error {
+	switch {
+	case t.hasProfile() != nil:
+		return t.hasProfile()
+	case t.Status == Running:
+		return fmt.Errorf("task %s is running, and its profile cannot be changed while it does", t.ID)
+	case t.Status.Finished():
+		return fmt.Errorf("task %s has already finished", t.ID)
+	case t.ScheduleID != "":
+		return fmt.Errorf("task %s is a run of schedule %s; change the profile of the schedule", t.ID, t.ScheduleID)
+	}
+	return nil
+}
+
+// MayChangeProfile is the same for a schedule. A run of it that is in progress
+// does not matter.
+func (s *Schedule) MayChangeProfile() error { return s.hasProfile() }
 
 // tidyCopies is dropCopies for when the store is not locked.
 func (s *Store) tidyCopies() {

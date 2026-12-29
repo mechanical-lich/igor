@@ -47,45 +47,15 @@ Ruled out for now: choosing the most relevant plugins per turn, or promoting rec
 
 ## Model profiles
 
-Wanted: several named models in one config, and one setting that picks which to use. The best settings belong to the model, not to igor. Measured on one server on 2026-12-28, `draft_num_predict` 1 made qwen4 faster than its default, but halved the speed of muse-glimmer-1.5. Changing the model name alone therefore gives a misleading comparison.
+Done: profiles in the config and `-profile`, `num_ctx` for Ollama, `write_plugins`, a profile for each chat with switching inside it, prompts that take the profile of their chat and keep it, changing a prompt's profile from the views or with `-set-profile`, the question before anything moves to another server, `approved_servers`, and pausing a schedule whose profile changed, with `"profile_changes"` in `tasks.auto_approve`. See "Model profiles" in the README.
 
-Proposed shape, not built:
+Still to do:
 
-```json
-{
-  "profile": "qwen4",
-  "model": { "api": "ollama", "base_url": "http://localhost:11434/v1", "keep_alive": "2h" },
-  "profiles": {
-    "qwen4": { "model": { "name": "qwen4:latest", "reasoning_effort": "low", "draft_num_predict": 1 } },
-    "muse": { "model": { "name": "muse-glimmer-1.5:latest", "reasoning_effort": "low" } }
-  }
-}
-```
-
-- `model` stays as the shared settings and a profile overrides only what it names, so configs without profiles keep working. `null` in a profile puts a setting back to the model's default
-- That includes the server: `api`, `base_url`, `api_key_env` and `extra_body`. One profile can use Ollama at home and another OpenRouter. OpenRouter needs no `api` value of its own, as it is `"openai"` with a different address, key and `extra_body`
-- A profile with its own `base_url` must not inherit `api_key_env`, or one server's key would be sent to another. It names its own or sends none
-- Shared settings that only one `api` accepts, such as `keep_alive` and `draft_num_predict`, are an error today with the other. A profile that changes `api` should drop the inherited ones, and still give an error for one it sets itself
-- Show the profile and server at the start of a chat. Moving to a hosted one sends the conversation, notes and tool results there, including those of a resumed chat
-- A profile may also override the few settings outside `model` that depend on the model: `limits.max_tool_output`, `limits.max_steps` and `plugin_mode`. Not folders, network access or task limits, so that changing model never changes what plugins may do
-- Decided: a profile really sets the context size. With `"api": "ollama"` igor sends `num_ctx` to match `context_tokens`, which today only tells igor when to trim. The OpenAI-compatible API has no such setting for each request, so work out what `context_tokens` should mean there; at the least it goes on deciding when to trim, and the README says that the size has to be set on the server
-- A `-profile` flag on `igor`, `igor-server` and `igor-eval`. An unknown name is an error that lists the ones there are, and every profile is checked on load, not only the one in use
-- `igor-eval` should save the profile and its full model settings with the results. Today they record the model name but not, for instance, `draft_num_predict`, so old results cannot be compared with certainty
-- Decided: the profile can be switched inside a chat, in the full-screen interface and in the plain chat, and both show which one is in use. The model server then loads another model and reads the whole conversation again. If the new profile is on another server, above all a hosted one, the conversation, notes and tool results so far are sent there, so igor says that and asks before switching
-
-### Choosing a profile for a task
-
-Wanted: "write me a story every evening" runs on the model that writes well, even if that model is poor at writing plugins, while the chat stays on the usual one.
-
-- An optional `description` on each profile, saying what it is good and bad at, for the model to choose by. For example: "Good at stories and long prose. Can call tools. Poor at writing plugins."
-- An optional `profile` argument on `schedule_prompt` and `start_background_task`. Not on `schedule_plugin`, which uses no model
-- List the profiles and descriptions in that argument's description, not in a separate tool. The model then sees them when it chooses, with no extra call to remember, and as they only change with the config the cached prompt stays valid. Leave the argument out when there is only one profile. If the list gets long, a `list_profiles` tool is the alternative
-- Left out, a task uses `igor-server`'s own profile. The model should choose another only when the user asks or a description clearly fits
-- Save the profile's name with the task or schedule, and show it in `list_tasks`, `task_status` and the question that asks the user to approve a schedule. For a hosted profile that question should name the server, since what the task reads is sent there
-- If the profile has since been removed or renamed, fail with a clear error, and pause a schedule. Do not fall back to another model. A profile that was changed is covered below
-- Decided: a profile setting `"write_plugins": false`, for models that write plugins badly, built as part of profiles and not later. It refuses writes to plugin files only: other files, such as a story, still have to be saved, so `write_file` cannot simply go in `disabled_tools`. The instructions on writing plugins are left out, which makes the prompt shorter
-- Decided: if the profile a scheduled prompt was approved with is changed later, the schedule pauses and the user is asked to approve it again, seeing what changed, as for a changed plugin. `tasks.auto_approve` can accept this too, as a second kind beside `"plugin_changes"`, such as `"profile_changes"`: add it to `changes` in `internal/config`. A change accepted that way gets an inbox entry saying what changed. To decide when building: which changes count. Another server certainly does; another model on the same server, and changed model settings, need a rule
-- Each change of profile may make the model server load another model, 10 to 20 seconds in the tests on 2026-12-28, and can push out the one a chat is using. Running waiting tasks with the same profile together would help, and `tasks.chat_idle_seconds` can already hold tasks back while a chat is active
+- Measure how well the model chooses a profile for a task: whether it does when a description fits, and leaves it alone otherwise. The profiles are described in the `profile` argument of `schedule_prompt` and `start_background_task`. If there are many, a `list_profiles` tool would keep those descriptions short
+- Decided: an optional limit on runs per day for each profile, off by default, so that a scheduled prompt on a hosted model cannot run without bound. To decide when building: what happens at the limit. Suggested: further runs that day are skipped, the schedule is not paused, and the inbox says so
+- A prompt lane for each server, so that tasks on different servers run at the same time
+- `igor-server` reads the config only when it starts. A profile added or changed since then makes its schedules pause with a hint to restart it
+- Each change of profile may make the model server load another model, 10 to 20 seconds in the tests on 2026-12-28, and can push out the one a chat is using. `tasks.chat_idle_seconds` can already hold tasks back while a chat is active
 
 ## Scoped notes
 
