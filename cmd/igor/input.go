@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"github.com/mechanical-lich/igor/internal/app"
 )
 
 // lineReader hands out what the user types, one line at a time, to whichever
@@ -45,15 +47,40 @@ func (r *lineReader) next(ctx context.Context) (string, bool) {
 // confirm asks a yes-or-no question. Only a clear yes counts; anything else,
 // including the end of the input or Ctrl-C, is a no.
 func (r *lineReader) confirm(ctx context.Context, out io.Writer, question string) bool {
-	fmt.Fprintf(out, "\n%s\nApprove? Type yes to approve, anything else to refuse: ", question)
+	return r.answer(ctx, out, question, "Approve? Type yes to approve, anything else to refuse: ") == app.Approve
+}
+
+// ask puts a question that may have a third answer.
+func (r *lineReader) ask(ctx context.Context, out io.Writer, q app.Question) app.Decision {
+	prompt := "Overwrite? Type yes to overwrite, anything else to change nothing: "
+	switch q.Kind {
+	case app.AskChanged:
+		prompt = "Type yes to approve the new version, restore to put back the one you approved before, anything else to leave it as it is: "
+	case app.AskBroken:
+		prompt = "Type restore to put back the version you approved before, anything else to leave it as it is: "
+	}
+	answer := r.answer(ctx, out, q.Text, prompt)
+	if answer == app.Approve && q.Kind == app.AskBroken || answer == app.Restore && q.Kind == app.AskOverwrite {
+		return app.Refuse
+	}
+	return answer
+}
+
+func (r *lineReader) answer(ctx context.Context, out io.Writer, question, prompt string) app.Decision {
+	fmt.Fprintf(out, "\n%s\n%s", question, prompt)
 	answer, ok := r.next(ctx)
 	if !ok {
 		fmt.Fprintln(out)
-		return false
+		return app.Refuse
+	}
+	if ctx.Err() != nil {
+		return app.Refuse
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":
-		return ctx.Err() == nil
+		return app.Approve
+	case "restore":
+		return app.Restore
 	}
-	return false
+	return app.Refuse
 }

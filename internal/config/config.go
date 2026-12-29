@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -124,6 +125,10 @@ type Tasks struct {
 	// recurring schedule. A schedule keeps acting after the chat that made
 	// it has ended, so this is on by default.
 	ConfirmSchedules bool `json:"confirm_schedules"`
+	// AutoApprove names the kinds of change to something already approved that
+	// are accepted without asking the user again. It is empty by default, and
+	// says nothing about creating schedules, which ConfirmSchedules does.
+	AutoApprove []Change `json:"auto_approve"`
 	// KeepFinished is how many finished task records to keep; older ones
 	// are deleted by the server.
 	KeepFinished int `json:"keep_finished"`
@@ -262,6 +267,32 @@ type Limits struct {
 	MaxFileBytes       int64 `json:"max_file_bytes"`       // largest file a plugin may read or write
 }
 
+// Change is a kind of change that Tasks.AutoApprove can name. A new kind needs a
+// constant here and a place in changes.
+type Change string
+
+// PluginChanges is a scheduled plugin, or a script it imports, no longer being
+// the version that was approved.
+const PluginChanges Change = "plugin_changes"
+
+var changes = []Change{PluginChanges}
+
+// AutoApproves reports whether a kind of change is accepted without asking.
+func (t *Tasks) AutoApproves(kind Change) bool { return slices.Contains(t.AutoApprove, kind) }
+
+func (t *Tasks) checkAutoApprove() error {
+	for _, kind := range t.AutoApprove {
+		if !slices.Contains(changes, kind) {
+			var valid []string
+			for _, c := range changes {
+				valid = append(valid, strconv.Quote(string(c)))
+			}
+			return fmt.Errorf("tasks.auto_approve does not know %q; it can hold: %s", kind, strings.Join(valid, ", "))
+		}
+	}
+	return nil
+}
+
 // Default returns the settings used when no config file overrides them.
 func Default() Config {
 	return Config{
@@ -326,7 +357,14 @@ func Load(path string) (cfg Config, found bool, err error) {
 	_ = json.Unmarshal(data, &present)
 	_, logDirSet := present["log_dir"]
 
-	return cfg, true, cfg.resolve(filepath.Dir(path), logDirSet)
+	if err := cfg.resolve(filepath.Dir(path), logDirSet); err != nil {
+		return cfg, true, err
+	}
+	// Otherwise a plugin could turn it on.
+	if len(cfg.Tasks.AutoApprove) > 0 && inside(realPath(cfg.Workspace), realPath(path)) {
+		return cfg, true, fmt.Errorf("tasks.auto_approve cannot be used with a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	}
+	return cfg, true, nil
 }
 
 // ChatDir is where saved conversations are kept.
@@ -339,6 +377,17 @@ func (c *Config) NotesPath() string { return filepath.Join(c.Home, "notes.md") }
 func inside(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
 	return err == nil && filepath.IsLocal(rel)
+}
+
+// realPath is where a path leads once symlinks are followed, as far as it exists.
+func realPath(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		path = real
+	}
+	if full, err := filepath.Abs(path); err == nil {
+		path = full
+	}
+	return path
 }
 
 // resolve fills in the folders that default to places inside Home, makes
@@ -369,6 +418,9 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 		return fmt.Errorf("the workspace %s overlaps the tasks folder %s; plugins could schedule work there", c.Workspace, c.TaskDir())
 	}
 	if err := c.Tasks.validate(); err != nil {
+		return err
+	}
+	if err := c.Tasks.checkAutoApprove(); err != nil {
 		return err
 	}
 	if err := c.checkTools(); err != nil {

@@ -232,6 +232,18 @@ func TestTasksAndSchedulesFromTheCommandLine(t *testing.T) {
 	if code != 1 || stdout != "" || !strings.Contains(stderr, "not the version you approved") || !strings.HasSuffix(stderr, "igor: not approved, so the schedule stays as it was\n") {
 		t.Errorf("refused: exit %d, stdout %q, stderr %q", code, stdout, stderr)
 	}
+	if !strings.Contains(stderr, "  + ' edited\n") || !strings.Contains(stderr, "restore to put back the one you approved before") {
+		t.Errorf("the question does not show the change: %s", stderr)
+	}
+	if stdout, _, _ := c.run("", "-task", id); !strings.Contains(stdout, "  + ' edited\n") {
+		t.Errorf("-task does not show the change:\n%s", stdout)
+	}
+	stdout, stderr, code = c.run("restore\nyes\n", "-unpause", id)
+	if raw, _ := os.ReadFile(c.path("home/workspace/plugins/greet.bas")); code != 0 || string(raw) != greetPlugin || !strings.Contains(stdout, "Put back the approved version") || !strings.Contains(stderr, "overwrite  plugins/greet.bas") {
+		t.Errorf("restored: exit %d, stdout %q, stderr %q", code, stdout, stderr)
+	}
+	store.UpdateSchedule(id, func(s *tasks.Schedule) error { s.Paused = true; return nil })
+	c.write("home/workspace/plugins/greet.bas", greetPlugin+"' edited\n")
 	stdout, _, code = c.run("yes\n", "-unpause", id)
 	if code != 0 || !strings.HasPrefix(stdout, "Schedule "+id+" is active. Its next run is at ") || !strings.Contains(stdout, "igor-server is NOT running") {
 		t.Errorf("approved: exit %d, stdout %q", code, stdout)

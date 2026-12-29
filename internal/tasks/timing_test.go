@@ -151,7 +151,7 @@ func TestTimingInWords(t *testing.T) {
 
 func TestTimeOfDaySchedule(t *testing.T) {
 	s, tick := store(t) // Thursday 24 December, 09:00
-	sch, err := s.AddSchedule(plugin("report", ""), Timing{At: "8am", Days: Days{"Weekdays"}}, "f", 5)
+	sch, err := s.AddSchedule(pluginWork("report", ""), Timing{At: "8am", Days: Days{"Weekdays"}}, version("f"), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestTimeOfDaySchedule(t *testing.T) {
 	// Paused over the weekend and Monday morning, then resumed.
 	s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Paused = true; return nil })
 	tick(4 * 24 * time.Hour) // Monday 28 December, 09:00
-	got, err := s.Resume(sch.ID, "f")
+	got, err := s.Resume(sch.ID, version("f"))
 	if err != nil || got.Paused || got.NextRun.Format("Mon 2006-01-02 15:04") != "Tue 2026-12-29 08:00" {
 		t.Errorf("resumed: %+v, %v", got, err)
 	}

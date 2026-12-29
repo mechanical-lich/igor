@@ -25,6 +25,10 @@ type TaskOptions struct {
 	// It returns ErrNobodyToAsk if there is no user to answer. Nil means the
 	// same.
 	Confirm func(ctx context.Context, question string) (bool, error)
+	// Ask is Confirm for a schedule whose plugin was changed, where the user can
+	// also have the approved version put back. Nil means they are not offered
+	// that, and Confirm is used.
+	Ask func(ctx context.Context, q Question) (Answer, error)
 	// Seen is how far the user had been told what happened when this chat
 	// began. whats_new reports from there, so it can answer questions about
 	// what the user was shown at the start.
@@ -157,7 +161,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 
 	a.AddTool("resume_schedule",
 		"Set a paused schedule going again, or accept the new version of a scheduled plugin after editing it. "+
-			"If the plugin changed, the user may be asked to approve it. Fix and test the plugin first. Use this only when the user wants the schedule to carry on.",
+			"If the plugin changed, the user is shown what changed and may approve it, refuse, or have the version they approved before put back over your changes. Fix and test the plugin first. Use this only when the user wants the schedule to carry on.",
 		idParam("The id of the schedule"),
 		func(ctx context.Context, args string) (string, error) {
 			id, err := stringArg(args, "id")
@@ -176,58 +180,13 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 		})
 }
 
-// ResumeSchedule sets a paused schedule going again, or accepts an edited
-// plugin for one that is still active. If the plugin is not the version that
-// was approved, the user is asked again, because it is new code that will run
-// unattended. The chat's tool and the igor command both use this.
-func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Registry, id string) (string, error) {
-	t := &taskTools{TaskOptions: opts, plugins: plugins}
-	sch, err := t.Store.Schedule(id)
+// CheckArgs reports what keeps a plugin from being run with these arguments.
+func CheckArgs(tool *plugin.Tool, args json.RawMessage) error {
+	_, given, err := objectArg(args)
 	if err != nil {
-		return "", err
+		return err
 	}
-	if err := sch.Work.Validate(); err != nil {
-		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
-	}
-	next, err := sch.Upcoming(t.Store.Now())
-	if err != nil {
-		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
-	}
-
-	fingerprint := sch.Fingerprint
-	changed := false
-	if sch.Kind == tasks.KindPlugin {
-		tool, ok := plugins.Lookup(sch.Plugin)
-		if !ok {
-			return "", fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or cancel the schedule", sch.Plugin)
-		}
-		_, given, err := objectArg(sch.Args)
-		if err != nil {
-			return "", err
-		}
-		if err := checkRequired(tool, given); err != nil {
-			return "", fmt.Errorf("%w. The arguments of a schedule cannot be changed, so cancel it and make a new one", err)
-		}
-		fingerprint = tool.Fingerprint()
-		changed = fingerprint != sch.Fingerprint
-		if changed && t.Limits.ConfirmSchedules {
-			intro := "igor wants to resume a recurring job. Its plugin is not the version you approved before:"
-			if err := t.approve(ctx, pluginQuestion(intro, tool, &sch.Work, whenLines(sch.Timing, "Next run", t.Store.Show(next)), keepsRunning), "the schedule was not resumed: "); err != nil {
-				return "", err
-			}
-		}
-	}
-	if !sch.Paused && !changed {
-		unchanged := ""
-		if sch.Kind == tasks.KindPlugin {
-			unchanged = " and its plugin has not changed"
-		}
-		return "", fmt.Errorf("schedule %s is not paused%s, so there is nothing to resume", id, unchanged)
-	}
-	if sch, err = t.Store.Resume(id, fingerprint); err != nil {
-		return "", err
-	}
-	return fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun)), nil
+	return checkRequired(tool, given)
 }
 
 // checkRequired reports an argument the plugin needs that is not there.
@@ -302,7 +261,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	}
 
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args}
-	return t.schedule(ctx, work, p, tool.Fingerprint(), func(when string) string {
+	return t.schedule(ctx, work, p, tool.Version(), func(when string) string {
 		intro := "igor wants to set up a recurring job:"
 		switch {
 		case !p.once.IsZero():
@@ -312,7 +271,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		case p.timing.Every != "":
 			intro = "igor wants to set up a recurring job, starting one interval from now:"
 		}
-		return pluginQuestion(intro, tool, &work, when, p.afterwards())
+		return pluginQuestion(intro, tool.Name, tool.File, &work, when, p.afterwards())
 	})
 }
 
@@ -336,12 +295,12 @@ func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, err
 		return "", err
 	}
 	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(req.Title, 80), Prompt: prompt}
-	return t.schedule(ctx, work, p, "", func(when string) string { return promptQuestion(&work, when, p) })
+	return t.schedule(ctx, work, p, plugin.Version{}, func(when string) string { return promptQuestion(&work, when, p) })
 }
 
 // schedule asks the user to approve a plan, if the config says so, and puts it
 // in place. question words the question around the lines saying when it runs.
-func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, fingerprint string, question func(when string) string) (string, error) {
+func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, approved plugin.Version, question func(when string) string) (string, error) {
 	// Checked again when the schedule is saved, but there is no point asking
 	// the user about something that cannot be done.
 	if n := t.Store.Pending(); n >= t.Limits.MaxSchedules {
@@ -361,7 +320,7 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, finge
 		what = work.Plugin
 	}
 	if !p.once.IsZero() {
-		task, err := t.Store.AddOnce(work, p.once, fingerprint, t.Limits.MaxSchedules)
+		task, err := t.Store.AddOnce(work, p.once, approved, t.Limits.MaxSchedules)
 		if err != nil {
 			return "", err
 		}
@@ -371,7 +330,7 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, finge
 	if p.startNow {
 		add, first = t.Store.StartSchedule, "The first run is due now."
 	}
-	sch, err := add(work, p.timing, fingerprint, t.Limits.MaxSchedules)
+	sch, err := add(work, p.timing, approved, t.Limits.MaxSchedules)
 	if err != nil {
 		return "", err
 	}
@@ -384,17 +343,17 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, finge
 // pluginQuestion asks about running a plugin. The plugin, its arguments and the
 // times come before the title, which is only the model's own description of
 // them.
-func pluginQuestion(intro string, tool *plugin.Tool, work *tasks.Work, when, afterwards string) string {
+func pluginQuestion(intro, name, file string, work *tasks.Work, when, afterwards string) string {
 	source := "a tool built into igor"
-	if tool.File != "" {
-		source = "the script " + tasks.OneLine(tool.File, 200) + " in the workspace"
+	if file != "" {
+		source = "the script " + tasks.OneLine(file, 200) + " in the workspace"
 	}
 	return fmt.Sprintf(`%s
   Runs:       %s (%s)
   Arguments:  %s
 %s
   Purpose:    %s
-%s`, intro, tool.Name, source, work.ArgsText(), when, work.Title, afterwards)
+%s`, intro, name, source, work.ArgsText(), when, work.Title, afterwards)
 }
 
 // promptQuestion asks about giving the model a prompt. Unlike a plugin, what
@@ -423,6 +382,11 @@ func (t *taskTools) approve(ctx context.Context, question, refused string) error
 	if t.Confirm != nil {
 		approved, err = t.Confirm(ctx, question)
 	}
+	return refusal(approved, err, refused)
+}
+
+// refusal is the error for an answer that is not a yes, and nil for one that is.
+func refusal(approved bool, err error, refused string) error {
 	switch {
 	case errors.Is(err, ErrNobodyToAsk):
 		return errors.New(refused + "scheduled work needs the user's approval, and igor is running a single prompt with nobody there to give it. " +
@@ -445,7 +409,7 @@ func (t *taskTools) startBackgroundTask(_ context.Context, raw string) (string, 
 	if err != nil {
 		return "", err
 	}
-	return t.withServerState(fmt.Sprintf("Queued as %s. It runs after any tasks ahead of it; see how it is going with task_status.", task.ID)), nil
+	return t.withServerState(fmt.Sprintf("Queued as %s. It runs after any other prompts ahead of it; see how it is going with task_status.", task.ID)), nil
 }
 
 func decodeArgs(raw string, into any) error {

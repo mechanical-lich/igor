@@ -19,6 +19,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -548,13 +549,42 @@ func TestTasksAndLiveRefresh(t *testing.T) {
 	s.shows("> stopping")
 }
 
+// igor-server can have a prompt and a plugin in progress together, and leave a
+// third task waiting for the first.
+func TestTwoTasksRunningAndOneHeldBack(t *testing.T) {
+	t.Parallel()
+	s := start(t, func(s *screen) {
+		for _, c := range []struct {
+			title  string
+			kind   tasks.Kind
+			status tasks.Status
+			held   string
+		}{
+			{"Improve report", tasks.KindPrompt, tasks.Running, ""},
+			{"Fetch prices", tasks.KindPlugin, tasks.Running, ""},
+			{"Sales report", tasks.KindPlugin, tasks.Queued, "its plugin was being changed by task t-1"},
+		} {
+			job, err := s.store.Enqueue(tasks.Work{Kind: c.kind, Title: c.title, Plugin: "p", Prompt: "x"}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.store.UpdateTask(job.ID, func(t *tasks.Task) error { t.Status, t.Held = c.status, c.held; return nil })
+			time.Sleep(2 * time.Millisecond)
+		}
+	})
+	s.open(viewTasks)
+	s.inOrder("> held back", "Sales report", "running", "Fetch prices", "running", "Improve report")
+	s.press("enter")
+	s.shows("Held back: its plugin was being changed by task t-1")
+}
+
 func TestSchedulesView(t *testing.T) {
 	t.Parallel()
 	var id string
 	s := start(t, func(s *screen) {
 		write(t, filepath.Join(s.home, "workspace", "plugins", "greet.bas"), greet)
 		work := tasks.Work{Kind: tasks.KindPlugin, Title: "Greet", Plugin: "greet"}
-		sch, _ := s.store.AddSchedule(work, tasks.Timing{Every: "12h"}, "not this version", 5)
+		sch, _ := s.store.AddSchedule(work, tasks.Timing{Every: "12h"}, version("not this version"), 5)
 		id = sch.ID
 		s.store.UpdateSchedule(id, func(sch *tasks.Schedule) error {
 			sch.Paused, sch.PausedReason, sch.Runs, sch.FailedRuns, sch.LastStatus = true, "the plugin changed", 4, 1, tasks.Failed
@@ -575,6 +605,7 @@ func TestSchedulesView(t *testing.T) {
 	}
 	s.press("r")
 	s.shows("Approve this schedule?")
+	s.press("pgdown", "pgdown", "pgdown")
 	s.write("yes")
 	s.press("enter")
 	s.shows("is active")
@@ -591,6 +622,97 @@ func TestSchedulesView(t *testing.T) {
 	}
 	s.press("x", "y")
 	s.shows("Nothing is scheduled.")
+}
+
+// changedSchedule prepares a schedule whose plugin was changed after it was
+// approved, by the prompt task given.
+func changedSchedule(s *screen, id *string, more string) {
+	file := filepath.Join(s.home, "workspace", "plugins", "greet.bas")
+	write(s.t, file, greet)
+	approved := plugin.Version{Scripts: []plugin.Script{{Path: "plugins/greet.bas", Text: greet}}}
+	approved.Fingerprint = plugin.FingerprintOf(approved.Scripts)
+	sch, err := s.store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Title: "Greet", Plugin: "greet"}, tasks.Timing{Every: "12h"}, approved, 5)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	*id = sch.ID
+	s.store.UpdateSchedule(sch.ID, func(sch *tasks.Schedule) error {
+		sch.Paused, sch.PausedReason, sch.Changes = true, "the plugin changed", []tasks.Change{{Path: "plugins/greet.bas", How: tasks.Changed}}
+		return nil
+	})
+	write(s.t, file, strings.Replace(greet, `"hello"`, `"goodbye"`, 1)+more)
+}
+
+func TestThreeAnswersAboutAChangedPlugin(t *testing.T) {
+	t.Parallel()
+	var id string
+	s := start(t, func(s *screen) { changedSchedule(s, &id, strings.Repeat("' more\x1b[2J\n", 60)) })
+	file := func() string {
+		raw, _ := os.ReadFile(filepath.Join(s.home, "workspace", "plugins", "greet.bas"))
+		return string(raw)
+	}
+	paused := func() bool { sch, _ := s.store.Schedule(id); return sch.Paused }
+	changed := file()
+
+	// Looking decides nothing.
+	s.open(viewSchedules)
+	s.shows("Enter shows what is different.")
+	s.press("enter")
+	s.press("pgdown")
+	s.shows("+     return \"goodbye\"")
+	s.press("esc")
+
+	// Refusing leaves everything as it was.
+	s.press("r")
+	s.shows("Approve the new version?")
+	s.press("esc")
+	s.shows("did not approve")
+	if !paused() || file() != changed {
+		t.Fatal("refusing changed something")
+	}
+
+	// So does choosing to restore and then not.
+	s.press("r")
+	s.shows("Approve the new version?")
+	s.write("restore")
+	s.press("enter")
+	s.shows("Overwrite these files?")
+	s.shows("overwrite  plugins/greet.bas")
+	s.press("esc")
+	s.shows("nothing was overwritten")
+	if !paused() || file() != changed {
+		t.Fatal("saying no to overwriting changed something")
+	}
+
+	// A yes needs the question to have been read, control characters and all.
+	s.press("r")
+	s.shows("Approve the new version?")
+	s.write("yes")
+	s.press("enter")
+	s.shows("There is more to read first.")
+	s.press("pgdown", "pgdown", "pgdown")
+	s.shows("␛[2J")
+	s.press("pgdown", "pgdown", "pgdown", "pgdown", "pgdown", "pgdown", "enter")
+	s.shows("is active")
+	if paused() || file() != changed {
+		t.Error("the new version was not approved")
+	}
+
+	// And restoring puts the approved one back, which is now this one.
+	s.store.UpdateSchedule(id, func(sch *tasks.Schedule) error { sch.Paused = true; return nil })
+	write(t, filepath.Join(s.home, "workspace", "plugins", "greet.bas"), greet)
+	s.press("r")
+	s.shows("Approve the new version?")
+	s.write("restore")
+	s.press("enter")
+	s.shows("Overwrite these files?")
+	s.press("pgdown", "pgdown", "pgdown")
+	s.write("yes")
+	s.press("enter")
+	s.shows("Put back the approved version")
+	if paused() || file() != changed {
+		t.Error("the approved version was not put back")
+	}
 }
 
 func TestInboxAndNotes(t *testing.T) {
@@ -643,7 +765,7 @@ func TestEveryViewAtEverySize(t *testing.T) {
 			remark(nasty, call("read_file", map[string]any{"path": nasty})), llm.Message{Role: llm.RoleTool, ToolCallID: "1", Content: nasty},
 			llm.Message{Role: llm.RoleAssistant, Content: "- " + nasty + "\n```\n" + nasty + "\n```\n# " + nasty})
 		s.store.Enqueue(tasks.Work{Kind: tasks.KindPrompt, Title: nasty, Prompt: nasty}, "")
-		s.store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Title: nasty, Plugin: "greet"}, tasks.Timing{Every: "12h"}, "", 5)
+		s.store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Title: nasty, Plugin: "greet"}, tasks.Timing{Every: "12h"}, version(""), 5)
 		write(t, filepath.Join(s.home, "notes.md"), "- "+nasty+"\n")
 	})
 	s.run(s.m.openChat("20261220-100000"))
@@ -760,7 +882,7 @@ func TestOutputInTheInboxAndSchedulesViews(t *testing.T) {
 			{Kind: tasks.KindPrompt, Title: "Haiku", Prompt: "Write a haiku"},
 			{Kind: tasks.KindPlugin, Title: "Announce", Plugin: "greet"},
 		} {
-			sch, _ := s.store.AddSchedule(work, tasks.Timing{Every: "1h"}, "", 5)
+			sch, _ := s.store.AddSchedule(work, tasks.Timing{Every: "1h"}, version(""), 5)
 			run, _ := s.store.Enqueue(work, sch.ID)
 			text := poem
 			if work.Kind == tasks.KindPlugin {
@@ -777,7 +899,7 @@ func TestOutputInTheInboxAndSchedulesViews(t *testing.T) {
 			})
 			time.Sleep(2 * time.Millisecond)
 		}
-		broken, _ := s.store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Broken", Prompt: "x"}, tasks.Timing{Every: "1h"}, "", 5)
+		broken, _ := s.store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Broken", Prompt: "x"}, tasks.Timing{Every: "1h"}, version(""), 5)
 		s.store.UpdateSchedule(broken.ID, func(sch *tasks.Schedule) error { sch.Paused, sch.PausedReason = true, "it failed"; return nil })
 	})
 	s.open(viewInbox)

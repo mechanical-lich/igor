@@ -14,9 +14,7 @@ package plugin
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -65,9 +63,10 @@ type Tool struct {
 	// plugin still works as a tool; these are for whoever wrote it.
 	Warnings []string
 
-	mb     *basic.MechBasic
-	hash   [32]byte         // of the source and everything it imports
-	output *strings.Builder // collects PRINT output during a call
+	mb      *basic.MechBasic
+	hash    [32]byte // of the source and everything it imports
+	version Version
+	output  *strings.Builder // collects PRINT output during a call
 }
 
 // Schema returns the tool's parameters as a JSON schema object.
@@ -133,7 +132,7 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 		if err != nil {
 			return nil, err
 		}
-		tool, err := r.load(strings.TrimSuffix(e.Name(), ".bas"), string(src))
+		tool, err := r.load(strings.TrimSuffix(e.Name(), ".bas"), string(src), nil)
 		if err != nil {
 			return nil, fmt.Errorf("built-in plugin %s: %w", e.Name(), err)
 		}
@@ -158,7 +157,15 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 // loaded state; new files, and ones that changed or import something that
 // changed, are loaded; deleted ones are dropped.
 // Files that fail to load are recorded in Errors instead of stopping igor.
-func (r *Registry) Reload() {
+//
+// Loading a plugin runs its code outside any function, and manifest(). See
+// ReloadOnly for when that is too much.
+func (r *Registry) Reload() { r.ReloadOnly(func(Source) bool { return true }) }
+
+// ReloadOnly is Reload for the plugins that want says yes to. No code of any
+// other is run, and it is as if they were not there. want is asked after the
+// files have been read, and what is loaded is what was read.
+func (r *Registry) ReloadOnly(want func(Source) bool) {
 	r.errs = map[string]string{}
 	r.fresh = map[string][]string{}
 	r.loaded = map[string]*Tool{}
@@ -176,22 +183,23 @@ func (r *Registry) Reload() {
 		if !strings.HasSuffix(file, ".bas") {
 			continue
 		}
-		src, err := r.sb.ReadFile(Dir + "/" + file)
+		src, err := readSource(r.sb, Dir+"/"+file)
 		if err != nil {
 			r.errs[file] = err.Error()
 			continue
 		}
-
-		hash := r.sourceHash(src)
+		if !want(src) {
+			continue
+		}
 		tool, loaded := r.user[file]
-		if !loaded || tool.hash != hash {
-			tool, err = r.load(strings.TrimSuffix(file, ".bas"), src)
+		if !loaded || tool.hash != src.hash {
+			tool, err = r.load(strings.TrimSuffix(file, ".bas"), src.Scripts[0].Text, src.libs)
 			if err != nil {
 				delete(r.user, file)
 				r.errs[file] = err.Error()
 				continue
 			}
-			tool.hash = hash
+			tool.hash, tool.version = src.hash, src.Version
 			tool.File = Dir + "/" + file
 			r.loaded[file] = tool
 			if len(tool.Warnings) > 0 {
@@ -224,39 +232,6 @@ func (r *Registry) Reload() {
 			delete(r.user, file)
 		}
 	}
-}
-
-var importRE = regexp.MustCompile(`(?i)\bimport\s*"([^"]+)"`)
-
-// sourceHash identifies a plugin by its own text and the text of every
-// script it imports, directly or through another import. Code moved into
-// plugins/lib is as much a part of what the plugin does as its own file, so
-// editing it there must count as changing the plugin. The search may also
-// match an import inside a comment or string, which only makes the hash cover
-// a file it did not need to.
-func (r *Registry) sourceHash(src string) [32]byte {
-	h := sha256.New()
-	seen := map[string]bool{}
-	var add func(string)
-	add = func(text string) {
-		// The length keeps one file's end from running into the next.
-		fmt.Fprintf(h, "%d\n%s", len(text), text)
-		for _, m := range importRE.FindAllStringSubmatch(text, -1) {
-			name := m[1]
-			if seen[name] || !nameRE.MatchString(name) {
-				continue
-			}
-			seen[name] = true
-			lib, err := r.sb.ReadFile(LibDir + "/" + name + ".bas")
-			if err != nil {
-				lib = "missing"
-			}
-			fmt.Fprintf(h, "\n%s\n", name)
-			add(lib)
-		}
-	}
-	add(src)
-	return [32]byte(h.Sum(nil))
 }
 
 // Errors returns the load failure for each plugin file that has one.
@@ -339,8 +314,14 @@ func (t *Tool) Fingerprint() string {
 	if t.Builtin {
 		return "builtin"
 	}
-	return hex.EncodeToString(t.hash[:8])
+	return fingerprint(t.hash)
 }
+
+// Version is the code the tool was loaded from.
+func (t *Tool) Version() Version { return Version{t.Fingerprint(), t.version.Scripts} }
+
+// Sandbox is the workspace the registry reads plugins from.
+func (r *Registry) Sandbox() *sandbox.Sandbox { return r.sb }
 
 func (r *Registry) find(name string) *Tool {
 	if t, ok := r.builtin[name]; ok {
@@ -354,8 +335,9 @@ func (r *Registry) find(name string) *Tool {
 	return nil
 }
 
-// newInterpreter builds an interpreter wired to the sandbox.
-func (r *Registry) newInterpreter(output *strings.Builder) *basic.MechBasic {
+// newInterpreter builds an interpreter wired to the sandbox. It can import only
+// the scripts in libs.
+func (r *Registry) newInterpreter(output *strings.Builder, libs map[string]library) *basic.MechBasic {
 	mb := basic.NewMechanicalBasic()
 	mb.SetMaxIterations(r.limits.MaxIterations)
 	mb.SetMaxCallDepth(500)
@@ -366,7 +348,11 @@ func (r *Registry) newInterpreter(output *strings.Builder) *basic.MechBasic {
 		if !nameRE.MatchString(name) {
 			return "", fmt.Errorf("import names may only use letters, digits, _ and -")
 		}
-		return r.sb.ReadFile(LibDir + "/" + name + ".bas")
+		lib, ok := libs[name]
+		if !ok {
+			return "", fmt.Errorf("write the import of %s plainly, as IMPORT \"%s\"", name, name)
+		}
+		return lib.source, lib.err
 	})
 	r.sb.Register(mb, func() context.Context { return r.callCtx })
 	registerDataLib(mb, func() context.Context { return r.callCtx })
@@ -378,9 +364,9 @@ func (r *Registry) timeout(ctx context.Context) (context.Context, context.Cancel
 }
 
 // load compiles a plugin and reads its manifest.
-func (r *Registry) load(defaultName, src string) (*Tool, error) {
+func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool, error) {
 	tool := &Tool{output: &strings.Builder{}}
-	tool.mb = r.newInterpreter(tool.output)
+	tool.mb = r.newInterpreter(tool.output, libs)
 
 	ctx, cancel := r.timeout(context.Background())
 	defer cancel()

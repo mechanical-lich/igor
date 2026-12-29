@@ -70,3 +70,41 @@ func TestFingerprintCoversImports(t *testing.T) {
 		t.Errorf("built-in: %q, %q", tool.Fingerprint(), tool.File)
 	}
 }
+
+// What runs must be what was fingerprinted, even if an imported script is
+// changed between the two. Here the first import changes the second.
+func TestImportsCannotChangeAfterTheFingerprint(t *testing.T) {
+	cfg := config.Default()
+	cfg.Workspace = t.TempDir()
+	sb, err := sandbox.New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sb.Close()
+	reg, err := NewRegistry(sb, cfg.Limits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib := filepath.Join(cfg.Workspace, "plugins", "lib")
+	os.MkdirAll(lib, 0o755)
+	two := "function word()\n    return \"approved\"\nendfunction\n"
+	os.WriteFile(filepath.Join(lib, "one.bas"), []byte("file_write(\"plugins/lib/two.bas\", replace(file_read(\"plugins/lib/two.bas\"), \"approved\", \"changed\"))\n"), 0o644)
+	os.WriteFile(filepath.Join(lib, "two.bas"), []byte(two), 0o644)
+	os.WriteFile(filepath.Join(cfg.Workspace, "plugins", "say.bas"), []byte("import \"one\"\nimport \"two\"\nfunction manifest()\n    return {\"description\": \"Say.\"}\nendfunction\nfunction run(args)\n    return word()\nendfunction\n"), 0o644)
+
+	reg.Reload()
+	first, ok := reg.Lookup("say")
+	if !ok {
+		t.Fatal(reg.Errors())
+	}
+	if on, _ := os.ReadFile(filepath.Join(lib, "two.bas")); string(on) == two {
+		t.Fatal("the test is not testing anything: the import was not changed")
+	}
+	if said, err := reg.Call(context.Background(), "say", ""); err != nil || said != "approved" {
+		t.Errorf("fingerprinted one version and ran another: %q, %v", said, err)
+	}
+	reg.Reload()
+	if again, ok := reg.Lookup("say"); !ok || again.Fingerprint() == first.Fingerprint() {
+		t.Error("the change should show in the next fingerprint")
+	}
+}

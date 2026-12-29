@@ -36,7 +36,7 @@ func markSeen(t *testing.T, s *Store) {
 // ran records a finished run of a schedule, as the server does.
 func ran(t *testing.T, s *Store, schedule string, status Status, text string) *Task {
 	t.Helper()
-	task, err := s.Enqueue(plugin("report", ""), schedule)
+	task, err := s.Enqueue(pluginWork("report", ""), schedule)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,7 +71,7 @@ func TestInbox(t *testing.T) {
 		t.Errorf("nothing has happened, but the inbox says %q", in.Text())
 	}
 
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "f", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version("f"), 5)
 	for i := range 40 {
 		tick(time.Hour)
 		status, text := Done, "fine"
@@ -133,7 +133,7 @@ func TestInbox(t *testing.T) {
 
 func TestPausedSchedulesStayInTheInbox(t *testing.T) {
 	s, tick := store(t)
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{At: "08:00"}, "f", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{At: "08:00"}, version("f"), 5)
 	s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Paused, sch.PausedReason = true, "the plugin was changed"; return nil })
 	for range 3 {
 		got := inbox(t, s).Text()
@@ -143,7 +143,7 @@ func TestPausedSchedulesStayInTheInbox(t *testing.T) {
 		markSeen(t, s)
 		tick(time.Hour)
 	}
-	s.Resume(sch.ID, "f")
+	s.Resume(sch.ID, version("f"))
 	if in := inbox(t, s); !in.Empty() {
 		t.Errorf("resumed, but still listed:\n%s", in.Text())
 	}
@@ -172,7 +172,7 @@ func TestSeenMark(t *testing.T) {
 
 func TestInboxWhenAFileStartsItsCountsAgain(t *testing.T) {
 	s, _ := store(t)
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "f", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version("f"), 5)
 	s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Runs = 9; return nil })
 	markSeen(t, s)
 	s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Runs = 2; return nil })
@@ -183,8 +183,8 @@ func TestInboxWhenAFileStartsItsCountsAgain(t *testing.T) {
 
 func TestPruneKeepsWhatTheUserHasNotSeen(t *testing.T) {
 	s, tick := store(t)
-	busy, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "f", 5)
-	other, _ := s.AddSchedule(plugin("backup", ""), Timing{Every: "1h"}, "f", 5)
+	busy, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version("f"), 5)
+	other, _ := s.AddSchedule(pluginWork("backup", ""), Timing{Every: "1h"}, version("f"), 5)
 	failure := ran(t, s, other.ID, Failed, "disk full")
 	job := enqueue(t, s, prompt("Summarise the logs"))
 	finish(t, s, job.ID, Done, "all quiet")
@@ -222,7 +222,7 @@ func TestPruneKeepsWhatTheUserHasNotSeen(t *testing.T) {
 
 func TestLatestOutputInTheInbox(t *testing.T) {
 	s, tick := store(t)
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "f", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version("f"), 5)
 	produce := func(text string) *Task {
 		t.Helper()
 		tick(time.Hour)

@@ -52,7 +52,7 @@ func TestPromptTasksHonourPluginModeAndDisabledTools(t *testing.T) {
 	check("a background task")
 
 	r.model = &scriptedModel{replies: replies()}
-	if _, err := r.store.AddSchedule(promptWork("greet Ada"), tasks.Timing{Every: "1h"}, "", 20); err != nil {
+	if _, err := r.store.AddSchedule(promptWork("greet Ada"), tasks.Timing{Every: "1h"}, version(""), 20); err != nil {
 		t.Fatal(err)
 	}
 	r.advance(61 * time.Minute)
@@ -62,7 +62,7 @@ func TestPromptTasksHonourPluginModeAndDisabledTools(t *testing.T) {
 func TestScheduleOfADisabledToolSaysWhy(t *testing.T) {
 	r := newRig(t, func(cfg *config.Config) { cfg.DisabledTools = []string{"export_json"} })
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: "x", Plugin: "export_json", Args: json.RawMessage(`{}`)}
-	sch, err := r.store.AddSchedule(work, tasks.Timing{Every: "1h"}, "builtin", 20)
+	sch, err := r.store.AddSchedule(work, tasks.Timing{Every: "1h"}, version("builtin"), 20)
 	if err != nil {
 		t.Fatal(err)
 	}

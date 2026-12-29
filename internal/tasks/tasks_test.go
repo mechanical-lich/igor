@@ -22,7 +22,7 @@ func store(t *testing.T) (*Store, func(time.Duration)) {
 	return s, func(d time.Duration) { now = now.Add(d) }
 }
 
-func plugin(name, args string) Work {
+func pluginWork(name, args string) Work {
 	return Work{Kind: KindPlugin, Title: "Run " + name, Plugin: name, Args: json.RawMessage(args)}
 }
 
@@ -52,7 +52,7 @@ func setStatus(t *testing.T, s *Store, id string, status Status) {
 
 func TestTaskRoundTrip(t *testing.T) {
 	s, _ := store(t)
-	made, err := s.Enqueue(plugin("report", `{"id": 1234567890123456789, "tag": "<a&b>"}`), "s-20261224-090000-abcd")
+	made, err := s.Enqueue(pluginWork("report", `{"id": 1234567890123456789, "tag": "<a&b>"}`), "s-20261224-090000-abcd")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestTaskRoundTrip(t *testing.T) {
 
 func TestScheduleRoundTrip(t *testing.T) {
 	s, _ := store(t)
-	made, err := s.AddSchedule(plugin("report", ""), Timing{Every: "12h"}, "f00d", 5)
+	made, err := s.AddSchedule(pluginWork("report", ""), Timing{Every: "12h"}, version("f00d"), 5)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,15 +108,15 @@ func TestParseInterval(t *testing.T) {
 
 func TestInvalidWorkIsRefused(t *testing.T) {
 	s, _ := store(t)
-	for _, w := range []Work{{}, {Kind: "shell"}, {Kind: KindPlugin}, {Kind: KindPrompt, Prompt: " \n"}, plugin("x", `[1]`), plugin("x", `{`)} {
+	for _, w := range []Work{{}, {Kind: "shell"}, {Kind: KindPlugin}, {Kind: KindPrompt, Prompt: " \n"}, pluginWork("x", `[1]`), pluginWork("x", `{`)} {
 		if _, err := s.Enqueue(w, ""); err == nil {
 			t.Errorf("task %+v should be refused", w)
 		}
-		if _, err := s.AddSchedule(w, Timing{Every: "1h"}, "", 5); err == nil {
+		if _, err := s.AddSchedule(w, Timing{Every: "1h"}, version(""), 5); err == nil {
 			t.Errorf("schedule %+v should be refused", w)
 		}
 	}
-	if _, err := s.AddSchedule(plugin("x", ""), Timing{Every: "soon"}, "", 5); err == nil {
+	if _, err := s.AddSchedule(pluginWork("x", ""), Timing{Every: "soon"}, version(""), 5); err == nil {
 		t.Error("a bad interval should be refused")
 	}
 	if len(s.Tasks())+len(s.Schedules()) != 0 {
@@ -194,7 +194,7 @@ func TestCancelInEachState(t *testing.T) {
 		}
 	}
 
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 5)
 	waiting, _ := s.Enqueue(sch.Work, sch.ID)
 	inProgress, _ := s.Enqueue(sch.Work, sch.ID)
 	setStatus(t, s, inProgress.ID, Running)
@@ -218,7 +218,7 @@ func TestCancelInEachState(t *testing.T) {
 
 func TestRemovedScheduleIsNotBroughtBack(t *testing.T) {
 	s, _ := store(t)
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 5)
 	s.Cancel(sch.ID)
 	// What the server does when a run it started earlier finishes.
 	if _, err := s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Runs++; return nil }); !errors.Is(err, ErrNotFound) {
@@ -233,7 +233,7 @@ func TestRemovedScheduleIsNotBroughtBack(t *testing.T) {
 func TestUpdatesFromTwoProgramsAreNotLost(t *testing.T) {
 	s, _ := store(t)
 	other := Open(s.dir)
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 5)
 	var wg sync.WaitGroup
 	for _, st := range []*Store{s, other} {
 		wg.Add(1)
@@ -255,11 +255,11 @@ func TestUpdatesFromTwoProgramsAreNotLost(t *testing.T) {
 func TestScheduleLimit(t *testing.T) {
 	s, _ := store(t)
 	for range 2 {
-		if _, err := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 2); err != nil {
+		if _, err := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 2); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
+	if _, err := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
 		t.Errorf("got %v", err)
 	}
 }
@@ -320,7 +320,7 @@ func TestPruneKeepsTheNewestAndAllUnfinished(t *testing.T) {
 func TestUnreadableFilesAreSkipped(t *testing.T) {
 	s, _ := store(t)
 	task := enqueue(t, s, prompt("fine"))
-	sch, _ := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 5)
 	broken := "20200101-000000-0000.json"
 	for folder, prefix := range map[string]string{"queue": "t-", "schedules": "s-"} {
 		dir := filepath.Join(s.dir, folder)
@@ -347,7 +347,7 @@ func TestListingAndDetails(t *testing.T) {
 	if got := s.Listing(); strings.Count(got, "none") != 2 {
 		t.Errorf("empty listing: %s", got)
 	}
-	sch, _ := s.AddSchedule(plugin("report", `{"n": 1}`), Timing{Every: "12h"}, "", 5)
+	sch, _ := s.AddSchedule(pluginWork("report", `{"n": 1}`), Timing{Every: "12h"}, version(""), 5)
 	s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Paused, sch.PausedReason = true, "the plugin changed"; return nil })
 	for range recentTasks + 3 {
 		tick(time.Minute)
@@ -380,7 +380,7 @@ func TestListingAndDetails(t *testing.T) {
 
 func TestArgsTextEscapesWhatDoesNotPrint(t *testing.T) {
 	// A right-to-left override could make the arguments read as something else.
-	w := plugin("x", "{\"a\": \"\u202e\u009bK\U000e0001\"}")
+	w := pluginWork("x", "{\"a\": \"\u202e\u009bK\U000e0001\"}")
 	if got, want := w.ArgsText(), `{"a":"\u202e\u009bK\udb40\udc01"}`; got != want {
 		t.Errorf("got %s, want %s", got, want)
 	}
@@ -388,7 +388,7 @@ func TestArgsTextEscapesWhatDoesNotPrint(t *testing.T) {
 
 func TestBackgroundTaskLimit(t *testing.T) {
 	s, _ := store(t)
-	s.Enqueue(plugin("report", ""), "s-20261224-090000-abcd") // a schedule's run takes no place
+	s.Enqueue(pluginWork("report", ""), "s-20261224-090000-abcd") // a schedule's run takes no place
 	first, err := s.EnqueueBackground(prompt("one"), 2)
 	if err != nil {
 		t.Fatal(err)
@@ -403,7 +403,7 @@ func TestBackgroundTaskLimit(t *testing.T) {
 	if len(s.Tasks()) != 3 {
 		t.Error("a refused task should not be saved")
 	}
-	if _, err := s.Enqueue(plugin("report", ""), "s-20261224-090000-ef01"); err != nil {
+	if _, err := s.Enqueue(pluginWork("report", ""), "s-20261224-090000-ef01"); err != nil {
 		t.Errorf("a full queue should not stop a schedule: %v", err)
 	}
 

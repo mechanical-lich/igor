@@ -211,6 +211,7 @@ for the workspace.
     "min_prompt_interval_seconds": 900,
     "max_failures": 3,
     "confirm_schedules": true,
+    "auto_approve": [],
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
     "chat_idle_seconds": 0
@@ -250,6 +251,7 @@ for the workspace.
 | `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
+| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. The only kind so far is `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed. Read Accepting changes automatically before you use it. Creating a schedule still asks. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see The inbox. |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
@@ -330,7 +332,10 @@ how long. Running out of credit ends the turn at once.
 **Files.** Every path a plugin uses is resolved inside the workspace. `..`
 cannot climb out, a leading `/` means the workspace root, and symlinks that
 point outside the workspace are refused. Error messages do not reveal host
-paths.
+paths. A file is replaced in one step, so nothing that reads it at that moment,
+in igor or outside it, gets a part of the new text. Until then the new text is in
+a file beside it whose name begins with `.igor-saving-`; plugins cannot see or use
+such names. Text is appended to the file itself.
 
 **Network.** Only `http` and `https` are allowed. By default, requests to
 loopback, private-network, link-local and cloud-metadata addresses are
@@ -599,8 +604,8 @@ igor asks first, showing when it will run, the first run, and what it does. It
 asks in the same way about a single run, giving its date and time.
 
 - For a plugin, its script and its arguments. If the script is changed later, the
-  schedule is paused until you approve it again. A single run fails instead, and
-  you can ask igor to set it up again.
+  schedule is paused until you approve it again; see Resuming. A single run fails
+  instead, and you can ask igor to set it up again.
 - For a prompt, the whole prompt, and a reminder that the model will use igor's
   tools with nobody watching. You are approving the request, not each thing the
   model does about it.
@@ -624,7 +629,14 @@ to create schedules unless `tasks.confirm_schedules` is `false`.
   prompt, apply only to this form.
 
 If the server was off when runs were due, it does one run when it starts, not
-all the missed ones. Tasks run one at a time, so a long one delays the rest.
+all the missed ones.
+
+**What runs at the same time.** At most one plugin task and one prompt task. The
+two kinds do not wait for each other, so your 8am report is on time even if a
+prompt has been running for an hour. Within a kind, tasks run one at a time, oldest
+first: two prompts would slow each other down on one model, and two scripts could
+collide on the same files. A schedule whose previous run has not finished when the
+next is due skips that one.
 
 **A single run** is a task that waits for its moment. You can give igor a delay
 ("in 10 minutes", "in 2 days") or a day and time ("tomorrow at 09:00", "Friday at
@@ -670,20 +682,124 @@ path is shown by `-task`.
 - A failed run is recorded with its error and is not retried. The schedule
   carries on, and is paused after `tasks.max_failures` failures in a row.
 - A schedule is paused if its plugin, or a script the plugin imports, is edited
-  or deleted after you approved it. The changed code does not run.
+  or deleted after you approved it. The changed code does not run, not even the
+  part outside its functions: for a plugin task the server loads only the approved
+  version, and no other plugin.
+- A run is held back while a prompt task is changing its plugin; see below.
 - A task that was running when the server crashed or was killed is marked as
   failed at the next start. It is not run again, because it may have done part
   of its work.
 - A prompt task is stopped after `tasks.prompt_timeout_seconds`, two hours by
   default, in case the model server has hung.
 
+**Plugins that are being changed.** A prompt task may write a plugin, try it and
+rewrite it several times. From the first time it writes or deletes a script until
+it ends, however it ends, the server does not start any run of that plugin, nor of
+a plugin that imports a script from `plugins/lib` being changed. A run that comes
+due waits, and other plugins go ahead of it. If the plugin is missing at that
+moment, it waits as well. Once the prompt task has ended:
+
+- If the plugin is as you approved it, the run starts, late.
+- If not, the schedule is paused until you approve the new version. A single run
+  fails.
+
+While it waits, the run is shown as held back, with the task it waits for, in
+`-tasks`, the Tasks view, the inbox and the server's output. Afterwards the inbox
+and `-task` say how late it was and why.
+
+The server cannot see what a chat is changing. There, only the rule about approved
+versions applies: if a run comes due when a chat has changed its plugin, nothing
+unapproved runs, but the schedule is paused at once, even if the chat is about to
+put the plugin back or ask you to approve it. Resume it when the chat is done. A
+single run fails, and has to be set up again.
+
 **Resuming.** Once the cause is fixed, press `r` in the Schedules view, ask igor
 to resume the schedule, or use `./igor -unpause <id>`. If the plugin is not the
-version you approved, you are asked to approve it again. A prompt cannot change,
-so it resumes without asking. The failure count starts afresh, and the next run is
+version you approved, you are shown what changed and asked what to do; see below.
+A prompt cannot change, so it resumes without asking. The failure count starts afresh, and the next run is
 at the schedule's next usual time; missed runs are not made up. Resuming also
 accepts an edited plugin before the server has paused its schedule. To change a
 schedule's prompt, arguments or timing, cancel it and make a new one.
+
+**When a plugin has changed.** igor keeps a copy of the code you approve, the
+plugin and every script it imports, so it can show you the difference:
+
+```
+What is different from the version you approved:
+  plugins/sales_report.bas: changed, 1 line added and 1 removed
+    by task t-20261224-101500-3fa2 (Tidy the reports), which ended on Thu 2026-12-24 10:21
+
+plugins/sales_report.bas
+  (line 7)
+        total = total + val(row["amount"])
+    next
+  -     file_append("reports/sales.txt", "total " + str(total))
+  +     file_write("reports/sales.txt", "total " + str(total))
+    return "total " + str(total)
+```
+
+To look without deciding, use `./igor -task <schedule id>`, or press Enter on the
+schedule in the Schedules view. When you resume it, the same is part of the
+question, cut off after 200 lines, and you have three answers:
+
+- `yes` approves the new version.
+- `restore` puts back the version you approved. igor names the files it will
+  overwrite and asks once more, because what they hold now is lost. Other plugins
+  that import a restored script get the old one too. It is refused while a
+  background prompt is changing one of those files.
+- Anything else leaves everything as it was.
+
+Only you can give these answers. The model can ask for a schedule to be resumed,
+but the question comes to you, and with `-p` the answer is always no. If
+`tasks.confirm_schedules` is `false` nobody is asked, and resuming accepts the
+plugin as it is. To have the server accept changes by itself, see Accepting changes
+automatically.
+
+A change is put down to a background prompt only if the file is still exactly as
+that prompt left it. For any other change igor can only say when the file was last
+changed, since it does not record what chats, plugins or people write.
+
+A single run that failed because its plugin had changed shows the same difference
+with `./igor -task <id>`. It cannot be resumed, as its moment has passed.
+
+The copies are in `tasks/approved/` in the home folder, where plugins cannot reach
+them. One is deleted when no schedule or task needs it any more. No copy is kept of
+a plugin larger than 1 MB with its imports. A schedule approved before igor kept
+copies gets one at its next run, if the plugin is still as approved; otherwise you
+are shown the plugin as it is now, with nothing to compare it to.
+
+**Accepting changes automatically.** With `"auto_approve": ["plugin_changes"]`
+under `tasks`, a schedule whose plugin was changed is not paused. The server
+accepts the version it finds and runs it. A single run whose plugin was changed
+goes ahead too, instead of failing.
+
+This gives up a check. A background prompt or a chat can then change the code that a
+schedule runs, and the new code runs unattended at the next slot without anyone
+having read it. What it can reach is limited as for any plugin, to the workspace
+folder and to what your network settings allow. `igor-server` says at start that the
+setting is on.
+
+What stays the same:
+
+- A plugin that a background prompt is changing is not run until that prompt has
+  ended. What it is then is what is accepted. A chat is not waited for, so a version
+  it has not finished can be accepted and run.
+- The schedule is still paused if the plugin was deleted, does not load, has another
+  name, or needs an argument that the schedule does not give.
+- Creating a schedule asks you, unless `tasks.confirm_schedules` is `false`.
+- Schedules that were already paused stay paused until you resume them.
+- Only the config file turns it on. It cannot be used with a config file inside the
+  workspace, where a plugin could change it.
+
+You can always see what was accepted. The inbox tells you, with who changed the
+plugin where that is known, and the schedule says so in `-tasks` and the Schedules
+view until you deal with it. `./igor -task <id>` shows the differences. To approve
+the new version yourself, or `restore` the one you approved before, press `r` in the
+Schedules view or use `./igor -unpause <id>`, although the schedule is not paused.
+
+igor keeps one earlier version: the last one you approved yourself, however many
+were accepted since. Versions in between are not kept, and the differences shown are
+always from yours to the latest.
 
 **How it works.** igor and the server never talk to each other. They share the
 JSON files in `tasks/`, so either can be started or stopped at any time, and
@@ -706,15 +822,17 @@ Leave out `days` to run every day. For an interval, replace `at` and `days` with
 with `at` waits for that time, and one with `every` runs straight away. For a
 prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
 `args`. Without a `fingerprint`, the server records the plugin as it is on the
-first run and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.
+first run, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.
 
 **Limits of this version:**
 
 - One time of day for each schedule, in the server's time zone. For several
   times a day, make several schedules. Cron expressions are not supported, nor
   are days of the month.
-- Tasks work in the same workspace as your chats and can change the same files
-  at the same time.
+- Tasks work in the same workspace as each other and as your chats. A plugin, a
+  prompt task and a chat can change the same files at the same time. No file is
+  ever read half written, but if two of them read, change and replace the same
+  one, the last to write wins.
 - Results stay in the task's record, and in whatever files the task writes.
   You are told what finished in the inbox, not by a notification at the time. A
   record keeps the first 50,000 characters of a result.
@@ -918,6 +1036,7 @@ not show here.
 | `internal/notes` | The notes file and its limits |
 | `internal/tasks` | The files that hold tasks and schedules |
 | `internal/server` | The loop that runs them |
+| `internal/review` | Shows how a plugin differs from the version that was approved |
 | `internal/filelock` | File locks shared by igor and igor-server |
 | `internal/safetext` | Makes text from files, the web and the model safe to show in a terminal |
 | `internal/config` | Config loading and defaults |

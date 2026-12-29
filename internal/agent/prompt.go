@@ -7,7 +7,7 @@ import "github.com/mechanical-lich/igor/internal/plugin"
 // harness do not have these tools.
 const taskPrompt = `# Background and recurring work
 
-A separate program, igor-server, does work while nobody is chatting. It runs one task at a time and only when it is running; every task tool's result says whether it is. If it is not, tell the user to start igor-server.
+A separate program, igor-server, does work while nobody is chatting. It works only while it is running; every task tool's result says whether it is. If it is not, tell the user to start igor-server.
 
 - Recurring work ("generate this report every morning"): schedule a plugin. The plugin then runs by itself each time, without you, so it must do the whole job, including writing a file if one is wanted. What its latest run returned is shown in the user's inbox.
   1. Write a plugin that does the job, or pick one that already does.

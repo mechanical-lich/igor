@@ -37,7 +37,10 @@ func (s *Store) Listing() string {
 		w.Flush()
 		for _, sch := range schedules {
 			if sch.Paused {
-				fmt.Fprintf(&b, "  %s is paused: %s\n", sch.ID, OneLine(sch.PausedReason, 300))
+				fmt.Fprintf(&b, "  %s is paused: %s\n", sch.ID, OneLine(sch.PausedReason, 600))
+			}
+			if sch.Accepted != nil {
+				fmt.Fprintf(&b, "  %s: %s\n", sch.ID, OneLine(s.AcceptedText(sch.Accepted), 600))
 			}
 		}
 	}
@@ -66,11 +69,15 @@ func (s *Store) Listing() string {
 		if outcome == "" {
 			outcome = t.Result
 		}
+		width := 60
 		if t.Waiting() {
 			outcome = "to run " + s.DueText(t)
 		}
+		if t.HeldBack() {
+			outcome, width = "held back: "+t.Held, 160
+		}
 		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.Kind,
-			OneLine(t.Name(), 40), OneLine(outcome, 60))
+			OneLine(t.Name(), 40), OneLine(outcome, width))
 	}
 	w.Flush()
 	if hidden > 0 {
@@ -109,6 +116,9 @@ func (s *Store) when(t time.Time) string {
 // DueText says when a one-off that is waiting for its moment will run.
 func (s *Store) DueText(t *Task) string {
 	if !t.NotBefore.After(s.now()) {
+		if t.HeldBack() {
+			return "once, due now, but held back: " + t.Held
+		}
 		return "once, due now"
 	}
 	return "once, on " + s.Show(t.NotBefore)
@@ -162,9 +172,15 @@ func (s *Store) taskDetails(t *Task, work bool) string {
 	} else if !t.NotBefore.IsZero() {
 		line(&b, "Set for", "%s", s.when(t.NotBefore))
 	}
+	if t.HeldBack() {
+		line(&b, "Held back", "%s. It will start, or be checked again, once that task has ended.", t.Held)
+	}
 	line(&b, "Created", "%s", s.when(t.Created))
 	if !t.Started.IsZero() {
 		line(&b, "Started", "%s", s.when(t.Started))
+	}
+	if late := t.Late(); late != "" {
+		line(&b, "Late", "%s", late)
 	}
 	if !t.Finished.IsZero() {
 		took := ""
@@ -172,6 +188,9 @@ func (s *Store) taskDetails(t *Task, work bool) string {
 			took = fmt.Sprintf(" (took %s)", t.Finished.Sub(t.Started).Round(10*time.Millisecond))
 		}
 		line(&b, "Finished", "%s%s", s.when(t.Finished), took)
+	}
+	if t.Accepted != nil {
+		line(&b, "Changed", "%s", s.AcceptedText(t.Accepted))
 	}
 	if t.Log != "" {
 		line(&b, "Log", "%s", t.Log)
@@ -195,12 +214,20 @@ func (s *Store) scheduleDetails(sch *Schedule) string {
 	} else {
 		line(&b, "Next run", "%s", s.NextRunText(sch))
 	}
+	if sch.Accepted != nil {
+		line(&b, "Changed", "%s", s.AcceptedText(sch.Accepted))
+	}
 	line(&b, "Created", "%s", s.when(sch.Created))
 	inARow := ""
 	if sch.Failures > 0 {
 		inARow = fmt.Sprintf(" (%d in a row, most recently)", sch.Failures)
 	}
 	line(&b, "So far", "%d finished, %d failed%s", sch.Runs, sch.FailedRuns, inARow)
+	for _, t := range s.Unfinished() {
+		if t.ScheduleID == sch.ID && t.HeldBack() {
+			line(&b, "Waiting", "task %s, held back: %s", t.ID, t.Held)
+		}
+	}
 	if sch.LastTaskID == "" {
 		return b.String()
 	}

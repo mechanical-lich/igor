@@ -310,8 +310,8 @@ func TestResumeSchedule(t *testing.T) {
 
 func TestResumeRefusals(t *testing.T) {
 	store := tasks.Open(filepath.Join(t.TempDir(), "tasks"))
-	gone, _ := store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Plugin: "gone"}, tasks.Timing{Every: "1h"}, "f", 5)
-	noArgs, _ := store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Plugin: "shout"}, tasks.Timing{Every: "1h"}, "f", 5)
+	gone, _ := store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Plugin: "gone"}, tasks.Timing{Every: "1h"}, version("f"), 5)
+	noArgs, _ := store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Plugin: "shout"}, tasks.Timing{Every: "1h"}, version("f"), 5)
 	results, _ := taskChat(t, func(o *TaskOptions) { o.Store = store },
 		call("1", "resume_schedule", map[string]any{"id": gone.ID}),
 		call("2", "resume_schedule", map[string]any{"id": noArgs.ID}),

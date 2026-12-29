@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/mechanical-lich/igor/internal/app"
 )
 
 // dialog is a question that has to be answered before anything else.
@@ -17,6 +18,9 @@ type dialog struct {
 	// Enter. A dialog that asks for one key could be answered by accident: it
 	// opens by itself, perhaps while the user is typing.
 	approval bool
+	kind     app.QuestionKind
+	restore  func()   // for an approval that has this third answer, else nil
+	prompts  []string // what to ask for, the longest first
 	typed    string
 	ctx      context.Context // for an approval: whether the answer is still wanted
 
@@ -29,8 +33,10 @@ type dialog struct {
 // question is an approval on its way from the goroutine that needs it.
 type question struct {
 	ctx    context.Context
-	text   string
-	answer chan bool
+	title  string
+	q      app.Question
+	plain  bool // yes or no is all there is
+	answer chan app.Decision
 }
 
 // approver carries questions to the user interface.
@@ -38,18 +44,37 @@ type approver struct{ questions chan question }
 
 // Approve implements app.Approver.
 func (a *approver) Approve(ctx context.Context, text string) (bool, error) {
-	q := question{ctx, text, make(chan bool, 1)}
+	q := question{ctx: ctx, title: "Approve this schedule?", q: app.Question{Text: text}, plain: true}
+	return a.put(q) == app.Approve, nil
+}
+
+// Ask implements app.Approver.
+func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error) {
+	title := "Approve the new version?"
+	switch q.Kind {
+	case app.AskBroken:
+		title = "Put the approved version back?"
+	case app.AskOverwrite:
+		title = "Overwrite these files?"
+	}
+	return a.put(question{ctx: ctx, title: title, q: q}), nil
+}
+
+func (a *approver) put(q question) app.Decision {
+	q.answer = make(chan app.Decision, 1)
 	select {
 	case a.questions <- q:
-	case <-ctx.Done():
-		return false, nil
+	case <-q.ctx.Done():
+		return app.Refuse
 	}
 	select {
-	case yes := <-q.answer:
-		return yes && ctx.Err() == nil, nil
-	case <-ctx.Done():
-		return false, nil
+	case answer := <-q.answer:
+		if q.ctx.Err() == nil {
+			return answer
+		}
+	case <-q.ctx.Done():
 	}
+	return app.Refuse
 }
 
 func (a *approver) next() tea.Msg { return <-a.questions }
@@ -59,9 +84,22 @@ func (m *model) ask(q question) {
 		return
 	}
 	d := &dialog{
-		title: "Approve this schedule?", body: q.text, approval: true, ctx: q.ctx,
-		yes: func() tea.Cmd { q.answer <- true; return nil },
-		no:  func() { q.answer <- false },
+		title: q.title, body: q.q.Text, approval: true, kind: q.q.Kind, ctx: q.ctx,
+		yes:     func() tea.Cmd { q.answer <- app.Approve; return nil },
+		no:      func() { q.answer <- app.Refuse },
+		prompts: []string{"Type yes and press Enter to approve. Esc refuses: ", "yes + Enter approves, Esc refuses: ", "Approve? "},
+	}
+	restore := func() { q.answer <- app.Restore }
+	switch {
+	case q.plain:
+	case d.kind == app.AskChanged:
+		d.restore = restore
+		d.prompts = []string{"yes approves, restore puts the old one back, Esc leaves it: ", "yes, restore or Esc: ", "Answer: "}
+	case d.kind == app.AskBroken:
+		d.yes, d.restore = nil, restore
+		d.prompts = []string{"Type restore and press Enter to do so. Esc leaves it: ", "restore + Enter, or Esc: ", "Answer: "}
+	case d.kind == app.AskOverwrite:
+		d.prompts = []string{"Type yes and press Enter to overwrite. Esc changes nothing: ", "yes + Enter overwrites, Esc does not: ", "Overwrite? "}
 	}
 	// One at a time. The user may be in the middle of answering another.
 	m.waiting = append(m.waiting, d)
@@ -142,7 +180,21 @@ func (m *model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 			}
 		case key == "enter":
 			switch strings.ToLower(strings.TrimSpace(d.typed)) {
+			case "restore":
+				// Need not be read first: it is for somebody who does not want
+				// the change, whatever it is, and there is a question to follow.
+				if d.restore == nil {
+					break
+				}
+				m.dialog = nil
+				d.restore()
+				m.nextDialog()
+				return nil
 			case "y", "yes":
+				if d.yes == nil {
+					d.hint, d.typed = "This version cannot be approved.", ""
+					return nil
+				}
 				if !d.read {
 					d.hint = "There is more to read first. Page Down shows it."
 					return nil
@@ -193,12 +245,11 @@ func (m *model) drawDialog() (box []string, x, y int) {
 	box = append(box, row(more))
 	x = -1
 	if d.approval {
-		prompt := "Type yes and press Enter to approve. Esc refuses: "
-		if w-4 < len(prompt)+6 {
-			prompt = "yes + Enter approves, Esc refuses: "
-		}
-		if w-4 < len(prompt)+6 {
-			prompt = "Approve? "
+		prompt := d.prompts[0]
+		for _, shorter := range d.prompts[1:] {
+			if w-4 < len(prompt)+8 { // room for the longest answer
+				prompt = shorter
+			}
 		}
 		box = append(box, row(prompt+d.typed))
 		x, y = 2+len(prompt)+len([]rune(d.typed)), len(box)-1

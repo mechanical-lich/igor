@@ -61,7 +61,9 @@ func (m *model) rows(w int) []row {
 			if t.CancelRequested && t.Status == tasks.Running {
 				status = "stopping"
 			}
-			if t.Waiting() {
+			if t.HeldBack() {
+				status = "held back"
+			} else if t.Waiting() {
 				rows = append(rows, row{id: t.ID, lines: []string{fmt.Sprintf("%-9s  %s  %s", "waits for", m.app.ShowTime(t.NotBefore), oneLine(t.Name()))}})
 				continue
 			}
@@ -89,6 +91,12 @@ func (m *model) rows(w int) []row {
 					reason = "no reason was recorded"
 				}
 				lines = append(lines, wrap("Paused: "+reason, w-2)...)
+				if len(s.Changes) > 0 {
+					lines = append(lines, wrap("Enter shows what is different. r lets you approve it, or put the old version back.", w-2)...)
+				}
+			}
+			if a := s.Accepted; a != nil {
+				lines = append(lines, wrap("Its plugin was changed, and accepted automatically on "+m.app.ShowTime(a.At)+". Enter shows what is different. r lets you approve it yourself, or put the old version back.", w-2)...)
 			}
 			rows = append(rows, row{id: s.ID, lines: append(lines, "")})
 		}

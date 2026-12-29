@@ -1,8 +1,14 @@
 // Package server runs queued tasks and schedules with nobody at the prompt.
 //
-// Its core is Step, which looks at the tasks folder once and does whatever is
-// due. Run calls Step on a timer; tests call it directly with a clock of their
-// own.
+// Tasks run in two lanes, one for prompts and one for plugins. Each does one
+// task at a time: two prompts would slow each other down on one model, and two
+// scripts could collide on files. The lanes run side by side, so that a prompt
+// that takes hours does not hold up a script that takes a moment.
+//
+// The core is Step, which looks at the tasks folder once and starts whatever is
+// due in each lane that is free. Run calls Step on a timer and when a task
+// ends; tests call it directly, with a clock of their own, and wait for a lane
+// when they want its task to be over.
 package server
 
 import (
@@ -11,6 +17,7 @@ import (
 	"fmt"
 	"runtime/debug"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/agent"
@@ -19,6 +26,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/review"
 	"github.com/mechanical-lich/igor/internal/sandbox"
 	"github.com/mechanical-lich/igor/internal/sessionlog"
 	"github.com/mechanical-lich/igor/internal/tasks"
@@ -40,20 +48,59 @@ var (
 // errSkip makes an update leave the record as it is.
 var errSkip = errors.New("skip")
 
-// Server runs tasks one at a time.
+// Server runs tasks. Step, Run and wait must be called from one goroutine.
 type Server struct {
 	cfg      config.Config
 	store    *tasks.Store
 	newModel func() llm.Client
-	report   func(line string)
 
-	// How often to look for work, and for a request to cancel the task that
-	// is running.
+	reporting sync.Mutex // so that report gets one line at a time
+	report    func(line string)
+
+	// How often to look for work, and for a request to cancel a task that is
+	// running.
 	poll, cancelPoll time.Duration
+
+	plugins, prompts lane
+	// ended is sent to when a lane has become free after running a task.
+	ended chan struct{}
 
 	// holding is set while a prompt task is waiting for the chat to go quiet,
 	// so that this is reported once rather than on every step.
 	holding bool
+
+	// settling is held while the end of a run is written down, which takes
+	// several steps: its record, its schedule, and clearing out old records.
+	// Without it the other lane could delete the record of a run its schedule
+	// does not point to yet, or the next run be queued for a schedule that is
+	// about to be paused.
+	settling sync.Mutex
+
+	edits edits
+}
+
+// lane is where tasks of one kind run, one after the other.
+type lane struct {
+	kind tasks.Kind
+	done chan struct{} // closed when the latest task is over; nil before the first
+}
+
+func (l *lane) free() bool {
+	if l.done == nil {
+		return true
+	}
+	select {
+	case <-l.done:
+		return true
+	default:
+		return false
+	}
+}
+
+func (l *lane) wait() {
+	if l.done != nil {
+		<-l.done
+	}
 }
 
 // New returns a server for the tasks in store. newModel supplies the client
@@ -63,6 +110,8 @@ func New(cfg config.Config, store *tasks.Store, newModel func() llm.Client, repo
 	return &Server{
 		cfg: cfg, store: store, newModel: newModel, report: report,
 		poll: time.Second, cancelPoll: 500 * time.Millisecond,
+		plugins: lane{kind: tasks.KindPlugin}, prompts: lane{kind: tasks.KindPrompt},
+		ended: make(chan struct{}, 1),
 	}
 }
 
@@ -82,22 +131,40 @@ func Lock(cfg *config.Config) (*filelock.Lock, error) {
 // Running reports whether a server is running for a home folder.
 func Running(cfg *config.Config) bool { return filelock.Held(cfg.ServerLockPath()) }
 
-func (s *Server) sayf(format string, args ...any) { s.report(fmt.Sprintf(format, args...)) }
+func (s *Server) sayf(format string, args ...any) {
+	s.reporting.Lock()
+	defer s.reporting.Unlock()
+	s.report(fmt.Sprintf(format, args...))
+}
+
+// called is how the server's lines refer to a task. Two can be in progress, so
+// every line has to say which it is about.
+func called(t *tasks.Task) string {
+	if t.Title == "" {
+		return "task " + t.ID
+	}
+	return fmt.Sprintf("task %s (%s)", t.ID, tasks.OneLine(t.Title, 60))
+}
 
 // Run recovers from any earlier interruption and then works until ctx is
-// cancelled. A plugin task in progress at that point is allowed to finish,
-// which takes no longer than the tool time limit; a prompt task is stopped.
+// cancelled, and returns when both lanes have stopped. A plugin task in progress
+// at that point is allowed to finish, which takes no longer than the tool time
+// limit; a prompt task is stopped.
 func (s *Server) Run(ctx context.Context) {
 	s.Recover()
+	if s.cfg.Tasks.AutoApproves(config.PluginChanges) {
+		s.sayf("tasks.auto_approve includes %q: when a scheduled plugin is changed, the new version is accepted and run without asking you", config.PluginChanges)
+	}
 	for ctx.Err() == nil {
-		if s.Step(ctx) {
-			continue // there may be more waiting
-		}
+		s.Step(ctx)
 		select {
 		case <-ctx.Done():
+		case <-s.ended: // there may be more waiting for that lane
 		case <-time.After(s.poll):
 		}
 	}
+	s.plugins.wait()
+	s.prompts.wait()
 }
 
 // Recover deals with tasks an earlier server left marked as running. They are
@@ -117,7 +184,7 @@ func (s *Server) Recover() {
 			s.sayf("could not update a task left over from last time: %v", err)
 			continue
 		}
-		s.sayf("task %s was interrupted when the server last stopped; marked as failed", t.ID)
+		s.sayf("%s was interrupted when the server last stopped; marked as failed", called(t))
 		// Not counted towards pausing the schedule: stopping the server says
 		// nothing about whether the script works.
 		s.updateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
@@ -129,37 +196,78 @@ func (s *Server) Recover() {
 	}
 }
 
-// Step queues a task for every schedule that is due, then runs the oldest
-// queued task that may start to completion. It reports whether it ran one.
+// Step queues a task for every schedule that is due, then starts the oldest
+// queued task that may run in each lane that is free. It does not wait for them.
+// It reports whether it started anything.
 func (s *Server) Step(ctx context.Context) bool {
 	s.fireSchedules()
-	if ctx.Err() != nil {
-		return false
+	started := false
+	for _, l := range []*lane{&s.plugins, &s.prompts} {
+		if ctx.Err() != nil || !l.free() {
+			continue
+		}
+		if next := s.runnable(l.kind); len(next) > 0 {
+			s.start(ctx, l, next)
+			started = true
+		}
 	}
+	return started
+}
+
+// runnable returns the queued tasks of a kind that may start now, oldest first.
+func (s *Server) runnable(kind tasks.Kind) []*tasks.Task {
 	idle := time.Duration(s.cfg.Tasks.ChatIdleSeconds) * time.Second
-	chatInUse := idle > 0 && s.store.ChatUsedWithin(idle)
-	if !chatInUse {
+	// Only prompts wait for the chat: plugins do not use the model.
+	chatInUse := kind == tasks.KindPrompt && idle > 0 && s.store.ChatUsedWithin(idle)
+	if kind == tasks.KindPrompt && !chatInUse {
 		s.holding = false
 	}
+	var out []*tasks.Task
 	for _, t := range s.store.Unfinished() {
-		if t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) {
+		// A file edited by hand may hold a kind there is no such thing as. It
+		// goes with the plugins, where it fails at once with an error.
+		lane := tasks.KindPlugin
+		if t.Kind == tasks.KindPrompt {
+			lane = tasks.KindPrompt
+		}
+		if lane != kind || t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) || s.edits.holds(t.ID) {
 			continue
 		}
-		// Plugin tasks do not use the model, so they go ahead of a prompt
-		// task that is being held.
-		if chatInUse && t.Kind == tasks.KindPrompt {
+		if chatInUse {
 			if !s.holding {
 				s.holding = true
-				s.sayf("task %s is waiting until no chat has been used for %s", t.ID, idle)
+				s.sayf("%s is waiting until no chat has been used for %s", called(t), idle)
 			}
-			continue
+			break
 		}
-		if s.runTask(ctx, t.ID) {
-			s.store.Prune(s.cfg.Tasks.KeepFinished)
-			return true
-		}
+		out = append(out, t)
 	}
-	return false
+	return out
+}
+
+// start runs the first of these tasks that turns out able to, in a goroutine.
+// The others are there because one may have been cancelled a moment ago, or have
+// to wait for its plugin.
+func (s *Server) start(ctx context.Context, l *lane, next []*tasks.Task) {
+	done := make(chan struct{})
+	l.done = done
+	go func() {
+		ran := false
+		for _, t := range next {
+			if ran = s.runTask(ctx, t); ran || ctx.Err() != nil {
+				break
+			}
+		}
+		close(done)
+		// Not after a failure to start anything, or a full disk would have the
+		// server trying again without a pause.
+		if ran {
+			select {
+			case s.ended <- struct{}{}:
+			default:
+			}
+		}
+	}()
 }
 
 // -----------------------------------------------------------------------------
@@ -167,6 +275,8 @@ func (s *Server) Step(ctx context.Context) bool {
 // -----------------------------------------------------------------------------
 
 func (s *Server) fireSchedules() {
+	s.settling.Lock()
+	defer s.settling.Unlock()
 	now := s.store.Now()
 	var due []*tasks.Schedule
 	for _, sch := range s.store.Schedules() {
@@ -195,12 +305,18 @@ func (s *Server) fireSchedules() {
 		// Move the schedule on before queuing the run. If the server died
 		// between the two, one run would be missed; the other way round it
 		// would happen twice.
-		if !s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error { sch.NextRun = next; return nil }) {
+		if !s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error {
+			if sch.Paused || sch.NextRun.After(now) {
+				return errSkip // the chat paused or resumed it just now
+			}
+			sch.NextRun = next
+			return nil
+		}) {
 			continue
 		}
 		if busy[sch.ID] {
-			// Tasks run one at a time, so a long one can hold up a frequent
-			// schedule. Letting its runs pile up would help nobody.
+			// It may be running, behind another task, or held back. Letting
+			// runs pile up would help nobody.
 			s.sayf("schedule %s is due, but its previous run has not finished; skipping this one", sch.ID)
 			continue
 		}
@@ -222,11 +338,18 @@ func (s *Server) replanned(sch *tasks.Schedule, now time.Time) bool {
 	if sch.At == "" || !sch.NextRun.IsZero() && !sch.NextRun.After(now) {
 		return false
 	}
-	next, err := sch.Next(sch.NextRun, now)
-	if err != nil || next.Equal(sch.NextRun) {
+	planned := sch.NextRun
+	next, err := sch.Next(planned, now)
+	if err != nil || next.Equal(planned) {
 		return false // a mistake in the file is dealt with when it fires
 	}
-	return s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error { sch.NextRun = next; return nil })
+	return s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error {
+		if !sch.NextRun.Equal(planned) {
+			return errSkip // changed since it was read
+		}
+		sch.NextRun = next
+		return nil
+	})
 }
 
 func (s *Server) pause(id, reason string) {
@@ -239,13 +362,16 @@ func (s *Server) pause(id, reason string) {
 }
 
 // updateSchedule changes a schedule and reports whether it did. The schedule
-// may have been removed in the meantime, which is not a problem.
+// may have been removed in the meantime, which is not a problem. change is given
+// the schedule as it is at that moment, and any decision that depends on it has
+// to be made there: the chat and the other lane may have changed it since it was
+// last read.
 func (s *Server) updateSchedule(id string, change func(*tasks.Schedule) error) bool {
 	if id == "" {
 		return false
 	}
 	_, err := s.store.UpdateSchedule(id, change)
-	if err != nil && !errors.Is(err, tasks.ErrNotFound) {
+	if err != nil && !errors.Is(err, tasks.ErrNotFound) && !errors.Is(err, errSkip) {
 		s.sayf("could not update schedule %s: %v", id, err)
 	}
 	return err == nil
@@ -255,8 +381,24 @@ func (s *Server) updateSchedule(id string, change func(*tasks.Schedule) error) b
 // Tasks
 // -----------------------------------------------------------------------------
 
-func (s *Server) runTask(ctx context.Context, id string) bool {
-	t, err := s.store.UpdateTask(id, func(t *tasks.Task) error {
+// runTask runs a task to its end. It reports whether it did: the task may have
+// been cancelled a moment ago, or have to wait until its plugin is finished.
+func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
+	// Before the task is marked as started, because whether it may start
+	// depends on which files its plugin is made of.
+	b, prepareErr := s.prepare(queued)
+	defer b.close()
+	if queued.Kind == tasks.KindPrompt {
+		defer s.edits.over()
+	}
+	if prepareErr == nil && queued.Kind == tasks.KindPlugin && s.holdBack(queued, b) {
+		return false
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+
+	t, err := s.store.UpdateTask(queued.ID, func(t *tasks.Task) error {
 		if t.Status != tasks.Queued {
 			return errSkip // cancelled a moment ago
 		}
@@ -267,11 +409,11 @@ func (s *Server) runTask(ctx context.Context, id string) bool {
 		if !errors.Is(err, errSkip) && !errors.Is(err, tasks.ErrNotFound) {
 			// Not run: with no record that it started, it would be run
 			// again on every step.
-			s.sayf("could not start task %s: %v", id, err)
+			s.sayf("could not start %s: %v", called(queued), err)
 		}
 		return false
 	}
-	s.sayf("task %s started: %s", t.ID, t.Describe())
+	s.sayf("%s started: %s", called(t), t.Describe())
 
 	// A plugin task is short and may be half-way through writing a file, so
 	// stopping the server waits for it. A prompt task can last for hours.
@@ -285,7 +427,10 @@ func (s *Server) runTask(ctx context.Context, id string) bool {
 		defer close(watching)
 		s.watchForCancel(runCtx, t.ID, stop)
 	}()
-	result, notRun, err := s.carryOut(runCtx, t)
+	var result, notRun string
+	if err = prepareErr; err == nil {
+		result, notRun, err = s.carryOut(runCtx, t, b)
+	}
 	cause := context.Cause(runCtx)
 	stop(nil)
 	<-watching
@@ -301,10 +446,17 @@ func (s *Server) runTask(ctx context.Context, id string) bool {
 	case err != nil:
 		status = tasks.Failed
 	}
+
+	if t.Kind == tasks.KindPrompt && b.sandbox != nil {
+		s.wrote(t.ID, b.sandbox)
+	}
+	s.settling.Lock()
+	defer s.settling.Unlock()
 	s.finish(t, status, result, err)
 	if t.ScheduleID != "" && notRun == "" {
 		s.recordRun(t, status, result, err)
 	}
+	s.store.Prune(s.cfg.Tasks.KeepFinished)
 	return true
 }
 
@@ -318,14 +470,14 @@ func (s *Server) finish(t *tasks.Task, status tasks.Status, result string, taskE
 		return nil
 	})
 	if err != nil {
-		s.sayf("task %s ended (%s), but its record could not be saved: %v", t.ID, status, err)
+		s.sayf("%s ended (%s), but its record could not be saved: %v", called(t), status, err)
 		return
 	}
 	took := saved.Finished.Sub(saved.Started).Round(10 * time.Millisecond)
 	if taskErr != nil {
-		s.sayf("task %s %s after %s: %s", t.ID, status, took, tasks.OneLine(taskErr.Error(), 300))
+		s.sayf("%s %s after %s: %s", called(t), status, took, tasks.OneLine(taskErr.Error(), 300))
 	} else {
-		s.sayf("task %s %s in %s", t.ID, status, took)
+		s.sayf("%s %s in %s", called(t), status, took)
 	}
 }
 
@@ -375,105 +527,310 @@ func (s *Server) watchForCancel(ctx context.Context, id string, stop context.Can
 	}
 }
 
+// caught turns a panic into an error. A bug set off by one task must not take
+// down the server and with it every schedule and the task in the other lane.
+func caught(err *error) {
+	if p := recover(); p != nil {
+		*err = fmt.Errorf("igor crashed while running this task: %v\n%s", p, debug.Stack())
+	}
+}
+
+// bench is what one task works with. Each task gets its own, so it sees the
+// plugins as they are now and no variables left over from an earlier run, and
+// the two lanes share nothing.
+type bench struct {
+	sandbox *sandbox.Sandbox
+	plugins *plugin.Registry
+
+	// The rest is for plugin tasks. approved is the fingerprint the plugin has
+	// to have, or "" if none was recorded. present says that there is a script
+	// which may be the plugin, in whatever version.
+	approved string
+	present  bool
+	// yours is the fingerprint of the version the user approved last. It is
+	// another than approved if a change was accepted automatically since.
+	yours string
+	// accepted is a changed version to be accepted without asking, and unfit
+	// why there is none although the config allows it.
+	accepted *plugin.Version
+	unfit    string
+	// held is why the task has to wait, if it does, and heldBy the prompt task
+	// it waits for.
+	held, heldBy string
+}
+
+func (b *bench) close() {
+	if b.sandbox != nil {
+		b.sandbox.Close()
+	}
+}
+
+// prepare loads the plugins the task needs, as they are now. A plugin runs as
+// it was loaded here, whatever happens to its files afterwards.
+func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
+	defer caught(&err)
+	b = &bench{}
+	if err := t.Work.Validate(); err != nil {
+		return b, err
+	}
+	if b.sandbox, err = sandbox.New(s.cfg); err != nil {
+		return b, err
+	}
+	if t.Kind == tasks.KindPrompt {
+		b.sandbox.OnChange(func(path string) { s.writing(t.ID, path) })
+	}
+	if b.plugins, err = plugin.Open(b.sandbox, s.cfg); err != nil {
+		return b, err
+	}
+	agent.ReserveTaskTools(b.plugins)
+	if t.Kind == tasks.KindPlugin {
+		s.loadPlugin(t, b)
+	} else {
+		b.plugins.Reload() // the model may use any of them
+	}
+	return b, nil
+}
+
+// loadPlugin loads the one plugin a task runs, if it is the version that was
+// approved. Loading runs code, so no other script is loaded: not a changed
+// version of this plugin, and not somebody else's either, which nobody has
+// approved to run at this moment.
+func (s *Server) loadPlugin(t *tasks.Task, b *bench) {
+	b.approved, b.yours = t.Fingerprint, t.Fingerprint
+	if t.ScheduleID != "" {
+		sch, err := s.store.Schedule(t.ScheduleID)
+		if err != nil || sch.Paused {
+			return // checkSchedule says what is wrong
+		}
+		b.approved, b.yours = sch.Fingerprint, sch.Yours()
+	}
+	found := false
+	var held, heldBy string // for scripts that only may be the plugin
+	b.plugins.ReloadOnly(func(src plugin.Source) bool {
+		named := src.MayDefine(t.Plugin)
+		// With nothing recorded, in a file written by hand, the name is all
+		// there is to go by.
+		wanted := src.Fingerprint == b.approved || b.approved == "" && named
+		if !named && !wanted {
+			return false
+		}
+		b.present = true
+		why, by := s.edits.changing(b.sandbox, src.Paths)
+		if !wanted {
+			if why != "" {
+				held, heldBy = why, by
+			}
+			return false
+		}
+		found = true
+		if why != "" {
+			b.held, b.heldBy = why, by
+		}
+		return why == ""
+	})
+	if _, ok := b.plugins.Lookup(t.Plugin); ok || found {
+		return
+	}
+	if held == "" {
+		held, heldBy = s.edits.changingAny()
+	}
+	b.held, b.heldBy = held, heldBy
+	if b.held == "" && s.cfg.Tasks.AutoApproves(config.PluginChanges) {
+		s.loadChanged(t, b)
+	}
+}
+
+// loadChanged loads a plugin that is not the approved version, for when the
+// config says to accept those. If it cannot be used, nothing is accepted, and
+// what happens is the same as without that setting.
+func (s *Server) loadChanged(t *tasks.Task, b *bench) {
+	if b.approved == "" || b.approved == "builtin" {
+		return
+	}
+	before, _ := s.store.Approved(b.yours)
+	now, ok := plugin.Read(b.sandbox, t.Plugin, before.File())
+	if !ok {
+		return
+	}
+	b.plugins.ReloadOnly(func(src plugin.Source) bool {
+		if src.File() != now.File() || src.Fingerprint != now.Fingerprint {
+			return false
+		}
+		// Asked again, as a prompt task may have begun on it since.
+		b.held, b.heldBy = s.edits.changing(b.sandbox, src.Paths)
+		return b.held == ""
+	})
+	tool, ok := b.plugins.Lookup(t.Plugin)
+	if !ok {
+		return
+	}
+	if err := agent.CheckArgs(tool, t.Args); err != nil {
+		b.unfit = err.Error()
+		return
+	}
+	v := tool.Version()
+	b.accepted = &v
+}
+
 // carryOut does a task's work. notRun is set, and nothing was done, if the
 // task turned out to be one that should not run.
-func (s *Server) carryOut(ctx context.Context, t *tasks.Task) (result, notRun string, err error) {
-	// A bug set off by one task must not take down the server and with it
-	// every schedule.
-	defer func() {
-		if p := recover(); p != nil {
-			err = fmt.Errorf("igor crashed while running this task: %v\n%s", p, debug.Stack())
-		}
-	}()
-
-	if err := t.Work.Validate(); err != nil {
-		return "", "", err
-	}
-
-	// Each task gets its own registry, so it sees the plugins as they are now
-	// and no variables left over from an earlier run.
-	sb, err := sandbox.New(s.cfg)
-	if err != nil {
-		return "", "", err
-	}
-	defer sb.Close()
-	plugins, err := plugin.Open(sb, s.cfg)
-	if err != nil {
-		return "", "", err
-	}
-	agent.ReserveTaskTools(plugins)
-	plugins.Reload()
-
+func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (result, notRun string, err error) {
+	defer caught(&err)
 	if t.ScheduleID != "" {
-		if notRun = s.checkSchedule(t, plugins); notRun != "" {
+		if notRun = s.checkSchedule(t, b); notRun != "" {
 			return "", notRun, nil
 		}
 	}
 	if t.Fingerprint != "" && t.Kind == tasks.KindPlugin {
 		// A one-off has no schedule to pause, so it fails: that is reported to
 		// the user, who can have it set up again.
-		if reason := notAsApproved(plugins, t.Plugin, t.Fingerprint); reason != "" {
+		if reason := b.notAsApproved(t.Plugin, t.Fingerprint); reason != "" && b.accepted != nil {
+			if err := s.acceptOnce(t, b); err != nil {
+				return "", "", fmt.Errorf("not run: its plugin was changed, and that the new version was accepted could not be recorded: %w", err)
+			}
+		} else if reason != "" {
+			look := review.Look(s.store, b.sandbox, t.ID, t.Plugin, t.Fingerprint, nil)
+			if _, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error { t.Changes = look.Changes; return nil }); err != nil {
+				s.sayf("what changed could not be recorded for %s: %v", called(t), err)
+			}
+			if what := s.store.Changes(look.Changes); what != "" {
+				reason += " " + what + " To see what is different: igor -task " + t.ID + "."
+			}
 			return "", "", errors.New("not run: " + reason + " If it is still wanted, check the plugin and ask igor to schedule it again.")
 		}
 	}
 	if t.Kind == tasks.KindPlugin {
-		result, err = plugins.Call(ctx, t.Plugin, string(t.Args))
+		result, err = b.plugins.Call(ctx, t.Plugin, string(t.Args))
 		return result, "", err
 	}
-	result, err = s.runPrompt(ctx, t, plugins)
+	result, err = s.runPrompt(ctx, t, b.plugins)
 	return result, "", err
+}
+
+// acceptOnce accepts a changed plugin for a one-off task.
+func (s *Server) acceptOnce(t *tasks.Task, b *bench) error {
+	look := review.LookAt(s.store, b.sandbox, t.ID, *b.accepted, t.Fingerprint, nil)
+	saved, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
+		t.Accepted = &tasks.Accepted{Yours: t.Fingerprint, At: s.store.Now(), Changes: look.Changes}
+		t.Fingerprint = b.accepted.Fingerprint
+		return s.store.KeepApproved(*b.accepted)
+	})
+	if err == nil {
+		s.sayf("%s: %s", called(t), s.store.AcceptedText(saved.Accepted))
+	}
+	return err
 }
 
 // checkSchedule decides whether a scheduled task may still run, and returns
 // the reason if not. It pauses the schedule if the plugin is not the one that
 // was approved. This is done here, just before the run, rather than when the
-// schedule fires, because a task ahead of this one in the queue may have
-// changed the plugin.
-func (s *Server) checkSchedule(t *tasks.Task, plugins *plugin.Registry) (notRun string) {
-	sch, err := s.store.Schedule(t.ScheduleID)
-	if errors.Is(err, tasks.ErrNotFound) {
-		return "its schedule was removed"
-	}
-	if err != nil {
-		return err.Error()
-	}
-	if sch.Paused {
-		return "its schedule is paused: " + sch.PausedReason
-	}
-	if t.Kind != tasks.KindPlugin {
-		return ""
-	}
-
-	if sch.Fingerprint == "" {
-		// Written by hand, by someone who could not be expected to work the
-		// fingerprint out. Hold the schedule to the plugin as it is now.
-		if tool, ok := plugins.Lookup(t.Plugin); ok {
-			if !s.updateSchedule(sch.ID, func(sch *tasks.Schedule) error { sch.Fingerprint = tool.Fingerprint(); return nil }) {
-				return "its schedule could not be updated"
-			}
-			return ""
+// schedule fires, because the plugin may have been changed while the task was
+// waiting.
+func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
+	paused, accepted := "", ""
+	var look *review.Review
+	if t.Kind == tasks.KindPlugin && b.approved != "" && b.notAsApproved(t.Plugin, b.approved) != "" {
+		if b.accepted != nil {
+			look = review.LookAt(s.store, b.sandbox, t.ScheduleID, *b.accepted, b.yours, nil)
+		} else {
+			look = review.Look(s.store, b.sandbox, t.ScheduleID, t.Plugin, b.yours, nil)
 		}
 	}
-	if notRun = notAsApproved(plugins, t.Plugin, sch.Fingerprint); notRun != "" {
-		s.pause(sch.ID, notRun+" To carry on, check the plugin, then resume the schedule.")
+	// All in one update, so that the user cannot resume the schedule with a new
+	// version of the plugin between the check and the pause.
+	_, err := s.store.UpdateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
+		if sch.Paused {
+			notRun = "its schedule is paused: " + sch.PausedReason
+			return errSkip
+		}
+		if t.Kind != tasks.KindPlugin {
+			return errSkip
+		}
+		if sch.Fingerprint != b.approved || sch.Yours() != b.yours {
+			// The version that was loaded is not the one to go by any more.
+			notRun = "its schedule was approved again just as this run was starting"
+			return errSkip
+		}
+		if sch.Fingerprint == "" {
+			// Written by hand, by someone who could not be expected to work the
+			// fingerprint out. Hold the schedule to the plugin as it is now.
+			if tool, ok := b.plugins.Lookup(t.Plugin); ok {
+				sch.Fingerprint = tool.Fingerprint()
+				return s.store.KeepApproved(tool.Version())
+			}
+		}
+		if notRun = b.notAsApproved(t.Plugin, sch.Fingerprint); notRun == "" {
+			// Schedules approved before igor kept copies get theirs now. What is
+			// loaded has the approved fingerprint, so it is what was approved.
+			if tool, ok := b.plugins.Lookup(t.Plugin); ok && !s.store.HasApproved(sch.Fingerprint) {
+				if err := s.store.KeepApproved(tool.Version()); err != nil {
+					s.sayf("no copy of the approved version of %s could be kept: %v", t.Plugin, err)
+				}
+			}
+			return errSkip
+		}
+		if b.accepted != nil && look != nil {
+			// Written down before the run: if it cannot be, there is no run.
+			if err := s.store.KeepApproved(*b.accepted); err != nil {
+				return err
+			}
+			notRun = ""
+			sch.Fingerprint, sch.Changes = b.accepted.Fingerprint, nil
+			if sch.Fingerprint == b.yours {
+				sch.Accepted = nil
+				accepted = "its plugin is the version you approved again"
+				return nil
+			}
+			sch.Accepted = &tasks.Accepted{Yours: b.yours, At: s.store.Now(), Changes: look.Changes}
+			accepted = s.store.AcceptedText(sch.Accepted)
+			return nil
+		}
+		paused = notRun
+		if b.unfit != "" {
+			paused += " The new version could not be accepted automatically: " + b.unfit + "."
+		}
+		if look != nil {
+			sch.Changes = look.Changes
+			if what := s.store.Changes(look.Changes); what != "" {
+				paused += " " + what
+			}
+		}
+		if t.Held != "" {
+			paused += " The run was held back because " + t.Held + "."
+		}
+		paused += " To see what is different: igor -task " + t.ScheduleID + ". To carry on, resume the schedule."
+		sch.Paused, sch.PausedReason = true, paused
+		return nil
+	})
+	switch {
+	case errors.Is(err, tasks.ErrNotFound):
+		return "its schedule was removed"
+	case err != nil && !errors.Is(err, errSkip):
+		return "its schedule could not be read or updated: " + err.Error()
+	}
+	if accepted != "" {
+		s.sayf("schedule %s: %s", t.ScheduleID, tasks.OneLine(accepted, 800))
+	}
+	if paused != "" {
+		s.sayf("schedule %s paused: %s", t.ScheduleID, tasks.OneLine(paused, 800))
 	}
 	return notRun
 }
 
 // notAsApproved returns what is wrong if a plugin is missing or is not the
 // version with this fingerprint, which is the one the user approved.
-func notAsApproved(plugins *plugin.Registry, name, fingerprint string) string {
-	tool, ok := plugins.Lookup(name)
+func (b *bench) notAsApproved(name, fingerprint string) string {
+	tool, ok := b.plugins.Lookup(name)
 	if ok && tool.Fingerprint() == fingerprint {
 		return ""
 	}
-	if ok {
-		return fmt.Sprintf("the plugin %s, or a script it imports, was changed after the schedule was made.", name)
-	}
-	if plugins.Disabled(name) {
+	if b.plugins.Disabled(name) {
 		return fmt.Sprintf("the tool %s is turned off by disabled_tools in the config.", name)
 	}
-	errs := plugins.Errors()
+	errs := b.plugins.Errors()
+	if ok || b.present && len(errs) == 0 {
+		return fmt.Sprintf("the plugin %s, or a script it imports, was changed after the schedule was made.", name)
+	}
 	if len(errs) == 0 {
 		return fmt.Sprintf("the plugin %s no longer exists.", name)
 	}

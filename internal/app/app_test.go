@@ -256,13 +256,27 @@ endfunction
 `
 
 type user struct {
-	yes   bool
-	asked []string
+	yes     bool
+	answers []Decision // to Ask, in turn; after that it goes by yes
+	asked   []string
 }
 
 func (u *user) Approve(_ context.Context, question string) (bool, error) {
 	u.asked = append(u.asked, question)
 	return u.yes, nil
+}
+
+func (u *user) Ask(_ context.Context, q Question) (Decision, error) {
+	u.asked = append(u.asked, q.Text)
+	if len(u.answers) > 0 {
+		answer := u.answers[0]
+		u.answers = u.answers[1:]
+		return answer, nil
+	}
+	if u.yes {
+		return Approve, nil
+	}
+	return Refuse, nil
 }
 
 func writePlugin(t *testing.T, a *App, source string) {
@@ -402,7 +416,7 @@ func TestOverviewAndInbox(t *testing.T) {
 	finish("One")
 	time.Sleep(time.Millisecond)
 	finish("Two")
-	a.tasks.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Plugin: "greet"}, tasks.Timing{Every: "12h"}, "", 5)
+	a.tasks.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Plugin: "greet"}, tasks.Timing{Every: "12h"}, version(""), 5)
 	a.notes.Add("likes tea")
 	a.notes.Add("likes tea and cake")
 

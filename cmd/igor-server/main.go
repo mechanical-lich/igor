@@ -61,7 +61,7 @@ func run() error {
 		// Back to the normal handling, so a second Ctrl-C ends the program
 		// at once if whatever is running will not stop.
 		stop()
-		say("stopping; a plugin that is running will finish first (Ctrl-C again to quit at once)")
+		say("stopping; a plugin that is running will finish first, and a prompt task is interrupted (Ctrl-C again to quit at once)")
 	}()
 
 	server.New(cfg, store, func() llm.Client {

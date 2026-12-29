@@ -3,7 +3,8 @@
 // igor's isolation rules in Go, where a script cannot get around them:
 //
 //   - Files: every path is resolved inside the workspace through os.Root,
-//     which refuses ".." traversal and symlinks that lead outside.
+//     which refuses ".." traversal and symlinks that lead outside. A file is
+//     replaced in one step, so nobody reads one that is half written.
 //   - Network: requests are checked against the host allowlist, and the
 //     address actually dialled is checked so private and loopback addresses
 //     stay unreachable even through redirects or DNS tricks.
@@ -24,6 +25,7 @@ type Sandbox struct {
 	client       *http.Client
 	httpCfg      config.HTTP
 	maxFileBytes int64
+	onChange     func(changed string)
 }
 
 // New opens the workspace, creating it if needed.

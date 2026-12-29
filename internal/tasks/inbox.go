@@ -126,7 +126,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 
 	in := &Inbox{upTo: Seen{At: s.now(), Runs: map[string]RunCount{}}}
 	var background []Entry
-	lastFailure := map[string]*Task{}
+	lastFailure, lastLate := map[string]*Task{}, map[string]*Task{}
 	for _, t := range s.byFinish() {
 		if !unseen(t, since) {
 			continue
@@ -134,12 +134,17 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		if t.ScheduleID == "" {
 			in.News++
 			background = append(background, Entry{"Background tasks that finished:", t.ID, t.ID, s.backgroundLine(t)})
-		} else if t.Status == Failed {
+			continue
+		}
+		if t.Status == Failed {
 			lastFailure[t.ScheduleID] = t
+		}
+		if t.Late() != "" {
+			lastLate[t.ScheduleID] = t
 		}
 	}
 
-	var ran, paused []Entry
+	var ran, accepted, paused []Entry
 	for _, sch := range s.Schedules() {
 		count := RunCount{Total: sch.Runs, Failed: sch.FailedRuns}
 		in.upTo.Runs[sch.ID] = count
@@ -153,6 +158,9 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			if t := lastFailure[sch.ID]; t != nil {
 				about = t.ID
 				text += fmt.Sprintf("\n  last failure %s (%s): %s", s.Show(t.Finished), t.ID, OneLine(t.Error, 200))
+			}
+			if t := lastLate[sch.ID]; t != nil {
+				text += fmt.Sprintf("\n  the run of %s (%s) %s", s.Show(t.Created), t.ID, OneLine(t.Late(), 300))
 			}
 			if out := sch.LastOutput; out != nil && out.At.After(since.At) {
 				if lines, more := out.Excerpt(); len(lines) > 0 {
@@ -168,8 +176,14 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			}
 			ran = append(ran, Entry{"Schedules that ran:", sch.ID, about, text})
 		}
+		if a := sch.Accepted; a != nil && a.At.After(since.At) {
+			in.News++
+			accepted = append(accepted, Entry{"Changed plugins that were accepted automatically:", "accepted " + sch.ID, sch.ID,
+				fmt.Sprintf("%s (%s): the new version was accepted on %s and runs from now on\n%s  To see what is different: igor -task %s\n  To put back the version you approved: igor -unpause %s",
+					OneLine(sch.Name(), 60), sch.ID, s.Show(a.At), s.Summary(a.Changes), sch.ID, sch.ID)})
+		}
 		if sch.Paused {
-			reason := OneLine(sch.PausedReason, 300)
+			reason := OneLine(sch.PausedReason, 600)
 			if reason == "" {
 				reason = "no reason was recorded"
 			}
@@ -179,7 +193,17 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		}
 	}
 
-	in.Entries = slices.Concat(ran, background, paused)
+	// Not news, as nothing has happened yet, but the user may be looking here for
+	// what the run should have produced.
+	var held []Entry
+	for _, t := range s.Tasks() {
+		if t.HeldBack() {
+			held = append(held, Entry{"Held back, and will be looked at again once the task named has ended:", "held " + t.ID, t.ID,
+				fmt.Sprintf("%s (%s): %s", OneLine(t.Name(), 60), t.ID, OneLine(t.Held, 300))})
+		}
+	}
+
+	in.Entries = slices.Concat(ran, background, accepted, held, paused)
 	return in, nil
 }
 
@@ -206,6 +230,12 @@ func (s *Store) backgroundLine(t *Task) string {
 	}
 	if text = OneLine(text, 200); text != "" {
 		text = ": " + text
+	}
+	if late := t.Late(); late != "" {
+		text += "\n  " + OneLine(late, 300)
+	}
+	if t.Accepted != nil {
+		text += "\n  " + OneLine(s.AcceptedText(t.Accepted), 600) + " To see what is different: igor -task " + t.ID
 	}
 	return fmt.Sprintf("%s (%s) %s on %s%s", OneLine(t.Name(), 60), t.ID, outcome, s.Show(t.Finished), text)
 }
@@ -286,4 +316,5 @@ func (s *Store) Prune(keep int) {
 			os.Remove(path)
 		}
 	}
+	s.tidyCopies()
 }

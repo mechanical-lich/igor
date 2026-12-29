@@ -30,6 +30,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/mechanical-lich/igor/internal/filelock"
+	"github.com/mechanical-lich/igor/internal/plugin"
 )
 
 // Kind says how a task is carried out.
@@ -161,6 +162,10 @@ type Task struct {
 	// The task fails instead of running any other version.
 	Fingerprint string `json:"fingerprint,omitempty"`
 
+	// Held is why the server left the task waiting when it could have started,
+	// if it did. It stays afterwards, to explain a run that was late.
+	Held string `json:"held,omitempty"`
+
 	Status   Status    `json:"status"`
 	Created  time.Time `json:"created"`
 	Started  time.Time `json:"started,omitzero"`
@@ -171,6 +176,14 @@ type Task struct {
 	Error  string `json:"error,omitempty"`
 	// Log is the session log of a prompt task, for seeing what the model did.
 	Log string `json:"log,omitempty"`
+	// Wrote is, for a prompt task, the scripts it wrote or deleted, so that a
+	// plugin found changed can be traced to it.
+	Wrote []Written `json:"wrote,omitempty"`
+	// Changes is, for a one-off that failed because its plugin was not the
+	// approved version, what differed.
+	Changes []Change `json:"changes,omitempty"`
+	// Accepted is set for a one-off that ran a changed plugin.
+	Accepted *Accepted `json:"accepted,omitempty"`
 	// CancelRequested asks the server to stop a task that is running.
 	CancelRequested bool `json:"cancel_requested,omitempty"`
 }
@@ -187,6 +200,12 @@ type Schedule struct {
 	// paused it rather than a person.
 	Paused       bool   `json:"paused,omitempty"`
 	PausedReason string `json:"paused_reason,omitempty"`
+	// Changes is what differed, if it was paused because its plugin was not the
+	// approved version.
+	Changes []Change `json:"changes,omitempty"`
+	// Accepted is set while the schedule runs a version of its plugin that no
+	// person has approved.
+	Accepted *Accepted `json:"accepted,omitempty"`
 
 	// Fingerprint is the plugin's source fingerprint when the schedule was
 	// made. If the plugin is edited later the schedule is paused, so a
@@ -417,10 +436,13 @@ func (s *Store) EnqueueBackground(work Work, max int) (*Task, error) {
 
 // AddOnce adds a one-off task that waits until at. It counts towards the limit
 // on schedules, max, because like them it is a promise about the future.
-func (s *Store) AddOnce(work Work, at time.Time, fingerprint string, max int) (*Task, error) {
+func (s *Store) AddOnce(work Work, at time.Time, approved plugin.Version, max int) (*Task, error) {
 	return s.enqueue(work, "", func(t *Task) error {
-		t.NotBefore, t.Fingerprint = at, fingerprint
-		return s.roomFor(max)
+		t.NotBefore, t.Fingerprint = at, approved.Fingerprint
+		if err := s.roomFor(max); err != nil {
+			return err
+		}
+		return s.KeepApproved(approved)
 	})
 }
 
@@ -434,6 +456,22 @@ func (s *Store) Pending() int {
 		}
 	}
 	return n
+}
+
+// HeldBack reports whether the task could have started but has to wait.
+func (t *Task) HeldBack() bool { return t.Status == Queued && t.Held != "" }
+
+// Late says how long after its time a task that was held back started, and why.
+// It is empty for any other.
+func (t *Task) Late() string {
+	if t.Held == "" || t.Started.IsZero() {
+		return ""
+	}
+	due := t.Created
+	if !t.NotBefore.IsZero() {
+		due = t.NotBefore
+	}
+	return fmt.Sprintf("started %s late because %s", t.Started.Sub(due).Round(time.Second), t.Held)
 }
 
 // Waiting reports whether this is a one-off that was set for a moment and has
@@ -545,17 +583,17 @@ func (s *Store) tasks(want func(id string) bool) []*Task {
 // AddSchedule creates a schedule. Its first run is one interval from now, or
 // the next time its time of day comes round. It refuses if there are already
 // max schedules.
-func (s *Store) AddSchedule(work Work, timing Timing, fingerprint string, max int) (*Schedule, error) {
-	return s.addSchedule(work, timing, fingerprint, max, false)
+func (s *Store) AddSchedule(work Work, timing Timing, approved plugin.Version, max int) (*Schedule, error) {
+	return s.addSchedule(work, timing, approved, max, false)
 }
 
 // StartSchedule is AddSchedule with the first run now. An interval counts from
 // then.
-func (s *Store) StartSchedule(work Work, timing Timing, fingerprint string, max int) (*Schedule, error) {
-	return s.addSchedule(work, timing, fingerprint, max, true)
+func (s *Store) StartSchedule(work Work, timing Timing, approved plugin.Version, max int) (*Schedule, error) {
+	return s.addSchedule(work, timing, approved, max, true)
 }
 
-func (s *Store) addSchedule(work Work, timing Timing, fingerprint string, max int, atOnce bool) (*Schedule, error) {
+func (s *Store) addSchedule(work Work, timing Timing, approved plugin.Version, max int, atOnce bool) (*Schedule, error) {
 	if err := work.Validate(); err != nil {
 		return nil, err
 	}
@@ -579,7 +617,10 @@ func (s *Store) addSchedule(work Work, timing Timing, fingerprint string, max in
 	if atOnce {
 		first = now
 	}
-	sch := &Schedule{ID: s.unusedID("s"), Work: work, Timing: timing, NextRun: first, Created: now, Fingerprint: fingerprint}
+	sch := &Schedule{ID: s.unusedID("s"), Work: work, Timing: timing, NextRun: first, Created: now, Fingerprint: approved.Fingerprint}
+	if err := s.KeepApproved(approved); err != nil {
+		return nil, err
+	}
 	if err := s.write(sch.ID, sch); err != nil {
 		return nil, err
 	}
@@ -619,19 +660,42 @@ func (s *Store) UpdateSchedule(id string, change func(*Schedule) error) (*Schedu
 }
 
 // Resume sets a paused schedule going again, held from now on to the plugin
-// with the given fingerprint. It also works on a schedule that is not paused,
+// as approved here. It also works on a schedule that is not paused,
 // to accept a new version of its plugin before the server notices the change.
 // Runs that were missed are not made up for.
-func (s *Store) Resume(id, fingerprint string) (*Schedule, error) {
-	return s.UpdateSchedule(id, func(sch *Schedule) error {
+func (s *Store) Resume(id string, approved plugin.Version) (*Schedule, error) {
+	return s.resume(id, approved, true)
+}
+
+// ResumeUnseen is Resume when nobody was shown the plugin. If an earlier change
+// was accepted automatically, that stays on record.
+func (s *Store) ResumeUnseen(id string, version plugin.Version) (*Schedule, error) {
+	return s.resume(id, version, false)
+}
+
+func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule, error) {
+	sch, err := s.UpdateSchedule(id, func(sch *Schedule) error {
 		next, err := sch.Upcoming(s.now())
 		if err != nil {
 			return err
 		}
-		sch.Paused, sch.PausedReason, sch.Failures = false, "", 0
-		sch.Fingerprint, sch.NextRun = fingerprint, next
-		return nil
+		sch.Paused, sch.PausedReason, sch.Changes, sch.Failures = false, "", nil, 0
+		if seen || approved.Fingerprint == sch.Yours() {
+			sch.Accepted = nil
+		}
+		sch.Fingerprint, sch.NextRun = approved.Fingerprint, next
+		return s.KeepApproved(approved)
 	})
+	s.tidyCopies()
+	return sch, err
+}
+
+// tidyCopies is dropCopies for when the store is not locked.
+func (s *Store) tidyCopies() {
+	if release, err := s.lock(); err == nil {
+		defer release()
+		s.dropCopies()
+	}
 }
 
 // NextRun returns the first time after now that is a whole number of
@@ -671,6 +735,7 @@ func (s *Store) Cancel(id string) (string, error) {
 		return "", err
 	}
 	defer release()
+	defer s.dropCopies() // before the release
 
 	switch {
 	case strings.HasPrefix(id, "s-"):

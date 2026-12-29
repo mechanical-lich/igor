@@ -1,0 +1,323 @@
+package agent
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+
+	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/review"
+	"github.com/mechanical-lich/igor/internal/tasks"
+)
+
+// Answer is what the user says to a Question.
+type Answer int
+
+const (
+	Refuse Answer = iota
+	Approve
+	Restore // put back the version approved before
+)
+
+// QuestionKind says which answers a Question has besides refusing.
+type QuestionKind int
+
+const (
+	// AskChanged: approve the new version, or restore the old.
+	AskChanged QuestionKind = iota
+	// AskBroken: only restore, as there is nothing that could be approved.
+	AskBroken
+	// AskOverwrite: approve overwriting the files named.
+	AskOverwrite
+)
+
+// Question is one about a schedule whose plugin is not the approved version.
+type Question struct {
+	Kind QuestionKind
+	Text string
+}
+
+// ResumeSchedule sets a paused schedule going again, or accepts an edited
+// plugin for one that is still active. If the plugin is not the version that
+// was approved, the user is shown what changed and asked again, because it is
+// new code that will run unattended. They may also have the approved version put
+// back. The chat's tool and the igor command both use this.
+//
+// The plugins need not have been loaded. If they are not, no code of the new
+// version is run before the user approves it.
+func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Registry, id string) (string, error) {
+	t := &taskTools{TaskOptions: opts, plugins: plugins}
+	sch, err := t.Store.Schedule(id)
+	if err != nil {
+		return "", err
+	}
+	if err := sch.Work.Validate(); err != nil {
+		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
+	}
+	if _, err := sch.Upcoming(t.Store.Now()); err != nil {
+		return "", fmt.Errorf("the file of schedule %s has a mistake in it: %w", id, err)
+	}
+	if sch.Kind == tasks.KindPlugin {
+		return t.resumePlugin(ctx, sch)
+	}
+	if !sch.Paused {
+		return "", fmt.Errorf("schedule %s is not paused, so there is nothing to resume", id)
+	}
+	return t.resume(id, plugin.Version{}, true)
+}
+
+// resume sets a schedule going with a version of its plugin. seen says whether
+// the user was shown it.
+func (t *taskTools) resume(id string, version plugin.Version, seen bool) (string, error) {
+	resume := t.Store.ResumeUnseen
+	if seen {
+		resume = t.Store.Resume
+	}
+	sch, err := resume(id, version)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun)), nil
+}
+
+func (t *taskTools) resumePlugin(ctx context.Context, sch *tasks.Schedule) (string, error) {
+	if tool, ok := t.plugins.Lookup(sch.Plugin); ok && tool.Builtin {
+		return t.resumeBuiltin(ctx, sch, tool)
+	}
+	known := sch.Changes
+	if sch.Accepted != nil {
+		known = append(known, sch.Accepted.Changes...)
+	}
+	// Compared with what the user approved, which is not what the schedule runs
+	// if a change was accepted automatically since.
+	look := review.Look(t.Store, t.plugins.Sandbox(), sch.ID, sch.Plugin, sch.Yours(), known)
+	now := look.Now()
+	changed := !look.Same(sch.Fingerprint)
+	different := !look.Same(sch.Yours())
+	_, kept := look.Approved()
+
+	problem := t.problem(sch, now)
+	if problem != nil && (!different || !kept || t.Ask == nil) {
+		return "", problem
+	}
+	// To resume a schedule that runs is to look at what was accepted. That is
+	// for the user alone, so it is a question whatever the config says.
+	looking := different && !changed && !sch.Paused
+	asked := different && (problem != nil || looking || t.Limits.ConfirmSchedules)
+	if asked {
+		answer, err := t.askChanged(ctx, sch, look, problem)
+		if err != nil {
+			return "", err
+		}
+		if answer == Restore {
+			return t.restore(ctx, sch, look)
+		}
+	}
+	if !sch.Paused && !changed && !different {
+		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, so there is nothing to resume", sch.ID)
+	}
+	if err := t.tryLoading(sch, now); err != nil {
+		return "", fmt.Errorf("the schedule was not resumed: %w", err)
+	}
+	return t.resume(sch.ID, now, asked || !different)
+}
+
+func (t *taskTools) resumeBuiltin(ctx context.Context, sch *tasks.Schedule, tool *plugin.Tool) (string, error) {
+	if err := t.checkArgs(sch, tool); err != nil {
+		return "", err
+	}
+	changed := tool.Fingerprint() != sch.Fingerprint
+	if !sch.Paused && !changed {
+		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, so there is nothing to resume", sch.ID)
+	}
+	if changed && t.Limits.ConfirmSchedules {
+		if err := t.approve(ctx, t.resumeQuestion(sch, ""), notResumed); err != nil {
+			return "", err
+		}
+	}
+	return t.resume(sch.ID, tool.Version(), true)
+}
+
+const notResumed = "the schedule was not resumed: "
+
+func (t *taskTools) checkArgs(sch *tasks.Schedule, tool *plugin.Tool) error {
+	if err := CheckArgs(tool, sch.Args); err != nil {
+		return fmt.Errorf("%w. The arguments of a schedule cannot be changed, so cancel it and make a new one", err)
+	}
+	return nil
+}
+
+// loaded returns the schedule's plugin if this very version of it is loaded.
+func (t *taskTools) loaded(sch *tasks.Schedule, v plugin.Version) *plugin.Tool {
+	if tool, ok := t.plugins.Lookup(sch.Plugin); ok && tool.Fingerprint() == v.Fingerprint {
+		return tool
+	}
+	return nil
+}
+
+// problem returns what is known to keep this version from running, without
+// loading it to find out.
+func (t *taskTools) problem(sch *tasks.Schedule, v plugin.Version) error {
+	if v.File() == "" {
+		return fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or cancel the schedule", sch.Plugin)
+	}
+	if tool := t.loaded(sch, v); tool != nil {
+		return t.checkArgs(sch, tool)
+	}
+	if msg, failed := t.plugins.Errors()[path.Base(v.File())]; failed {
+		return fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or cancel the schedule. %s: %s", sch.Plugin, v.File(), msg)
+	}
+	return nil
+}
+
+// tryLoading makes sure that a version works, once it may be run.
+func (t *taskTools) tryLoading(sch *tasks.Schedule, v plugin.Version) error {
+	if t.loaded(sch, v) == nil {
+		if _, failed := t.plugins.Errors()[path.Base(v.File())]; !failed {
+			t.plugins.ReloadOnly(func(src plugin.Source) bool { return src.Fingerprint == v.Fingerprint })
+		}
+	}
+	if err := t.problem(sch, v); err != nil {
+		return err
+	}
+	if t.loaded(sch, v) == nil {
+		return fmt.Errorf("%s was changed again just now, or no longer defines a plugin called %s", v.File(), sch.Plugin)
+	}
+	return nil
+}
+
+func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string) string {
+	intro := "igor wants to resume a recurring job. Its plugin is not the version you approved before:"
+	if sch.Fingerprint == "" {
+		intro = "igor wants to resume a recurring job. Its file was written by hand, and no version of its plugin has been approved yet:"
+	}
+	if sch.Accepted != nil {
+		intro = "The plugin of a recurring job was changed, and the new version was accepted automatically on " + t.Store.Show(sch.Accepted.At) + ". You can approve it yourself, or put back the version you approved before:"
+	}
+	next, err := sch.Upcoming(t.Store.Now())
+	when := "unknown"
+	if err == nil {
+		when = t.Store.Show(next)
+	}
+	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, whenLines(sch.Timing, "Next run", when), keepsRunning)
+}
+
+// askChanged shows the user what changed. It returns Approve or Restore, or an
+// error if they refuse. problem is set if the plugin could not be approved.
+func (t *taskTools) askChanged(ctx context.Context, sch *tasks.Schedule, look *review.Review, problem error) (Answer, error) {
+	text := t.resumeQuestion(sch, look.Now().File()) + "\n\n" + strings.TrimRight(look.Text(review.QuestionLines), "\n")
+	if _, kept := look.Approved(); !kept || t.Ask == nil {
+		return Approve, t.approve(ctx, text, notResumed)
+	}
+	q := Question{AskChanged, text}
+	if problem != nil {
+		q = Question{AskBroken, text + "\n\nIt cannot be approved as it is: " + tasks.OneLine(problem.Error(), 500)}
+	}
+	answer, err := t.Ask(ctx, q)
+	if err == nil && answer == Approve && problem != nil {
+		answer = Refuse
+	}
+	return answer, refusal(answer != Refuse, err, notResumed)
+}
+
+// restore puts back the version the user approved, over whatever is there now,
+// and resumes the schedule. Only the user can choose this, in answer to a
+// question; no tool does it.
+func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *review.Review) (string, error) {
+	sb := t.plugins.Sandbox()
+	approved, _ := look.Approved()
+
+	type target struct {
+		plugin.Script
+		sum string // of what is there now
+	}
+	var targets []target
+	var lines, libs []string
+	for _, s := range approved.Scripts {
+		sum := review.SumOf(sb, s.Path)
+		if sum == plugin.Sum(s.Text) {
+			continue
+		}
+		targets = append(targets, target{s, sum})
+		shown := tasks.OneLine(s.Path, 200)
+		if sum == tasks.Deleted {
+			lines = append(lines, "  create     "+shown+", which does not exist now")
+			continue
+		}
+		by := ""
+		for _, c := range look.Changes {
+			if who := t.Store.By(c); c.Path == s.Path && who != "" {
+				by = ", changed " + who
+			}
+		}
+		lines = append(lines, "  overwrite  "+shown+by)
+		if strings.HasPrefix(s.Path, plugin.LibDir+"/") {
+			libs = append(libs, shown)
+		}
+	}
+
+	// Checked before asking, to save the user the question, and again after it.
+	check := func() error {
+		if !t.ServerRunning() {
+			return nil // nothing is running, whatever a record says
+		}
+		for _, task := range t.Store.Unfinished() {
+			for _, wrote := range task.Wrote {
+				for _, to := range targets {
+					if task.Status == tasks.Running && wrote.Sum == "" && sb.Same(wrote.Path, to.Path) {
+						return fmt.Errorf("%sthe approved version was not put back, because task %s (%s) is changing %s at this moment. Try again when it has ended, or cancel it first",
+							notResumed, task.ID, tasks.OneLine(task.Name(), 60), to.Path)
+					}
+				}
+			}
+		}
+		return nil
+	}
+	if err := check(); err != nil {
+		return "", err
+	}
+
+	text := fmt.Sprintf("igor will put back the version of %s that you approved. In the workspace it will:\n%s\n\n", sch.Plugin, strings.Join(lines, "\n"))
+	text += "What the files it overwrites hold now will be lost. igor keeps no copy of that."
+	if len(libs) > 0 {
+		text += " Every other plugin that imports " + strings.Join(libs, " or ") + " will get the old version of it too."
+	}
+	text += "\n\nThe schedule then carries on with the version you approved."
+	answer, err := t.Ask(ctx, Question{AskOverwrite, text})
+	if err := refusal(answer == Approve, err, notResumed+"nothing was overwritten: "); err != nil {
+		return "", err
+	}
+
+	if err := check(); err != nil {
+		return "", err
+	}
+	for _, to := range targets {
+		if review.SumOf(sb, to.Path) != to.sum {
+			return "", fmt.Errorf("%s%s was changed while you were being asked, so nothing was overwritten. Look at it again", notResumed, to.Path)
+		}
+	}
+	// The plugin itself last: until then it is not the approved version, and
+	// nothing will run it.
+	var done []string
+	for i := len(targets) - 1; i >= 0; i-- {
+		to := targets[i]
+		if err := sb.WriteFile(to.Path, to.Text); err != nil {
+			so := "Nothing was overwritten."
+			if len(done) > 0 {
+				so = "Already put back: " + strings.Join(done, ", ") + "."
+			}
+			return "", fmt.Errorf("%s%w. %s", notResumed, err, so)
+		}
+		done = append(done, to.Path)
+	}
+	if now, _ := plugin.Read(sb, sch.Plugin, approved.File()); now.Fingerprint != approved.Fingerprint {
+		return "", errors.New(notResumed + "the files were put back, but something changed them again at once. Look at them again")
+	}
+	said, err := t.resume(sch.ID, approved, true)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("Put back the approved version of %s, as the user chose (%s). %s", sch.Plugin, strings.Join(done, ", "), said), nil
+}

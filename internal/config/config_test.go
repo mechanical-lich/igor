@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -137,7 +138,7 @@ func TestTaskSettings(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200}
-	if cfg.Tasks != want {
+	if !reflect.DeepEqual(cfg.Tasks, want) {
 		t.Errorf("got %+v, want %+v", cfg.Tasks, want)
 	}
 	if def, _, _ := Load(write(t, `{}`)); !def.Tasks.ConfirmSchedules {
@@ -224,5 +225,44 @@ func TestPluginModeAndDisabledTools(t *testing.T) {
 		if _, _, err := Load(write(t, body)); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: got %v, want %s", body, err, want)
 		}
+	}
+}
+
+func TestAutoApprove(t *testing.T) {
+	for body, want := range map[string]bool{
+		`{}`: false, `{"tasks": {"auto_approve": []}}`: false, `{"tasks": {"auto_approve": null}}`: false,
+		`{"tasks": {"auto_approve": ["plugin_changes"]}}`: true,
+	} {
+		cfg, _, err := Load(write(t, body))
+		if err != nil || cfg.Tasks.AutoApproves(PluginChanges) != want || !cfg.Tasks.ConfirmSchedules {
+			t.Errorf("%s: %v, %+v", body, err, cfg.Tasks)
+		}
+	}
+	for _, bad := range []string{`["plugin_change"]`, `["plugin_changes", "all"]`, `[""]`} {
+		_, _, err := Load(write(t, `{"tasks": {"auto_approve": `+bad+`}}`))
+		if err == nil || !strings.Contains(err.Error(), `it can hold: "plugin_changes"`) {
+			t.Errorf("%s: %v", bad, err)
+		}
+	}
+	for _, bad := range []string{`true`, `"plugin_changes"`} {
+		if _, _, err := Load(write(t, `{"tasks": {"auto_approve": `+bad+`}}`)); err == nil {
+			t.Errorf("%s is not a list and should be refused", bad)
+		}
+	}
+
+	// A plugin could change a config file in the workspace, under any name.
+	dir := t.TempDir()
+	config := filepath.Join(dir, "work", "igor.json")
+	os.MkdirAll(filepath.Dir(config), 0o755)
+	os.WriteFile(config, []byte(`{"home": "../home", "workspace": ".", "tasks": {"auto_approve": ["plugin_changes"]}}`), 0o600)
+	link := filepath.Join(dir, "igor.json")
+	os.Symlink(config, link)
+	os.WriteFile(filepath.Join(dir, "x"), nil, 0o600)
+	if _, _, err := Load(config); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+		t.Errorf("in the workspace: %v", err)
+	}
+	os.WriteFile(config, []byte(`{"home": "home", "workspace": "work", "tasks": {"auto_approve": ["plugin_changes"]}}`), 0o600)
+	if _, _, err := Load(link); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+		t.Errorf("through a link: %v", err)
 	}
 }

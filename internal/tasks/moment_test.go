@@ -63,17 +63,17 @@ func TestParseMoment(t *testing.T) {
 
 func TestOneOffsCountAsSchedules(t *testing.T) {
 	s, tick := store(t)
-	once, err := s.AddOnce(plugin("report", ""), start.Add(time.Hour), "f00d", 2)
+	once, err := s.AddOnce(pluginWork("report", ""), start.Add(time.Hour), version("f00d"), 2)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := s.Task(once.ID); !got.Waiting() || !got.NotBefore.Equal(start.Add(time.Hour)) || got.Fingerprint != "f00d" {
 		t.Errorf("came back as %+v", got)
 	}
-	if _, err := s.AddSchedule(plugin("report", ""), Timing{Every: "1h"}, "", 2); err != nil {
+	if _, err := s.AddSchedule(pluginWork("report", ""), Timing{Every: "1h"}, version(""), 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.AddOnce(prompt("x"), start.Add(time.Hour), "", 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
+	if _, err := s.AddOnce(prompt("x"), start.Add(time.Hour), version(""), 2); err == nil || !strings.Contains(err.Error(), "limit is 2") {
 		t.Errorf("a third: %v", err)
 	}
 	// It does not take up the queue for background work.

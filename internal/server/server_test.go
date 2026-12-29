@@ -109,11 +109,34 @@ func (r *rig) read(path string) string {
 	return string(data)
 }
 
-// settle steps until there is nothing left to do at the current time.
+// settle steps until there is nothing left to do at the current time, and
+// nothing in progress.
 func (r *rig) settle() {
 	r.t.Helper()
+	r.settleLanes(&r.plugins, &r.prompts)
+}
+
+// settlePlugins is settle for while a prompt task is in progress, which it does
+// not wait for.
+func (r *rig) settlePlugins() {
+	r.t.Helper()
+	r.settleLanes(&r.plugins)
+}
+
+func (r *rig) settleLanes(lanes ...*lane) {
+	r.t.Helper()
 	for range 50 {
-		if !r.Step(context.Background()) {
+		// A task that was in progress may have been holding others back, so
+		// its end calls for another look, as it does in Run.
+		busy := false
+		for _, l := range lanes {
+			busy = busy || !l.free()
+		}
+		started := r.Step(context.Background())
+		for _, l := range lanes {
+			l.wait()
+		}
+		if !started && !busy {
 			return
 		}
 	}
@@ -149,7 +172,7 @@ func (r *rig) scheduleAt(name, args string, timing tasks.Timing) string {
 		r.t.Fatalf("no plugin %s: %v", name, reg.Errors())
 	}
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: name, Plugin: name, Args: json.RawMessage(args)}
-	sch, err := r.store.AddSchedule(work, timing, tool.Fingerprint(), 20)
+	sch, err := r.store.AddSchedule(work, timing, tool.Version(), 20)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -939,7 +962,7 @@ func (r *rig) inbox() string {
 
 func (r *rig) schedulePrompt(text string, timing tasks.Timing) string {
 	r.t.Helper()
-	sch, err := r.store.AddSchedule(promptWork(text), timing, "", 20)
+	sch, err := r.store.AddSchedule(promptWork(text), timing, version(""), 20)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1183,7 +1206,7 @@ func TestHaikuEveryFifteenMinutesStartingNow(t *testing.T) {
 
 func (r *rig) once(work tasks.Work, after time.Duration, fingerprint string) string {
 	r.t.Helper()
-	task, err := r.store.AddOnce(work, r.now.Add(after), fingerprint, 20)
+	task, err := r.store.AddOnce(work, r.now.Add(after), version(fingerprint), 20)
 	if err != nil {
 		r.t.Fatal(err)
 	}

@@ -253,6 +253,8 @@ came due runs once when the server next starts.
 | A long pause with "waiting for the model" | The model is writing a plugin, or reading a long conversation | Wait; Esc stops the turn if you would rather not |
 | "No such file" for a file you can see | The file is outside the workspace | Put it under `igor-home/workspace/` |
 | A schedule never runs | `igor-server` is not running, or the schedule is paused | Start the server; the Schedules view says why a schedule is paused |
+| A scheduled script is late, and `./igor -tasks` says "held back" | A background prompt is changing that script | Wait for it to end. If the script is then different, the schedule is paused until you approve it |
+| A schedule is paused because its script changed | A chat, a background prompt or you edited the script | Select it in the Schedules view: Enter shows what changed, and `r` lets you approve that or put the old version back |
 | igor refuses to start, naming a setting | A setting in `igor.json` is misspelt or not allowed with your `api` | The message says which one |
 
 Every session is recorded in full in `igor-home/logs/`, including each tool

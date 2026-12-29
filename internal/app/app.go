@@ -18,6 +18,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/review"
 	"github.com/mechanical-lich/igor/internal/sandbox"
 	"github.com/mechanical-lich/igor/internal/server"
 	"github.com/mechanical-lich/igor/internal/tasks"
@@ -28,7 +29,27 @@ import (
 // cancelled. Anything but a clear yes is false.
 type Approver interface {
 	Approve(ctx context.Context, question string) (bool, error)
+	// Ask is for a schedule whose plugin was changed. The kind of question says
+	// which answers it has.
+	Ask(ctx context.Context, q Question) (Decision, error)
 }
+
+// Question and Decision are for Approver.Ask.
+type (
+	Question     = agent.Question
+	QuestionKind = agent.QuestionKind
+	Decision     = agent.Answer
+)
+
+const (
+	Refuse  = agent.Refuse
+	Approve = agent.Approve
+	Restore = agent.Restore
+
+	AskChanged   = agent.AskChanged
+	AskBroken    = agent.AskBroken
+	AskOverwrite = agent.AskOverwrite
+)
 
 // App is igor for one config file and home folder.
 type App struct {
@@ -98,6 +119,16 @@ type workbench struct {
 }
 
 func (a *App) openWorkbench() (*workbench, error) {
+	w, err := a.openTools()
+	if err == nil {
+		w.plugins.Reload()
+	}
+	return w, err
+}
+
+// openTools is openWorkbench without loading the workspace's plugins, which
+// would run code in them.
+func (a *App) openTools() (*workbench, error) {
 	sb, err := sandbox.New(a.cfg)
 	if err != nil {
 		return nil, err
@@ -107,7 +138,6 @@ func (a *App) openWorkbench() (*workbench, error) {
 		sb.Close()
 		return nil, err
 	}
-	plugins.Reload()
 	return &workbench{sb, plugins}, nil
 }
 
@@ -137,6 +167,12 @@ func (a *App) taskOptions() agent.TaskOptions {
 			}
 			return a.approver.Approve(ctx, question)
 		},
+		Ask: func(ctx context.Context, q Question) (Decision, error) {
+			if a.approver == nil {
+				return Refuse, agent.ErrNobodyToAsk
+			}
+			return a.approver.Ask(ctx, q)
+		},
 	}
 }
 
@@ -164,8 +200,63 @@ var ErrDeclined = agent.ErrDeclined
 // TaskListing describes the schedules and recent tasks as text.
 func (a *App) TaskListing() string { return a.tasks.Listing() }
 
-// TaskDetails describes one task or schedule in full, by id.
-func (a *App) TaskDetails(id string) (string, error) { return a.tasks.Details(id) }
+// TaskDetails describes one task or schedule in full, by id. If its plugin is
+// not the version that was approved, that includes what is different.
+func (a *App) TaskDetails(id string) (string, error) {
+	text, err := a.tasks.Details(id)
+	if err != nil {
+		return "", err
+	}
+	return text + a.differences(id), nil
+}
+
+// differences reads the plugin of a schedule, or of a one-off that waits or was
+// not run, and compares it with what was approved. It runs nothing.
+func (a *App) differences(id string) string {
+	var work tasks.Work
+	var fingerprint string
+	var known []tasks.Change
+	if sch, err := a.tasks.Schedule(id); err == nil {
+		work, fingerprint, known = sch.Work, sch.Yours(), sch.Changes
+		if sch.Accepted != nil {
+			known = append(known, sch.Accepted.Changes...)
+		}
+	} else if t, err := a.tasks.Task(id); err == nil && t.Accepted != nil {
+		return a.accepted(t)
+	} else if t, err := a.tasks.Task(id); err == nil && (t.Waiting() || len(t.Changes) > 0) {
+		work, fingerprint, known = t.Work, t.Fingerprint, t.Changes
+	}
+	if work.Kind != tasks.KindPlugin || fingerprint == "" || fingerprint == "builtin" {
+		return ""
+	}
+	sb, err := sandbox.New(a.cfg)
+	if err != nil {
+		return ""
+	}
+	defer sb.Close()
+	look := review.Look(a.tasks, sb, id, work.Plugin, fingerprint, known)
+	if !look.Same(fingerprint) {
+		return "\n" + look.Text(review.AllLines)
+	}
+	if len(known) > 0 {
+		return "\nThe plugin is now the version you approved again.\n"
+	}
+	return ""
+}
+
+// accepted shows what a one-off task ran in place of what was approved. The
+// files may have changed since, so it goes by the copies.
+func (a *App) accepted(t *tasks.Task) string {
+	ran, ok := a.tasks.Approved(t.Fingerprint)
+	sb, err := sandbox.New(a.cfg)
+	if !ok || err != nil {
+		return ""
+	}
+	defer sb.Close()
+	look := review.LookAt(a.tasks, sb, t.ID, ran, t.Accepted.Yours, nil)
+	look.Changes = t.Accepted.Changes
+	return "\n" + look.Text(review.AllLines)
+}
 
 // Cancel stops a task or removes a schedule, and says what it did.
 func (a *App) Cancel(id string) (string, error) { return a.tasks.Cancel(id) }
@@ -175,7 +266,7 @@ func (a *App) Cancel(id string) (string, error) { return a.tasks.Cancel(id) }
 // first and ErrDeclined is returned if they refuse. It may be called while a
 // chat is in the middle of a turn.
 func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
-	w, err := a.openWorkbench()
+	w, err := a.openTools()
 	if err != nil {
 		return "", err
 	}

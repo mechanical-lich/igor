@@ -28,6 +28,10 @@ func (t *askOnTerminal) Approve(ctx context.Context, question string) (bool, err
 	return t.input.confirm(ctx, t.out, question), nil
 }
 
+func (t *askOnTerminal) Ask(ctx context.Context, q app.Question) (app.Decision, error) {
+	return t.input.ask(ctx, t.out, q), nil
+}
+
 // progressPrinter shows what happens during a turn, as it happens.
 type progressPrinter struct {
 	out          io.Writer

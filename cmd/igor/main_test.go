@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -71,7 +72,7 @@ func TestInboxAcrossTheWaysToRunIgor(t *testing.T) {
 		return nil
 	})
 
-	sch, err := store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Announce", Prompt: "x"}, tasks.Timing{Every: "1h"}, "", 5)
+	sch, err := store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Announce", Prompt: "x"}, tasks.Timing{Every: "1h"}, plugin.Version{}, 5)
 	if err != nil {
 		t.Fatal(err)
 	}
