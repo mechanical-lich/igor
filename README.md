@@ -1089,7 +1089,14 @@ final answer (case-insensitive):
 }
 ```
 
-Put `\b` around numbers so that 50 does not match 500. The check is on the
+Put `\b` around numbers so that 50 does not match 500. A pattern does not have to
+allow for Markdown: it may match the answer as written, or the answer without
+backslash escapes (`keen\_lynx53`), without pairs of emphasis and code markers
+(`_50_`), and with special spaces and hyphens, such as no-break ones, made
+ordinary. Markers between two letters or digits stay, so `2*5*3` does not become
+253. Numbers are not touched otherwise: a pattern has to allow for a thousands
+separator itself, as in `4,?160`. `results.json`, the report and the session log
+keep the answer as the model wrote it. The check is on the
 text of the answer only, so a model that guesses the right number passes.
 
 A task about existing plugins also names them, as `"uses": ["account_health"]`,

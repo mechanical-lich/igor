@@ -34,7 +34,8 @@ type Task struct {
 	Name   string `json:"name"`
 	Prompt string `json:"prompt"`
 	// Expect lists regular expressions that must all match the final answer,
-	// ignoring case. Use \b around numbers so 50 does not match 500.
+	// ignoring case and Markdown formatting; see Check. Use \b around numbers
+	// so 50 does not match 500.
 	Expect []string `json:"expect"`
 	// Uses names the existing plugins that the task is about. It cannot be
 	// answered without what is in them, so they must be seeded; see
@@ -83,15 +84,18 @@ func (t *Task) compile() error {
 	return nil
 }
 
-// Check reports whether an answer satisfies every expect pattern.
+// Check reports whether an answer satisfies every expect pattern, either as the
+// model wrote it or without its Markdown formatting. Trying both means that
+// taking the formatting away can never make a right answer wrong.
 func (t *Task) Check(answer string) bool {
 	if len(t.patterns) != len(t.Expect) {
 		if err := t.compile(); err != nil {
 			return false
 		}
 	}
+	plain := plainText(answer)
 	for _, re := range t.patterns {
-		if !re.MatchString(answer) {
+		if !re.MatchString(answer) && !re.MatchString(plain) {
 			return false
 		}
 	}
