@@ -1,0 +1,72 @@
+[
+  {
+    "name": "median_logins",
+    "prompt": "What is the median login_count across all users in data/users.csv?",
+    "expect": ["\\b246\\b"]
+  },
+  {
+    "name": "username_animal",
+    "prompt": "Usernames in data/users.csv look like brave_mantis90: an adjective, an animal, then a number. Which animal appears in the most usernames, and in how many?",
+    "expect": ["lynx", "\\b37\\b"]
+  },
+  {
+    "name": "weekday_signups",
+    "prompt": "In data/users.csv, on which day of the week did the most users sign up, and how many signed up on that day of the week? Use the date in signup_at as written.",
+    "expect": ["friday", "\\b86\\b"]
+  },
+  {
+    "name": "team_total_minutes",
+    "prompt": "Estimate the total minutes spent by users on the team plan in data/users.csv: for each of them multiply login_count by avg_session_minutes, then add those up. Give the total rounded to a whole number.",
+    "expect": ["\\b235,?943\\b"]
+  },
+  {
+    "name": "stddev_session",
+    "prompt": "What is the population standard deviation of avg_session_minutes across all users in data/users.csv, to two decimal places?",
+    "expect": ["\\b13\\.19\\b"]
+  },
+  {
+    "name": "shared_signup_days",
+    "prompt": "On how many calendar dates did two or more users in data/users.csv sign up? Use the date in signup_at as written.",
+    "expect": ["\\b70\\b"]
+  },
+  {
+    "name": "palindromes_div7",
+    "prompt": "How many whole numbers from 1 to 50000 read the same forwards and backwards and are also divisible by 7?",
+    "expect": ["\\b92\\b"]
+  },
+  {
+    "name": "log_error_hour",
+    "prompt": "data/server.log is one day of request logs. In which hour of the day were there the most ERROR lines, and how many were there in that hour? Give the hour as a number from 0 to 23.",
+    "expect": ["\\b14\\b", "\\b12\\b"]
+  },
+  {
+    "name": "log_slowest_endpoint",
+    "prompt": "In data/server.log, which endpoint has the highest average duration_ms, and what is that average rounded to a whole number of milliseconds?",
+    "expect": ["/api/reports/export", "\\b496\\b"]
+  },
+  {
+    "name": "orders_shipped_revenue",
+    "prompt": "data/orders.json holds orders, each with items and a discount_percent that applies to the whole order. What is the total revenue of the orders whose status is shipped, after discounts, to two decimal places?",
+    "expect": ["\\b17,?662\\.69\\b"]
+  },
+  {
+    "name": "orders_top_customer",
+    "prompt": "In data/orders.json, which customer has spent the most on shipped orders, after each order's discount_percent, and how much, to two decimal places?",
+    "expect": ["birchfield", "\\b3,?704\\.87\\b"]
+  },
+  {
+    "name": "orders_units",
+    "prompt": "In data/orders.json, leaving out cancelled orders, which product has the most units ordered in total, and how many units?",
+    "expect": ["brass hinge", "\\b801\\b"]
+  },
+  {
+    "name": "fix_shipping_cost",
+    "prompt": "The shipping_cost tool returns 0 for every parcel. It should charge 4.50 for each started kilogram, plus 12% for express. Fix it, then tell me the cost of sending a 7.3 kg parcel express.",
+    "expect": ["\\b40\\.32\\b"]
+  },
+  {
+    "name": "median_tool_two_countries",
+    "prompt": "Create a tool called median_session that takes a country code and returns the median avg_session_minutes of the users in data/users.csv from that country. Then use it to tell me the medians for DE and for JP.",
+    "expect": ["\\b17\\.3\\b", "\\b17\\.9\\b"]
+  }
+]

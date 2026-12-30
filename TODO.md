@@ -38,7 +38,7 @@ Deliberately left for later:
 
 Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out of the model's tool list and gives it one line about each instead. See "How the model sees plugins" in the README. `disabled_tools` drops built-in tools you never use.
 
-- Next: measure it on a real model, with the commands under "Comparing the plugin modes" in the README, and make it the default if it holds up. The risk to look for is the model passing arguments less reliably to a plugin it knows only by its index line
+- Measured on qwen4 on 2026-12-27, with 33 plugins: 24 of 24 correct in both modes and no failed plugin calls, at 10 seconds a run in index mode against 8 in full. Still to decide: whether to make it the default. Measure it first on the plugin-writing tasks, and with many more plugins
 - If the built-in set grows past roughly 15 to 20, tier it: a core set as real tools, and specialised ones (such as the conversion tools) listed in the index
 - `disabled_tools` covers the built-in plugins only. The tools for schedules, background tasks and notes are written in Go and always there; a way to leave out the scheduling ones would save more than any single built-in
 - Nothing limits how many plugins the index lists. At about 150 characters a line, 100 plugins take some 4,000 tokens
@@ -86,7 +86,12 @@ The first version of the full-screen interface is done. Left for later:
 
 ## Smaller items
 
-- Random numbers in plugins: the model wrote `rnd` without parentheses, got "undefined variable", wrongly concluded that random numbers were unavailable and worked around it with the clock. Show the call as `rnd()` in the language notes, or make the error suggest it
+- ~~Random numbers in plugins: the model wrote `rnd` without parentheses~~ done: a function that takes no arguments can be called without them, since mechanical-basic v1.5.0
+- Whole-number division in plugins. On the plugin-writing tasks (2026-12-30) both of qwen4's wrong answers came from it: an average that lost its fraction, and `discount / 100` that became 0. The language notes warn about it and the model still does it. Options: a lint warning when two values that may be whole numbers are divided, or a stronger note. Changing what `/` does would break existing scripts
+- Warn when a profile's `reasoning_effort` is not one the model accepts. gemma4 ignores `low` without saying so
+- An option in `igor-eval` to unload the server's models before a run, for comparing profiles fairly
+- Eval tasks for schedules, the inbox and notes, which no task set covers
+- Checks in the eval on what a run left in the workspace, not only on its answer: that a plugin was written, or what a file contains
 - ~~Switching chats from inside a running session~~ done: the full-screen interface. See "The screen" in the README
 - ~~Line editing and history~~ done, on the screen. The line-by-line chat has neither
 - ~~Streaming replies~~ done, on the screen: the answer as it is written, the current step and, with Ctrl-R, the model's thinking. The line-by-line chat streams only the thinking, with `-thinking`. Still open: naming the plugin while it is being written on servers that send a tool call only when it is complete, as Ollama does

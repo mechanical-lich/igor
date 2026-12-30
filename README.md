@@ -1102,6 +1102,23 @@ text of the answer only, so a model that guesses the right number passes.
 A task about existing plugins also names them, as `"uses": ["account_health"]`,
 and is refused unless `-seed` supplies them.
 
+### Tasks that need a plugin written
+
+The ten standard tasks are mostly answered with `query_csv`, so they say little
+about how well a model writes plugins. `eval/writing-tasks.json` has fourteen
+tasks that the built-in tools cannot answer: a median, a standard deviation,
+arithmetic across columns, parsing a log file and a nested JSON file, repairing
+a plugin that is already there, and making a tool that takes an argument. Their
+files are in `eval/writing-fixtures`, which are too large to read in one tool
+result.
+
+```bash
+./igor-eval -tasks eval/writing-tasks.json -fixtures eval/writing-fixtures
+```
+
+Runs take three to four times as long as the standard tasks. In the report,
+PLUGIN WRITES and LOAD FAILURES show how much rewriting an answer took.
+
 ### Comparing the plugin modes
 
 `eval/plugins` holds 33 plugins of the kind igor writes. The tasks in

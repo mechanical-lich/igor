@@ -169,7 +169,7 @@ A BASIC dialect. Keywords and names are case-insensitive.
 - Functions: function name(a, b) ... return value ... endfunction.
 - Values: numbers, strings, true/false, arrays [1, 2], maps {"key": value}. Index with x[0] and m["key"]; nest freely. Arrays start at 0 and have fixed length: use arr = push(arr, v) to grow. push, sort, sort_by, reverse and slice all return a new array and leave the original alone, so always assign the result.
 - Operators: + - * / mod ^, = <> < > <= >=, and or not (the words, not && || !). + joins strings. and/or stop early, so a guard such as "if has(m, k) and m[k] > 0 then" is safe.
-- Dividing two whole numbers gives a whole number: 7 / 2 is 3. For an average or a percentage use avg(list), or float(total) / count, or write a decimal such as 2.0.
+- Division drops the fraction when both sides are whole numbers: 7 / 2 is 3 and 10 / 100 is 0. A variable can be whole without the code showing it: val("7"), a 7 in a JSON file, a count, or a sum of whole numbers. So never write total / count or percent / 100 for an average, a share or a rate. Write float(total) / count, or use a decimal divisor: percent / 100.0. avg(list) keeps the fraction. Use a plain / only when you want the whole-number result.
 - Reading a missing map key is an error. Use has(m, k) or get(m, k, default).
 - Errors: try ... catch e ... end try, and error("message") to raise one.
 - Comments start with ' or #.
