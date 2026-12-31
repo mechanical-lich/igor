@@ -49,6 +49,7 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `internal/tasks` | The files that hold tasks and schedules |
 | `internal/server` | The loop that runs them |
 | `internal/review` | Shows how a plugin differs from the version that was approved |
+| `internal/shelf` | Repositories of plugins: their list, and installing, updating and removing |
 | `internal/filelock` | File locks shared by igor and igor-server |
 | `internal/safetext` | Makes text from files, the web and the model safe to show in a terminal |
 | `internal/config` | Config loading and defaults |

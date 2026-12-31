@@ -2,6 +2,8 @@ package sandbox
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -88,12 +90,7 @@ func carriedBy(req *http.Request) secrets.Found {
 }
 
 func newHTTPClient(cfg config.HTTP, kept *secrets.Store) *http.Client {
-	usual := newTransport(cfg, func(addr netip.Addr) error {
-		if !cfg.AllowPrivate && secrets.IsPrivate(addr) {
-			return fmt.Errorf("refusing to connect to non-public address %s", addr)
-		}
-		return nil
-	})
+	usual := newTransport(cfg, publicOnly(cfg))
 	private := newTransport(cfg, func(addr netip.Addr) error {
 		if !cfg.AllowPrivate || !secrets.IsPrivate(addr) {
 			return fmt.Errorf("refusing to send a secret over plain http to %s; use an https address", addr)
@@ -120,6 +117,51 @@ func newHTTPClient(cfg config.HTTP, kept *secrets.Store) *http.Client {
 			}
 			return nil
 		},
+	}
+}
+
+// FetchClient is for what igor itself fetches from an address that the user gave,
+// such as a plugin to install. It accepts only https, also after a redirect, and has
+// the same check of the address that it connects to as a plugin's requests. It sends
+// nothing about the user: no secret comes near it, and it keeps no cookies. The list
+// of allowed hosts is for plugins and does not count here. roots are the authorities to
+// trust, or nil for those of the system.
+func FetchClient(cfg config.HTTP, roots *x509.CertPool) *http.Client {
+	transport := newTransport(cfg, publicOnly(cfg))
+	transport.DisableCompression = true // or it adds a header, and sizes are not what they seem
+	transport.TLSClientConfig = &tls.Config{RootCAs: roots}
+	return &http.Client{
+		Timeout:   time.Duration(cfg.TimeoutSeconds) * time.Second,
+		Transport: httpsOnly{transport},
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 5 {
+				return errors.New("stopped after 5 redirects")
+			}
+			if req.URL.User != nil {
+				return errors.New("the server redirected to an address with a user name or password in it")
+			}
+			req.Header.Del("Referer")
+			return nil
+		},
+	}
+}
+
+type httpsOnly struct{ next http.RoundTripper }
+
+func (h httpsOnly) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" {
+		return nil, fmt.Errorf("only https is accepted, not %s://%s", req.URL.Scheme, req.URL.Host)
+	}
+	return h.next.RoundTrip(req)
+}
+
+// publicOnly refuses private addresses unless the config allows them.
+func publicOnly(cfg config.HTTP) func(netip.Addr) error {
+	return func(addr netip.Addr) error {
+		if !cfg.AllowPrivate && secrets.IsPrivate(addr) {
+			return fmt.Errorf("refusing to connect to non-public address %s", addr)
+		}
+		return nil
 	}
 }
 

@@ -62,14 +62,14 @@ Deliberately left for later:
 
 ## Libraries and the plugin repository
 
-Design agreed on 2026-12-31. To be built in three pieces, in this order.
+Design agreed on 2026-12-31. To be built in three pieces, in this order. Pieces 1 and 2 are done, and what they left open is under [Libraries, piece 1](#libraries-piece-1) and [Installing, piece 2](#installing-piece-2).
 
 Two kinds of thing can be shared:
 
 - A library is reusable functions that plugins load with `import`. It extends what igor can use when it writes a script
 - A plugin is something igor runs: a tool in a chat, a job, a notifier, later a trigger
 
-**1. Libraries as things in their own right** (in igor, needs no repository)
+**1. Libraries as things in their own right** (done)
 
 - A library has a manifest in a file of its own, not a `manifest()` function, which would clash with the plugin's. It gives the name, a version, what the library is for, its functions with their arguments, and what it needs
 - A plugin lists the libraries it needs in its manifest, as `"requires": {"discord": "1.2"}`: at least that version, and the same major version. A plugin whose needs are not met does not load, and the error says what to install
@@ -80,7 +80,7 @@ Two kinds of thing can be shared:
 - A library cannot know the name of your secret, so the plugin passes it: `discord_send("discord_alerts", title, text)`. The library's manifest marks which argument is a secret's name, igor requires a written-out name there, and lists it for approval as it does now
 - First use: Discord and Slack become a library each and a notifier of a few lines, in place of the complete plugins in the docs
 
-**2. Installing and updating**
+**2. Installing and updating** (done)
 
 - The official repository is built in: `mechanical-lich/igors-bookshelf`. Others are added in the config, by a short name, or with a command. Only the user adds one
 - `igor -install name` looks in the official one first, then the others in order. `source/name` picks one. An address installs from a repository that is not in the config, once: a repository, a plugin's folder in one, or a folder on this computer
@@ -112,8 +112,19 @@ Ruled out for now: choosing the most relevant plugins per turn, or promoting rec
 Done: libraries as things in their own right. A manifest beside the code, versions, `requires`, a check for names that clash, lines and a tool for the model, names of secrets passed to a library, and `-libraries`. Discord and Slack are a library each. See [Libraries](docs/libraries.md). Still open:
 
 - Whether a real model uses a library that fits, and writes a good manifest for one of its own. With only a description on its line, qwen4 wrote the request itself 3 times out of 3 on 2026-12-31. Its functions are now on the line, using it is a rule, and the section about secrets points to it. If that is not enough: a warning when a plugin sends to a secret by hand that a library has a function for
-- For the installer: the lowest version of igor that a library needs, a licence and where it comes from. The manifest has no fields for them. Unknown fields draw a warning and no error, so they can be added. A plugin's `requires` can be read without running it only if it is written out in `manifest()`, and a plugin has no version
 - Showing the libraries on the screen. Today only `-libraries` lists them
+
+## Installing, piece 2
+
+Done: `-index`, `-install`, `-installed`, `-update`, `-uninstall`, sources, and the model's two tools. See [Installing plugins](docs/installing.md) and [Publishing plugins](docs/publishing.md). Still open:
+
+- Trying it against GitHub itself, once igors-bookshelf has something in it, and with a real model: whether it searches before it writes, and what it does after a no
+- The model learns of a source only once `igor -sources`, or another of these commands, has read it. igor could look by itself when it starts, but then it would contact GitHub without being asked
+- The lowest version of igor that an item needs, a licence and an author. Neither the manifests nor `index.json` have fields for them. A new one in `index.json` needs no new format, as unknown ones are ignored
+- A library that a plugin requires has to be in the same repository, so a third-party plugin cannot build on the official `discord` without a copy of it. Taking it from the official source would be safe, but `igor -index` would then need the network
+- Signed lists. A fingerprint does not help if the repository itself was taken over
+- Private repositories, and going through a proxy
+- Installing, updating and the list of what is installed on the screen. Today only a proposal of the model's is shown there
 
 ## Model profiles
 

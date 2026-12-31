@@ -71,6 +71,8 @@ bin/igor
 | Get results in Discord or Slack | [Notifications](notifications.md) |
 | Write a plugin myself | [Plugins](plugins.md) |
 | Share code between plugins | [Libraries](libraries.md) |
+| Install a plugin somebody else wrote | [Installing plugins](installing.md) |
+| Offer my plugins to others | [Publishing plugins](publishing.md) |
 | Give a plugin an API key | [Secrets](secrets.md) |
 | Let igor check on a server | [Commands](commands.md) |
 | Find out why something failed | [Troubleshooting](troubleshooting.md) |

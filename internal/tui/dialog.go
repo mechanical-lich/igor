@@ -124,6 +124,8 @@ func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error
 		title = "Let this plugin use a secret?"
 	case app.AskCommand:
 		title = "Run this command?"
+	case app.AskInstall, app.AskInstallCode:
+		title = "Install this?"
 	}
 	return a.put(question{ctx: ctx, title: title, q: q}), nil
 }
@@ -169,6 +171,11 @@ func (m *model) ask(q question) {
 	case d.kind == app.AskSecret:
 		d.show = func() { q.answer <- app.Show }
 		d.prompts = []string{"yes approves, show shows the code first, Esc refuses: ", "yes, show or Esc: ", "Answer: "}
+	case d.kind == app.AskInstall:
+		d.show = func() { q.answer <- app.Show }
+		d.prompts = []string{"yes installs, show shows README and code first, Esc refuses: ", "yes, show or Esc: ", "Answer: "}
+	case d.kind == app.AskInstallCode:
+		d.prompts = []string{"Type yes and press Enter to install it. Esc changes nothing: ", "yes + Enter installs, Esc does not: ", "Install it? "}
 	case d.kind == app.AskServer:
 		d.prompts = []string{"Type yes and press Enter to send it. Esc changes nothing: ", "yes + Enter sends it, Esc does not: ", "Send it? "}
 	case d.kind == app.AskCommand:

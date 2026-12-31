@@ -103,13 +103,15 @@ func (s *Source) MayDefine(name string) bool {
 
 func ownPath(name string) string { return Dir + "/" + name + ".bas" }
 
-func readSource(sb *sandbox.Sandbox, file string) (Source, error) {
-	text, err := sb.ReadFile(file)
+func readSource(sb *sandbox.Sandbox, file string) (Source, error) { return readWith(sb.ReadFile, file) }
+
+func readWith(read func(path string) (string, error), file string) (Source, error) {
+	text, err := read(file)
 	if err != nil {
 		return Source{}, err
 	}
 	src := Source{Version: Version{Scripts: []Script{{file, text}}}, Paths: []string{file}}
-	src.hash, src.libs = gather(text, sb.ReadFile)
+	src.hash, src.libs = gather(text, read)
 	src.Fingerprint = fingerprint(src.hash)
 	for _, name := range slices.Sorted(maps.Keys(src.libs)) {
 		src.Paths = append(src.Paths, libPath(name), manifestPath(name))

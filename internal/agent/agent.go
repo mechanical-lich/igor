@@ -179,6 +179,8 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 	// In both modes, so that switching does not stop a plugin from loading.
 	plugins.Reserve(DescribePluginTool)
 	plugins.Reserve(DescribeLibraryTool)
+	plugins.Reserve(SearchPluginsTool)
+	plugins.Reserve(InstallPluginTool)
 	a := &Agent{
 		meter:    newMeter(),
 		model:    model,

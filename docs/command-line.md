@@ -19,6 +19,14 @@ description: Every flag of igor and igor-server.
 | `bin/igor -profiles` | List the model profiles in the config. |
 | `bin/igor -tools` | List the loaded tools and any plugins that failed to load. |
 | `bin/igor -libraries` | List the libraries in the workspace, with their versions, the plugins that use them and any problems. See [Libraries](libraries.md). |
+| `bin/igor -install <name>` | Install a plugin or library: a name, `<source>/<name>`, an `https` address or a folder, after showing you what it is. With `-replace`, also over what is there. See [Installing plugins](installing.md). |
+| `bin/igor -installed` | List what was installed, from where, and what has been changed since. |
+| `bin/igor -update` | List what there is a newer version of. With a name after it, show what is different and update that. |
+| `bin/igor -uninstall <name>` | Remove something that was installed. With `-with-libraries`, also the libraries nothing else needs. |
+| `bin/igor -sources` | Read the lists of all sources and show what they have. |
+| `bin/igor -add-source <name> <address>` | Add a source to the config. |
+| `bin/igor -remove-source <name>` | Take one out again. |
+| `bin/igor -index [folder]` | Write the `index.json` of a repository of plugins. With `-check`, only see whether it fits. See [Publishing plugins](publishing.md). |
 | `bin/igor -commands` | List the commands in the config, with their parameters and any warnings. See [Commands](commands.md). |
 | `bin/igor -resume` | Continue the most recent saved chat. |
 | `bin/igor -chats` | List saved chats with their ids. |
@@ -41,6 +49,9 @@ While a turn runs, each step igor takes is shown in words, such as
 `-> Writing plugin haiku_writer`, with its result on a `<-` line below. Writing a
 plugin again is `Changing plugin haiku_writer`, or `Fixing plugin haiku_writer`
 if it had failed to load or run earlier in the turn. Every chat is saved after each turn and can be continued later; see [Chats and notes](chats-and-notes.md).
+
+`-install`, `-update <name>` and `-uninstall` ask before they change anything. With `-yes` they
+do not, which is [not possible](installing.md#without-asking) for third-party sources on the web.
 
 `-resume` and `-chat` work with the screen, with `-plain` and with `-p`. The
 line-by-line chat is also what you get when input or output is not a terminal,

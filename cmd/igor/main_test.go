@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/x509"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"testing"
 
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/shelf"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -20,6 +22,14 @@ import (
 // with IGOR_TEST_MAIN set, and it then behaves as the igor command.
 func TestMain(m *testing.M) {
 	if os.Getenv("IGOR_TEST_MAIN") != "" {
+		if file := os.Getenv("IGOR_TEST_CA"); file != "" { // of a test server
+			pem, _ := os.ReadFile(file)
+			shelf.Roots = x509.NewCertPool()
+			shelf.Roots.AppendCertsFromPEM(pem)
+		}
+		if os.Getenv("IGOR_TEST_TERMINAL") != "" {
+			hasTerminal = func() bool { return true }
+		}
 		main()
 		return
 	}

@@ -127,7 +127,7 @@ func TestConfigKnowsTheHostTools(t *testing.T) {
 	ag.UseTasks(TaskOptions{})
 	ag.UsePreviousRuns(nil, "")
 	ag.UseNotes(notes.Open(filepath.Join(t.TempDir(), "notes.md")))
-	names := append(slices.Clone(ag.nativeOrder), RunPluginTool, DescribePluginTool)
+	names := append(slices.Clone(ag.nativeOrder), RunPluginTool, DescribePluginTool, DescribeLibraryTool, SearchPluginsTool, InstallPluginTool)
 	known := config.HostTools()
 	slices.Sort(names)
 	slices.Sort(known)

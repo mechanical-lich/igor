@@ -67,6 +67,10 @@ type Tool struct {
 	// Requires are the libraries that its manifest lists, with the lowest version of
 	// each, or "" for any.
 	Requires map[string]string
+	// Release is the version that its manifest gives it, or "". It is only of use to
+	// somebody who shares the plugin: what tells one version from another here is the
+	// Fingerprint.
+	Release string
 
 	mb      *basic.MechBasic
 	hash    [32]byte // of the source and everything it imports
@@ -503,6 +507,15 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 			p.Description, _ = pm["description"].(string)
 			p.Required, _ = pm["required"].(bool)
 			tool.Params = append(tool.Params, p)
+		}
+	}
+	if given, ok := manifest["version"]; ok {
+		if text, _ := given.(string); ValidVersion(text) {
+			tool.Release = text
+		} else {
+			// Not an error, as it meant nothing for a long time and there are plugins
+			// that have one.
+			tool.Warnings = append(tool.Warnings, `"version" in manifest() is not one such as "1.0" or "1.0.2", in quotes, so the plugin counts as having none`)
 		}
 	}
 	if err := tool.makeNotifier(manifest); err != nil {

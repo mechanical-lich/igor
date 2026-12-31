@@ -50,7 +50,14 @@ func run() error {
 	notifyTest := flag.String("notify-test", "", "send a test message through the notification plugin with this name and exit")
 	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
 	listLibraries := flag.Bool("libraries", false, "list the libraries in the workspace, with what uses them and any problems, and exit")
+	others := defineShelfFlags()
 	flag.Parse()
+	if err := others.parse(); err != nil {
+		return err
+	}
+	if done, err := others.beforeOpening(*configPath); done {
+		return err
+	}
 	if *setProfile != "" && *taskID == "" {
 		return errors.New("-set-profile needs -task with the id of the task or schedule to change")
 	}
@@ -74,6 +81,9 @@ func run() error {
 	a, err := app.OpenProfile(*configPath, *profile)
 	if err != nil {
 		return err
+	}
+	if others.chosen() > 0 {
+		return others.carryOut(a)
 	}
 	switch {
 	case *cancelID != "":
