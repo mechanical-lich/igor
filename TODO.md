@@ -38,7 +38,7 @@ Deliberately left for later:
 
 Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out of the model's tool list and gives it one line about each instead. See "How the model sees plugins" in the README. `disabled_tools` drops built-in tools you never use.
 
-- Measured on qwen4 on 2026-12-27, with 33 plugins: 24 of 24 correct in both modes and no failed plugin calls, at 10 seconds a run in index mode against 8 in full. Still to decide: whether to make it the default. Measure it first on the plugin-writing tasks, and with many more plugins
+- Measured on qwen4 on 2026-12-27, with 33 plugins: 24 of 24 correct in both modes and no failed plugin calls, at 10 seconds a run in index mode against 8 in full. On the plugin-writing tasks on 2026-12-30, with 34 plugins: 41 of 42 correct in both modes and the same time per run, 41 seconds. Index mode sent a fifth fewer prompt tokens (35,600 a run against 45,000) but used the existing plugins less (5 calls against 14) and wrote more (69 against 56). So it stays off by default: on a local server it saves no time at this size. Still to measure: 100 or more plugins, where full mode's tool list would crowd the context, and a hosted model billed per token. A possible default: switch to the index by itself above some number of plugins
 - If the built-in set grows past roughly 15 to 20, tier it: a core set as real tools, and specialised ones (such as the conversion tools) listed in the index
 - `disabled_tools` covers the built-in plugins only. The tools for schedules, background tasks and notes are written in Go and always there; a way to leave out the scheduling ones would save more than any single built-in
 - Nothing limits how many plugins the index lists. At about 150 characters a line, 100 plugins take some 4,000 tokens
@@ -87,7 +87,7 @@ The first version of the full-screen interface is done. Left for later:
 ## Smaller items
 
 - ~~Random numbers in plugins: the model wrote `rnd` without parentheses~~ done: a function that takes no arguments can be called without them, since mechanical-basic v1.5.0
-- Whole-number division in plugins. On the plugin-writing tasks (2026-12-30) both of qwen4's wrong answers came from it: an average that lost its fraction, and `discount / 100` that became 0. The language notes warn about it and the model still does it. Options: a lint warning when two values that may be whole numbers are divided, or a stronger note. Changing what `/` does would break existing scripts
+- ~~Whole-number division in plugins: both of qwen4's wrong answers on the first plugin-writing run came from it~~ done on 2026-12-30: the language notes now say when a variable is whole without looking it, and mechanical-basic v1.6.0 warns when a plugin is saved with a `/` between two values that are not visibly decimal. With both, 41 of 42 runs were correct and none failed on division
 - Warn when a profile's `reasoning_effort` is not one the model accepts. gemma4 ignores `low` without saying so
 - An option in `igor-eval` to unload the server's models before a run, for comparing profiles fairly
 - Eval tasks for schedules, the inbox and notes, which no task set covers
