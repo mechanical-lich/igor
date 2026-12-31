@@ -10,7 +10,7 @@ Deliberately left for later:
 - Making sure a scheduled prompt looks at its earlier runs when it should. It has a tool for that, `previous_runs`, which the model has to think of calling. If it often does not, make the call for it at the start of each run, still as a tool result
 - Triggered tasks: responding on Discord, acting as a Slack bot, and similar. They need secrets handling and permissions per trigger first
 - A workspace per task, or locking within the shared one. At most one prompt task and one plugin task run at once, but they and an interactive chat can change the same files. Files are replaced in one step, so none is read half written; what is left is two of them changing the same file, where the last to write wins
-- Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox shows news on the screen or with `-inbox`, so nothing reaches a user who is not looking
+- Delivering news outside the terminal, such as a desktop notification, an email or a channel. The inbox shows news on the screen or with `-inbox`, so nothing reaches a user who is not looking. Suggested: when a schedule finishes, the server runs a named command (see below) and passes it the result, which covers email, ntfy and the desktop without igor supporting each. It needs an "only if it matters" condition, as a daily message that all is well soon gets ignored. To decide: how a run says that it matters
 - More coordination over the single model server. `tasks.chat_idle_seconds` can hold prompt tasks until chats go quiet, but a task that has already started is not paused when a chat begins. Measure how much the two slow each other down before going further
 - Holding back a run while a chat is changing its plugin, as is done while a prompt task is. Today the schedule is paused, which is safe but has to be resumed by hand. It needs a marker from the chat, in the home folder, that goes stale if the chat is killed
 - Saying which chat changed a plugin. igor knows which background prompt did, but of anything else only when the file was last changed
@@ -18,6 +18,8 @@ Deliberately left for later:
 - Perhaps one setting in place of `tasks.confirm_schedules` and `tasks.auto_approve`. Creating a schedule would be one more kind in the list, but the first is on by default and the second off, so old configs would need translating
 - Retrying a failed run, or handing the error to the model to fix
 - Starting the server at login, and support for Windows, which needs file locking
+- Named commands in the config, such as `server_health` running `ssh` with fixed arguments, so that igor can collect data from outside the workspace without cron jobs and copied files. The model calls one as a tool and plugins as a function. Only the config can define them, and not a config file inside the workspace. They run without a shell and take no arguments from the model, a non-zero exit is a failed call, approving a schedule shows the commands it may use, and changing one afterwards pauses the schedule. Not a general shell tool, which would undo the sandbox. Suggested as the next piece after the Linux install
+- Letting the CLI on one computer, such as a Mac, use an `igor-server` on another over a network API. Today they share only the files in the home folder, so both have to be on the same machine; until then, run `igor` on the server over SSH. It needs authentication and encryption, and has to cover chats, approving schedules, the inbox and notes. Sharing the home folder over a network drive is not a way round it, as igor relies on file locks
 
 ## Foundations these depend on
 
@@ -28,6 +30,10 @@ Deliberately left for later:
 ## Open design questions
 
 - Decided: there are two kinds of task, a full agent run (a prompt, the model decides what to do) and a direct plugin call (no model). Recurring work should be a direct plugin call wherever a script can do it; a prompt can be scheduled for the rest. Still open: whether a third kind is wanted, a script that runs unattended and calls the model only for one step, such as wording a summary of the data it gathered.
+- Suggested for that third kind, "collect, then summarize", for jobs such as a daily summary of a server's logs. A plugin or a named command collects the data, the model is called once with it and the previous answer, and the server delivers the text.
+  - The model gets no tools in that step. Outsiders can put text in a log, for example a made-up user name in a failed SSH login, and with no tools there is nothing such text can set off. An instruction to ignore it is only a request. It is also quicker, and "what is new since yesterday" no longer depends on the model calling `previous_runs`
+  - Planted text can still make the summary wrong, so whether something is serious enough to notify about is better decided by the collecting script than by the model
+  - The model cannot look further into something odd. Jobs that need that stay ordinary scheduled prompts
 - Workspaces (one shared workspace for now): sharing needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
 - Where results go (today the task record and any files the task writes): a file, or a reply on the channel that triggered the task. The inbox tells the user that something finished, with one line of a background task's result and the first few lines of a schedule's latest output.
 - Permissions per trigger: messages from Discord or Slack are untrusted input. Decide which tools a triggered task may use, and whether it may write plugins or schedule further tasks.
