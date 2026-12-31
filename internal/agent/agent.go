@@ -587,6 +587,7 @@ func (a *Agent) pluginReport() string {
 				params[i] = p.Name
 			}
 			fmt.Fprintf(&b, "\n- %s (arguments: %s)", t.Name, strings.Join(params, ", "))
+			b.WriteString(notifyNews(t))
 		}
 	}
 

@@ -286,3 +286,17 @@ func TestFilesForSecretsAndPluginLogs(t *testing.T) {
 		t.Error("plugins could read each other's logs there")
 	}
 }
+
+func TestNotify(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "igor.json")
+	for name, ok := range map[string]bool{"": true, "discord_notify": true, "none": true, "two words": false} {
+		os.WriteFile(path, []byte(`{"tasks": {"notify": "`+name+`"}}`), 0o600)
+		if _, _, err := Load(path); (err == nil) != ok {
+			t.Errorf("%q: %v", name, err)
+		}
+	}
+	tk := Tasks{Notify: "a"}
+	if tk.NotifyThrough("") != "a" || tk.NotifyThrough("b") != "b" || tk.NotifyThrough("none") != "" {
+		t.Error("wrong plugin")
+	}
+}

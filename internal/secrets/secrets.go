@@ -45,6 +45,10 @@ type Secret struct {
 	// NoSend means the value may not be in any request at all. It is for a key
 	// that a plugin only works with itself, such as one for decoding a file.
 	NoSend bool
+	// Address means the value is a whole web address, such as that of a webhook,
+	// where whoever knows it may post. igor makes the request to it, and no script
+	// is given it. Hosts then holds its one host, unless the value is missing.
+	Address bool
 }
 
 // Allows reports whether the value may be sent to the host and port of an
@@ -65,6 +69,9 @@ func (s *Secret) SentTo() string {
 	if s.NoSend {
 		return "nowhere: it is never sent in a request"
 	}
+	if s.Address && len(s.Hosts) == 0 {
+		return "the host in its address, which is not known, as it has no value now"
+	}
 	if len(s.Hosts) == 0 {
 		return "any host"
 	}
@@ -79,12 +86,16 @@ type entry struct {
 }
 
 // known is a value that igor has read at some time.
-type known struct{ name, value string }
+type known struct {
+	name, value string
+	address     bool
+}
 
 // Store reads the secrets file, again whenever it has changed. It is safe to
 // use from several goroutines.
 type Store struct {
 	path, workspace string
+	allowPrivate    bool
 
 	mu      sync.Mutex
 	read    fs.FileInfo // the file as it was read; nil if there was none
@@ -100,8 +111,10 @@ type Store struct {
 
 // Open returns the secrets in a file, which need not exist. If the file cannot
 // be used, Err says why and there are no secrets until that is put right.
-func Open(path, workspace string) *Store {
-	s := &Store{path: path, workspace: workspace}
+// allowPrivate is the setting http.allow_private, without which an address that is
+// a secret has to be https.
+func Open(path, workspace string, allowPrivate bool) *Store {
+	s := &Store{path: path, workspace: workspace, allowPrivate: allowPrivate}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.refresh()
@@ -200,13 +213,13 @@ func (s *Store) refresh() {
 		return
 	}
 	s.read, s.started = now, true
-	s.entries, s.err = load(s.path, s.workspace)
+	s.entries, s.err = load(s.path, s.workspace, s.allowPrivate)
 	if s.err != nil {
 		s.entries = nil
 		return
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.entries)) {
-		if k := (known{name, s.entries[name].value}); k.value != "" && !slices.Contains(s.known, k) {
+		if k := (known{name, s.entries[name].value, s.entries[name].Address}); k.value != "" && !slices.Contains(s.known, k) {
 			s.known = append(s.known, k)
 		}
 	}
@@ -218,7 +231,7 @@ var (
 	queryRE = regexp.MustCompile(`^[A-Za-z0-9_.\-]{1,100}$`)
 )
 
-func load(path, workspace string) (map[string]entry, error) {
+func load(path, workspace string, allowPrivate bool) (map[string]entry, error) {
 	if paths.Within(workspace, path) {
 		return nil, fmt.Errorf("the secrets file %s is inside the workspace %s, where plugins and the model could read it. Move one of them, or change home or workspace in the config", path, workspace)
 	}
@@ -233,6 +246,7 @@ func load(path, workspace string) (map[string]entry, error) {
 		Hosts       []string `json:"hosts"`
 		Query       string   `json:"query"`
 		Send        *bool    `json:"send"`
+		Address     bool     `json:"address"`
 	}
 	var all map[string]written
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -291,9 +305,69 @@ func load(path, workspace string) (map[string]entry, error) {
 				e.Hosts = append(e.Hosts, plain)
 			}
 		}
+		if w.Address {
+			if len(w.Hosts) > 0 || w.Query != "" || e.NoSend {
+				return nil, wrong(`has "address": true, which means its value is the whole address and says where it goes, together with "hosts", "query" or "send": false. Take one or the other out`)
+			}
+			e.Address = true
+			if e.value != "" {
+				u, why := readAddress(e.value, allowPrivate)
+				if why != "" {
+					return nil, wrong(`has "address": true, but its value %s`, why)
+				}
+				e.Hosts = []string{Place(u)}
+			}
+		}
 		entries[name] = e
 	}
 	return entries, nil
+}
+
+// readAddress reads a value that has to be a web address, and says what is wrong
+// with one that cannot be used. That never quotes it.
+func readAddress(value string, allowPrivate bool) (u *url.URL, wrong string) {
+	u, err := url.Parse(value)
+	switch {
+	case err != nil || u.Host == "" || u.Hostname() == "" || u.Opaque != "" || strings.ContainsAny(value, " \t"):
+		return nil, "is not a web address, such as https://chat.example.com/hooks/..."
+	case u.Scheme != "https" && u.Scheme != "http":
+		return nil, "does not begin with https://"
+	case u.User != nil:
+		return nil, "has a user name or password in front of the host, which igor does not send"
+	case strings.Contains(value, "#"):
+		return nil, "has a # in it, and what follows that is never sent"
+	case strings.Trim(u.Path, "/") == "" && u.RawQuery == "":
+		return nil, "is only a host, with nothing after it to keep secret"
+	}
+	if u.Scheme == "https" {
+		return u, ""
+	}
+	if !allowPrivate {
+		return nil, "is not https. Plain http is only for private addresses, with http.allow_private in the config"
+	}
+	// A name can only be looked up when the request is made, and is checked then.
+	if ip, err := netip.ParseAddr(u.Hostname()); err == nil && !IsPrivate(ip) {
+		return nil, "is not https, and its host is not a private address. Plain http is only for those"
+	}
+	return u, ""
+}
+
+// cgnat is the carrier-grade NAT range, which netip does not class as private.
+var cgnat = netip.MustParsePrefix("100.64.0.0/10")
+
+// IsPrivate reports whether addr is anything but an ordinary internet address:
+// loopback, private-network, link-local (which includes cloud metadata endpoints)
+// or another special range.
+func IsPrivate(addr netip.Addr) bool {
+	addr = addr.Unmap()
+	return !addr.IsValid() ||
+		addr.IsLoopback() ||
+		addr.IsPrivate() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsMulticast() ||
+		addr.IsUnspecified() ||
+		cgnat.Contains(addr)
 }
 
 // usualPorts are the ones that need not be written.

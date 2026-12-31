@@ -6,7 +6,9 @@
 // that takes hours does not hold up a script that takes a moment.
 //
 // A plugin task with a summary of its output takes its first step in the plugin
-// lane and its second, which needs the model, in the other. See summary.go.
+// lane and its second, which needs the model, in the other. See summary.go. What
+// came of a run can be sent to the user, which happens in the plugin lane after the
+// run is over. See notify.go.
 //
 // The core is Step, which looks at the tasks folder once and starts whatever is
 // due in each lane that is free. Run calls Step on a timer and when a task
@@ -171,6 +173,9 @@ func (s *Server) Run(ctx context.Context) {
 	if s.cfg.Tasks.AutoApproves(config.SecretUse) {
 		s.sayf("tasks.auto_approve includes %q: a plugin may use a secret without asking you, unless it looks as if the value could be read", config.SecretUse)
 	}
+	if to := s.cfg.Tasks.NotifyThrough(""); to != "" {
+		s.sayf("what comes of tasks and schedules is sent through the plugin %s, unless they say otherwise", to)
+	}
 	for ctx.Err() == nil {
 		s.Step(ctx)
 		select {
@@ -188,6 +193,7 @@ func (s *Server) Run(ctx context.Context) {
 // twice could be worse than not finishing it. The exception is a summary, which
 // does nothing but ask the model.
 func (s *Server) Recover() {
+	s.recoverNotices()
 	for _, t := range s.store.Unfinished() {
 		if t.Status != tasks.Running || t.AtSummary() && s.putBack(t) {
 			continue
@@ -198,6 +204,7 @@ func (s *Server) Recover() {
 			if t.AtSummary() && t.CancelRequested {
 				t.Status, t.Error = tasks.Cancelled, errCancelled.Error()
 			}
+			t.Notification = s.outcomeNotification(t, outcome{})
 			return nil
 		})
 		if err != nil {
@@ -219,7 +226,9 @@ func (s *Server) Recover() {
 }
 
 // Step queues a task for every schedule that is due, then starts the oldest
-// queued task that may run in each lane that is free. It does not wait for them.
+// queued task that may run in each lane that is free. Notifications go before plugin
+// tasks: each is about something that has happened already, and there are at most a
+// few for each run. It does not wait for them.
 // It reports whether it started anything.
 func (s *Server) Step(ctx context.Context) bool {
 	s.fireSchedules()
@@ -228,7 +237,18 @@ func (s *Server) Step(ctx context.Context) bool {
 		if ctx.Err() != nil || !l.free() {
 			continue
 		}
-		if next := s.runnable(l.kind); len(next) > 0 {
+		var next []func() bool
+		if l.kind == tasks.KindPlugin {
+			for _, n := range s.notices() {
+				if n.sending.State == tasks.NotifyWaiting && !s.edits.holds(n.key()) {
+					next = append(next, func() bool { return s.send(ctx, n) })
+				}
+			}
+		}
+		for _, t := range s.runnable(l.kind) {
+			next = append(next, func() bool { return s.runTask(ctx, t) })
+		}
+		if len(next) > 0 {
 			s.start(ctx, l, next)
 			started = true
 		}
@@ -293,16 +313,16 @@ func (s *Server) together(waiting []*tasks.Task) []*tasks.Task {
 	return append(first, rest...)
 }
 
-// start runs the first of these tasks that turns out able to, in a goroutine.
-// The others are there because one may have been cancelled a moment ago, or have
-// to wait for its plugin.
-func (s *Server) start(ctx context.Context, l *lane, next []*tasks.Task) {
+// start does the first of these that turns out possible, in a goroutine. Each
+// reports whether it was. The others are there because a task may have been cancelled
+// a moment ago, or have to wait for its plugin.
+func (s *Server) start(ctx context.Context, l *lane, next []func() bool) {
 	done := make(chan struct{})
 	l.done = done
 	go func() {
 		ran := false
-		for _, t := range next {
-			if ran = s.runTask(ctx, t); ran || ctx.Err() != nil {
+		for _, do := range next {
+			if ran = do(); ran || ctx.Err() != nil {
 				break
 			}
 		}
@@ -402,7 +422,10 @@ func (s *Server) replanned(sch *tasks.Schedule, now time.Time) bool {
 
 func (s *Server) pause(id, reason string) {
 	if s.updateSchedule(id, func(sch *tasks.Schedule) error {
-		sch.Paused, sch.PausedReason = true, reason
+		if sch.Paused {
+			return errSkip
+		}
+		s.setPaused(sch, reason)
 		return nil
 	}) {
 		s.sayf("schedule %s paused: %s", id, tasks.OneLine(reason, 300))
@@ -542,6 +565,7 @@ func (s *Server) finish(t *tasks.Task, status tasks.Status, out outcome, taskErr
 		if taskErr != nil {
 			t.Error = clip(taskErr.Error(), maxResult)
 		}
+		t.Notification = s.outcomeNotification(t, out)
 		return nil
 	})
 	if err != nil {
@@ -584,7 +608,7 @@ func (s *Server) recordRun(t *tasks.Task, status tasks.Status, out outcome, task
 		}
 		if sch.Failures >= s.cfg.Tasks.MaxFailures && !sch.Paused {
 			paused = fmt.Sprintf("it failed %d times in a row. The last error was: %s", sch.Failures, tasks.OneLine(taskErr.Error(), 300))
-			sch.Paused, sch.PausedReason = true, paused
+			s.setPaused(sch, paused)
 		}
 		return nil
 	})
@@ -820,7 +844,7 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (out out
 	case t.Summarized():
 		return s.collect(ctx, t, b)
 	case t.Kind == tasks.KindPlugin:
-		out.result, err = b.plugins.Call(ctx, t.Plugin, string(t.Args))
+		out.result, out.quiet, out.silent, err = b.plugins.CallReport(ctx, t.Plugin, string(t.Args))
 	default:
 		out.result, err = s.runPrompt(ctx, t, b)
 	}
@@ -936,7 +960,7 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			paused += " The run was held back because " + t.Held + "."
 		}
 		paused += hint + " To see what is different: igor -task " + t.ScheduleID + ". To carry on, resume the schedule."
-		sch.Paused, sch.PausedReason = true, paused
+		s.setPaused(sch, paused)
 		return nil
 	})
 	return s.checked(t, err, notRun, accepted, paused)

@@ -44,10 +44,19 @@ func run() error {
 	profile := flag.String("profile", "", "chat with this model profile instead of the one the config names (see -profiles)")
 	listProfiles := flag.Bool("profiles", false, "list the model profiles in the config and exit")
 	setProfile := flag.String("set-profile", "", "with -task: have that task or schedule run on this model profile from now on")
+	setNotify := flag.String("set-notify", "", "with -task: send what comes of that task or schedule through this notification plugin from now on, or \"none\" or \"default\"")
+	notifyTest := flag.String("notify-test", "", "send a test message through the notification plugin with this name and exit")
 	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
 	flag.Parse()
 	if *setProfile != "" && *taskID == "" {
 		return errors.New("-set-profile needs -task with the id of the task or schedule to change")
+	}
+
+	if *setNotify != "" && *taskID == "" {
+		return errors.New("-set-notify needs -task with the id of the task or schedule to change")
+	}
+	if *setNotify != "" && *setProfile != "" {
+		return errors.New("give -set-notify and -set-profile one at a time")
 	}
 
 	a, err := app.OpenProfile(*configPath, *profile)
@@ -59,6 +68,10 @@ func run() error {
 		return say(a.Cancel(*cancelID))
 	case *setProfile != "":
 		return setTaskProfile(a, *taskID, *setProfile)
+	case *setNotify != "":
+		return setTaskNotify(a, *taskID, *setNotify)
+	case *notifyTest != "":
+		return testNotify(a, *notifyTest)
 	case *taskID != "":
 		return showTask(a, *taskID)
 	case *listTasks:
@@ -262,6 +275,32 @@ func setTaskProfile(a *app.App, id, name string) error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	return say(a.SetTaskProfile(ctx, id, name))
+}
+
+func setTaskNotify(a *app.App, id, plugin string) error {
+	a.SetApprover(&askOnTerminal{readLines(os.Stdin), os.Stderr})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	return say(a.SetTaskNotify(ctx, id, plugin))
+}
+
+// testNotify carries out -notify-test.
+func testNotify(a *app.App, plugin string) error {
+	a.SetApprover(&askOnTerminal{readLines(os.Stdin), os.Stderr})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	answered, err := a.TestNotify(ctx, plugin)
+	if errors.Is(err, app.ErrDeclined) {
+		return errors.New("not approved, so nothing was sent")
+	}
+	if err != nil {
+		return fmt.Errorf("the test message could not be sent: %s", safetext.Clean(err.Error()))
+	}
+	fmt.Printf("%s ran without an error. Check that the message has arrived.\n", plugin)
+	if answered != "" {
+		fmt.Println("It answered:", safetext.Clean(answered))
+	}
+	return nil
 }
 
 func unpause(a *app.App, id string) error {

@@ -18,10 +18,13 @@ type outcome struct {
 	// notRun is set, and nothing was done, if the step turned out to be one
 	// that should not be taken.
 	notRun string
-	// collected is set after the first step of a task with a summary, and quiet
-	// if there was nothing in it to report.
+	// collected is set after the first step of a task with a summary. quiet is set
+	// if a plugin said that there was nothing to report.
 	collected *tasks.Collected
 	quiet     bool
+	// silent is set if a plugin without a summary returned nothing, so that there is
+	// nothing to send.
+	silent bool
 }
 
 // laneOf says in which lane the next step of a task belongs. A file edited by
@@ -96,7 +99,7 @@ func (s *Server) summarize(ctx context.Context, t *tasks.Task, b *bench) (string
 		ContextTokens: b.cfg.Model.ContextTokens,
 		// What was collected has been through this already. That may have been
 		// before a secret was added to the file, and the rest has not.
-		Blank: secrets.Open(s.cfg.SecretsPath(), s.cfg.Workspace).Blank,
+		Blank: secrets.Open(s.cfg.SecretsPath(), s.cfg.Workspace, s.cfg.HTTP.AllowPrivate).Blank,
 	}
 	if t.ScheduleID != "" {
 		previous, at := s.store.Previous(t.ScheduleID)

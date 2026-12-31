@@ -87,6 +87,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 	ReserveTaskTools(a.plugins)
 	a.AddToSystemPrompt(taskPrompt(!a.noWriting))
 	a.AddToSystemPrompt(commandsTaskPrompt(a.plugins, !a.noWriting))
+	a.AddToSystemPrompt(notifyPrompt(a.plugins, opts.Limits, !a.noWriting))
 
 	idParam := func(what string) map[string]any {
 		return map[string]any{
@@ -102,30 +103,30 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 		"Run a plugin later: once, or again and again until it is cancelled. It runs without you, with the same arguments each time. "+
 			"With summarize, a model then words a report on what the plugin returned. "+
 			"Test the plugin with run_plugin first. Give exactly one of once, at and every.",
-		t.withSummaryProfile(scheduleParams(map[string]any{
+		t.withNotify(t.withSummaryProfile(scheduleParams(map[string]any{
 			"plugin":    map[string]any{"type": "string", "description": "The plugin's tool name"},
 			"args":      map[string]any{"type": "object", "description": "The arguments to pass on every run"},
 			"summarize": map[string]any{"type": "string", "description": `Only if the user wants the output put into words: what to say, such as "Say in three lines what changed in disk use since last time". The model gets this, the plugin's output and its previous summary, and no tools`},
-		}, "plugin")), t.schedulePlugin)
+		}, "plugin"))), t.schedulePlugin)
 
 	a.AddTool("schedule_prompt",
 		"Give a prompt to a new conversation with you later: once, or again and again until it is cancelled. Only for work where the model must decide what to look at, or write something fresh; "+
 			"if a script can do it or collect the data for it, use schedule_plugin. Give exactly one of once, at and every.",
-		t.withProfile(scheduleParams(map[string]any{
+		t.withNotify(t.withProfile(scheduleParams(map[string]any{
 			"prompt": map[string]any{"type": "string", "description": "Complete instructions for one run, which sees nothing of this conversation. If it should differ from or build on earlier runs, tell it to call previous_runs first"},
-		}, "prompt")), t.schedulePrompt)
+		}, "prompt"))), t.schedulePrompt)
 
 	a.AddTool("start_background_task",
 		"Queue a one-off job for igor-server: a new conversation with you that starts from the prompt and works until it has an answer. "+
 			"It cannot see this conversation and cannot ask questions. Read its answer later with task_status.",
-		t.withProfile(map[string]any{
+		t.withNotify(t.withProfile(map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"prompt": map[string]any{"type": "string", "description": "Complete instructions for the job, including every file name and detail it needs"},
 				"title":  map[string]any{"type": "string", "description": "A few words saying what this is for"},
 			},
 			"required": []string{"prompt", "title"},
-		}), t.startBackgroundTask)
+		})), t.startBackgroundTask)
 
 	a.AddTool("list_tasks",
 		"List the schedules, with next run and last outcome, and the recent background tasks.",
@@ -257,6 +258,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		Title     string          `json:"title"`
 		Summarize string          `json:"summarize"`
 		Profile   string          `json:"profile"`
+		Notify    string          `json:"notify"`
 		timingArgs
 	}
 	if err := decodeArgs(raw, &req); err != nil {
@@ -290,7 +292,10 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		return "", fmt.Errorf("%w; put it in args", err)
 	}
 
-	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args, Summarize: summarize}
+	if tool.Notifier && strings.TrimSpace(req.Notify) == "" {
+		req.Notify = config.NoNotify // it sends something itself
+	}
+	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args, Summarize: summarize, Notify: req.Notify}
 	moves, err := t.summaryProfile(ctx, &work, req.Profile)
 	if err != nil {
 		return "", err
@@ -319,6 +324,7 @@ func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, err
 		Prompt  string `json:"prompt"`
 		Title   string `json:"title"`
 		Profile string `json:"profile"`
+		Notify  string `json:"notify"`
 		timingArgs
 	}
 	if err := decodeArgs(raw, &req); err != nil {
@@ -338,7 +344,7 @@ func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, err
 	if err != nil {
 		return "", err
 	}
-	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(req.Title, 80), Prompt: prompt, Profile: profile}
+	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(req.Title, 80), Prompt: prompt, Profile: profile, Notify: req.Notify}
 	if moves && !t.Limits.ConfirmSchedules {
 		// Otherwise the question about the schedule says so as well.
 		if err := t.approveServer(ctx, &work, "the schedule was not created: "); err != nil {
@@ -365,12 +371,17 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, appro
 			return "", fmt.Errorf("the schedule was not created: %w", err)
 		}
 	}
+	named, to, err := chooseNotify(ctx, t.plugins, t.Limits, work.Notify)
+	if err != nil {
+		return "", fmt.Errorf("the schedule was not created: %w", err)
+	}
+	work.Notify = named
 	if t.Limits.ConfirmSchedules {
 		when, err := p.lines(t.Store)
 		if err != nil {
 			return "", err
 		}
-		if err := t.approve(ctx, question(when), "the schedule was not created: "); err != nil {
+		if err := t.approve(ctx, question(when+t.notifyLines(named, to)), "the schedule was not created: "); err != nil {
 			return "", err
 		}
 	}
@@ -562,6 +573,12 @@ func (t *taskTools) startBackgroundTask(ctx context.Context, raw string) (string
 			return "", err
 		}
 	}
+	notify, _ := stringArg(raw, "notify")
+	named, to, err := chooseNotify(ctx, t.plugins, t.Limits, notify)
+	if err != nil {
+		return "", fmt.Errorf("the task was not queued: %w", err)
+	}
+	work.Notify = named
 	task, err := t.Store.EnqueueBackground(work, t.Limits.MaxQueued)
 	if err != nil {
 		return "", err
@@ -569,6 +586,9 @@ func (t *taskTools) startBackgroundTask(ctx context.Context, raw string) (string
 	on := ""
 	if profile != nil && name != "" {
 		on = " on the model profile " + profile.Profile
+	}
+	if to != nil {
+		on += "; its outcome will be sent through " + to.Name
 	}
 	return t.withServerState(fmt.Sprintf("Queued as %s%s. It runs after any other prompts ahead of it; see how it is going with task_status.", task.ID, on)), nil
 }

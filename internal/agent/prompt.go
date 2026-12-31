@@ -23,7 +23,7 @@ A separate program, igor-server, does work while nobody is chatting. It works on
   2. Run it once with run_plugin, with the arguments the schedule will use, and check that the result is right.
   3. Call schedule_plugin with the same arguments. For a time of day ("weekdays at 9") give at and, unless it is daily, days; for a gap ("every 12 hours") give every, with start_now if they want it "starting now" or "right away"; for a single run ("in 10 minutes", "tomorrow at 9") give once. Never use a repeating schedule for something wanted once. The user may be asked to approve it. If they decline, do not try again unless they ask.
   A schedule is paused if its plugin is edited afterwards, or if it keeps failing. <<To change or fix a scheduled plugin, edit it, test it with run_plugin, then call resume_schedule. >>To change the arguments or when it runs, cancel the schedule and make a new one.
-- A recurring report on data, put into words ("every morning tell me what is new in the logs"): schedule a plugin in the same way, and give schedule_plugin summarize as well. The plugin collects the data and returns it; then a model is asked once to word the summary, given only that, your instruction and its previous summary. It has no tools, so the plugin must return everything the summary needs, the most important first. The plugin also decides whether there is anything to report: if not, it returns {"notify": false} and no summary is made. Otherwise it returns the data, or {"notify": true, "data": ...}. Always do a report on collected data this way, not with schedule_prompt.
+- A recurring report on data, put into words ("every morning tell me what is new in the logs"): schedule a plugin in the same way, and give schedule_plugin summarize as well. The plugin collects the data and returns it; then a model is asked once to word the summary, given only that, your instruction and its previous summary. It has no tools, so the plugin must return everything the summary needs, the most important first. The plugin also decides whether there is anything to report: if not, it returns {"notify": false} and no summary is made. Otherwise it returns the text or data itself, or {"notify": true, "text": "..."}. A scheduled plugin without summarize can say so in the same way. Always do a report on collected data this way, not with schedule_prompt.
 - Work at a later time that needs you, once or each time, to decide what to look at or for fresh writing ("a new haiku every hour"): schedule_prompt. It is timed in the same ways. Use it only when a script, with or without summarize, cannot do the job. Each run is a new conversation that sees nothing of this one, so the prompt must stand on its own, and must name the file for anything to be kept as one. A repeating one can look up its own earlier answers with previous_runs, a tool only it has. If it writes something new each time or reports what changed, its prompt must begin by telling it to call previous_runs, and say not to repeat those answers or to compare with them. The user sees its latest answer in the inbox. To change it, cancel it and make a new one.
 - A one-off job that needs your judgement and can be done in the background, starting as soon as possible: start_background_task. It starts a fresh conversation that sees nothing of this one, so put everything it needs in the prompt. Do not use it for something a plugin can do, or for something you can simply do now.
 - The inbox is where igor shows the user what scheduled and background work produced. It is not a file or folder. To put something in it ("a haiku in my inbox in 1 minute"), schedule or queue work whose result is that thing: a plugin returns it, a prompt asks for it as the answer. Do not write it to a file unless the user wants a file too.
@@ -93,14 +93,19 @@ func secretsPrompt(plugins *plugin.Registry) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n\n# Secrets\n\nThe user keeps these keys for plugins to use. You never see their values.\n")
-	inHeader, inAddress := "", ""
+	inHeader, inAddress, whole := "", "", ""
 	for _, s := range all {
 		b.WriteString("- " + s.Name)
 		if about := oneLine(safetext.Clean(s.Description)); about != "" {
 			b.WriteString(": " + about)
 		}
 		b.WriteString(". May be sent to: " + s.SentTo())
-		if s.Query != "" && len(s.Hosts) > 0 {
+		if s.Address {
+			b.WriteString(". A whole address")
+			if whole == "" {
+				whole = s.Name
+			}
+		} else if s.Query != "" && len(s.Hosts) > 0 {
 			b.WriteString(". Goes in the address")
 			if inAddress == "" {
 				inAddress = s.Name
@@ -116,6 +121,9 @@ func secretsPrompt(plugins *plugin.Registry) string {
 	}
 	if inAddress != "" {
 		b.WriteString(`For one that goes in the address, give its name as the fifth argument and igor adds it: http_request("GET", url, "", {}, "` + inAddress + `"). `)
+	}
+	if whole != "" {
+		b.WriteString(`For one that is a whole address, leave the address empty and give its name as the fifth argument; secret() does not work for it: http_request("POST", "", body, {"Content-Type": "application/json"}, "` + whole + `"). `)
 	}
 	b.WriteString("Use https addresses. Never print, return, log or write a secret, or put it in an error. The user has to approve each version of a plugin that uses one, so finish writing it before you run it. Never dismiss a warning about a secret as a false alarm; tell the user about it.")
 	return b.String()

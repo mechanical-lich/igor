@@ -93,7 +93,7 @@ func (s *Server) checkProfile(sch *tasks.Schedule, t *tasks.Task, b *bench) (not
 	if p.missing != "" {
 		how = " Give the schedule another profile, in the Schedules view or with igor -task " + sch.ID + " -set-profile <name>, and resume it."
 	}
-	sch.Paused, sch.PausedReason = true, wrong+how
+	s.setPaused(sch, wrong+how)
 	return wrong, sch.PausedReason, "", true
 }
 

@@ -30,7 +30,7 @@ type edits struct {
 	mu    sync.Mutex
 	by    string          // the prompt task
 	paths map[string]bool // what it has changed, as the sandbox names them
-	held  map[string]bool // plugin tasks to leave alone until it is over
+	held  map[string]bool // plugin tasks and notifications to leave alone until it is over
 }
 
 // add notes that a prompt task is about to change a file, and reports whether

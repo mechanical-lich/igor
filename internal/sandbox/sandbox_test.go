@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
 // funcs collects registered functions so tests can call them by name.
@@ -161,12 +162,12 @@ func TestIsPublic(t *testing.T) {
 	private := []string{"127.0.0.1", "10.1.2.3", "192.168.1.1", "172.16.0.1", "169.254.169.254",
 		"100.64.0.1", "0.0.0.0", "::1", "fe80::1", "fc00::1", "::ffff:127.0.0.1", "::ffff:10.0.0.1"}
 	for _, a := range private {
-		if isPublic(netip.MustParseAddr(a)) {
+		if !secrets.IsPrivate(netip.MustParseAddr(a)) {
 			t.Errorf("%s should not count as public", a)
 		}
 	}
 	for _, a := range []string{"1.1.1.1", "93.184.216.34", "2606:4700:4700::1111"} {
-		if !isPublic(netip.MustParseAddr(a)) {
+		if secrets.IsPrivate(netip.MustParseAddr(a)) {
 			t.Errorf("%s should count as public", a)
 		}
 	}

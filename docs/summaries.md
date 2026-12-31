@@ -39,10 +39,27 @@ function run(args)
 endfunction
 ```
 
-If the map has `"data"`, that is what the model is given. Otherwise it is given
-everything the plugin returned, and whatever it printed. `notify` must be `true` or
-`false`; anything else fails the run. Text that merely looks like such a map does not
+The model is given what the plugin reports, and not the map around it:
+
+| The plugin returns | What is passed on |
+|---|---|
+| `"3 new logins"`, or anything else that is not such a map | All of it |
+| `{"notify": true, "text": "3 new logins"}` | `3 new logins` |
+| `{"notify": true, "count": 3, "since": "08:00"}` | The map without `notify`, as JSON |
+| A map with `"data"`, whatever else is in it | What is in `data`, unless that is empty |
+
+`"message"` means the same as `"text"`. With another name, or with more beside it, the
+names are passed on too, as a number alone would say little. Whatever the plugin printed goes in front. `notify`
+must be `true` or `false`; anything else fails the run. Text that merely looks like such a map does not
 count, so a line in a log cannot silence the report.
+
+If the results are [sent somewhere](notifications.md), a run with nothing to report sends
+nothing.
+
+All of this works for a scheduled plugin without a summary too. What is passed on is then
+the result of the run, which the inbox shows and a notification sends. The one difference
+is that a map without `notify`, or with one that is not `true` or `false`, is a result like
+any other there, and is kept as it is.
 
 The record of a run keeps the first 50,000 characters of what was collected, also if
 the summary fails, and `bin/igor -task <id>` shows it below the summary. If that is too
