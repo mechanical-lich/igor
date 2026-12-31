@@ -314,7 +314,7 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string) string {
 	if v, ok := plugin.Read(t.plugins.Sandbox(), sch.Plugin, file); ok && file != "" {
 		secrets = secretLines(t.plugins, t.plugins.ReadSecretUse(v))
 	}
-	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, secrets+whenLines(sch.Timing, "Next run", when), keepsRunning)
+	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, secrets+whenLines(sch.Timing, "Next run", when)+secretsNote(secrets, &sch.Work), keepsRunning)
 }
 
 // askChanged shows the user what changed. It returns Approve or Restore, or an

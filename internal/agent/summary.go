@@ -63,6 +63,19 @@ func summaryLines(work *tasks.Work) string {
 // summaryMoves is the warning for a summary that is made on another server.
 const summaryMoves = "\n  NOTE:       the summary is made on another model server than this chat uses. What the plugin returns is sent there, with the instruction and the previous summary."
 
+// summaryWithSecrets is the warning for a plugin that uses a secret and has a
+// summary: the key is kept from the model, but what it fetches is not.
+const summaryWithSecrets = "\n  NOTE:       what this plugin fetches with its secrets is sent to the model on every run, to be summarized. Only the keys themselves are hidden from the model."
+
+// secretsNote returns that warning if it applies. secrets is what secretLines
+// gave for the plugin.
+func secretsNote(secrets string, work *tasks.Work) string {
+	if secrets == "" || !work.Summarized() {
+		return ""
+	}
+	return summaryWithSecrets
+}
+
 func summaryServerQuestion(work *tasks.Work) string {
 	return fmt.Sprintf(`igor wants to have the output of a plugin summarized on another model server than this chat uses, with nobody watching:
   Purpose:  %s

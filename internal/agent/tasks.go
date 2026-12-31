@@ -295,7 +295,8 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		return "", err
 	}
 	return t.schedule(ctx, work, p, tool.Version(), func(when string) string {
-		when = secretLines(t.plugins, tool.Secrets()) + when
+		secrets := secretLines(t.plugins, tool.Secrets())
+		when = secrets + when + secretsNote(secrets, &work)
 		intro := "igor wants to set up a recurring job:"
 		switch {
 		case !p.once.IsZero():

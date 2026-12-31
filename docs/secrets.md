@@ -134,5 +134,6 @@ delete its entry there.
 - Only the secret itself is protected, not what a service answers. What a plugin
   fetches or decrypts with a key can be read by the model like anything else. With a
   summary on a schedule, it is sent to the model on every run, on the server of the
-  profile you chose for it.
+  profile you chose for it. The question that asks you to approve such a schedule says
+  so in a line marked NOTE.
 - A secret that you type in a chat yourself is sent to the model and saved.

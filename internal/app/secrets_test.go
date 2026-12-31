@@ -218,6 +218,10 @@ func TestSchedulingAPluginThatUsesASecret(t *testing.T) {
 	if len(u.asked) != 2 || !strings.Contains(u.asked[1], "Uses secret: token (For the issue tracker), which may be sent to: 127.0.0.1:") || !strings.Contains(u.asked[1], "\n  How often:") || len(a.tasks.Schedules()) != 1 {
 		t.Errorf("asked %q", u.asked)
 	}
+	// With no summary nothing is sent to the model, so there is no note about it.
+	if strings.Contains(u.asked[1], "sent to the model") {
+		t.Errorf("a plugin with no summary got the note about one:\n%s", u.asked[1])
+	}
 }
 
 func TestSecretsFileIsCheckedAtStart(t *testing.T) {
@@ -284,7 +288,8 @@ func TestSchedulingASummaryOfAPluginWithASecret(t *testing.T) {
 	if len(u.asked) != 2 || len(all) != 1 || !all[0].Summarized() {
 		t.Fatalf("approved: %+v, asked %q", all, u.asked)
 	}
-	for _, want := range []string{"Uses secret: token", "Summary:", "no tools", "| what is new"} {
+	for _, want := range []string{"Uses secret: token", "Summary:", "no tools", "| what is new",
+		"NOTE:       what this plugin fetches with its secrets is sent to the model on every run"} {
 		if !strings.Contains(u.asked[1], want) {
 			t.Errorf("the question lacks %q:\n%s", want, u.asked[1])
 		}
