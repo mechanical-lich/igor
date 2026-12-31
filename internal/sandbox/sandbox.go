@@ -8,6 +8,9 @@
 //   - Network: requests are checked against the host allowlist, and the
 //     address actually dialled is checked so private and loopback addresses
 //     stay unreachable even through redirects or DNS tricks.
+//   - Secrets: a script gets only those the user approved for its plugin, and
+//     a request or file that contains one is refused unless the user allows it
+//     to go there. See secrets.go.
 package sandbox
 
 import (
@@ -17,6 +20,7 @@ import (
 	"os"
 
 	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
 // Sandbox holds the workspace root and the restricted HTTP client.
@@ -27,6 +31,8 @@ type Sandbox struct {
 	maxFileBytes int64
 	onChange     func(changed string)
 	protected    string // a folder scripts may not change; "" for none
+	secrets      *secrets.Store
+	pluginLogs   string // the folder for what plugins log; "" if that is off
 }
 
 // New opens the workspace, creating it if needed.
@@ -38,9 +44,12 @@ func New(cfg config.Config) (*Sandbox, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open workspace: %w", err)
 	}
+	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
 	return &Sandbox{
+		secrets:      kept,
+		pluginLogs:   cfg.PluginLogDir(),
 		root:         root,
-		client:       newHTTPClient(cfg.HTTP),
+		client:       newHTTPClient(cfg.HTTP, kept),
 		httpCfg:      cfg.HTTP,
 		maxFileBytes: cfg.Limits.MaxFileBytes,
 	}, nil
@@ -48,6 +57,9 @@ func New(cfg config.Config) (*Sandbox, error) {
 
 // Close releases the workspace handle.
 func (s *Sandbox) Close() error { return s.root.Close() }
+
+// Secrets are the ones that plugins can be allowed to use.
+func (s *Sandbox) Secrets() *secrets.Store { return s.secrets }
 
 // Registrar is the part of the interpreter the sandbox needs.
 type Registrar interface {
@@ -60,6 +72,7 @@ type Registrar interface {
 func (s *Sandbox) Register(r Registrar, ctx func() context.Context) {
 	s.registerFiles(r)
 	s.registerHTTP(r, ctx)
+	s.registerSecrets(r, ctx)
 }
 
 // -----------------------------------------------------------------------------

@@ -35,6 +35,8 @@ func run() error {
 	cancelID := flag.String("cancel", "", "cancel the task, or remove the schedule, with this id and exit")
 	showInbox := flag.Bool("inbox", false, "show what happened since the last chat, and paused schedules, and exit")
 	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
+	approveName := flag.String("approve", "", "look at the plugin with this name and decide whether it may use the secrets it names, and exit")
+	pluginLog := flag.String("plugin-log", "", "show what the plugin with this name has logged and exit")
 	plain := flag.Bool("plain", false, "chat line by line instead of using the whole screen")
 	showThinking := flag.Bool("thinking", false, "show the model's thinking; with -p and -plain it goes to standard error")
 	profile := flag.String("profile", "", "chat with this model profile instead of the one the config names (see -profiles)")
@@ -73,6 +75,10 @@ func run() error {
 		return printTools(a)
 	case *unpauseID != "":
 		return unpause(a, *unpauseID)
+	case *approveName != "":
+		return approve(a, *approveName)
+	case *pluginLog != "":
+		return printPluginLog(a, *pluginLog)
 	}
 
 	open := func() (*app.Session, error) {
@@ -83,6 +89,11 @@ func run() error {
 			return a.OpenLatest()
 		}
 		return a.NewChat()
+	}
+	if *prompt != "" || *plain || !canDraw() { // the screen shows them itself
+		for _, warning := range a.Warnings() {
+			fmt.Fprintln(os.Stderr, "warning:", warning)
+		}
 	}
 	if *prompt != "" {
 		return onePrompt(a, open, *prompt, *showThinking)
@@ -229,5 +240,30 @@ func unpause(a *app.App, id string) error {
 		return err
 	}
 	fmt.Println(said + "\n\n" + a.ServerState())
+	return nil
+}
+
+// approve carries out -approve.
+func approve(a *app.App, plugin string) error {
+	a.SetApprover(&askOnTerminal{readLines(os.Stdin), os.Stderr})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	said, err := a.ApproveSecrets(ctx, plugin)
+	if errors.Is(err, app.ErrDeclined) {
+		return errors.New("not approved, so the plugin does not run")
+	}
+	return say(said, err)
+}
+
+func printPluginLog(a *app.App, plugin string) error {
+	text, err := a.PluginLog(plugin)
+	if err != nil {
+		return err
+	}
+	if text == "" {
+		fmt.Printf("The plugin %s has not logged anything.\n", plugin)
+		return nil
+	}
+	fmt.Print(safetext.Clean(text))
 	return nil
 }

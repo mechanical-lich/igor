@@ -23,7 +23,7 @@ Deliberately left for later:
 
 - ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
 - ~~Persistence~~ done: chats are saved after every turn and resumed with `-resume` or `-chat <id>`; notes are saved only when the user asks, through the remember and forget tools. Everything lives in one home folder.
-- Secrets: let a plugin use an API key or bot token without it being readable from the workspace
+- ~~Secrets: let a plugin use an API key or bot token without it being readable from the workspace~~ done: `secrets.json` in the home folder, `secret("name")` in plugins, approval of each plugin version that uses one, a list of hosts for each secret, and blanking. See "Secrets" in the README
 
 ## Open design questions
 
@@ -95,4 +95,6 @@ The first version of the full-screen interface is done. Left for later:
 - ~~Switching chats from inside a running session~~ done: the full-screen interface. See "The screen" in the README
 - ~~Line editing and history~~ done, on the screen. The line-by-line chat has neither
 - ~~Streaming replies~~ done, on the screen: the answer as it is written, the current step and, with Ctrl-R, the model's thinking. The line-by-line chat streams only the thinking, with `-thinking`. Still open: naming the plugin while it is being written on servers that send a tool call only when it is complete, as Ollama does
+- Hashing and signing functions for plugins. HMAC is needed to verify messages from Discord and Slack; plain hashes belong in mechanical-basic
+- Viewing plugin logs on the screen. Today only `-plugin-log` shows them
 - Let igor save notes on its own initiative, once there is a way to review them (today notes are only written when the user asks)

@@ -163,6 +163,9 @@ func (s *Server) Run(ctx context.Context) {
 	if s.cfg.Tasks.AutoApproves(config.PluginChanges) {
 		s.sayf("tasks.auto_approve includes %q: when a scheduled plugin is changed, the new version is accepted and run without asking you", config.PluginChanges)
 	}
+	if s.cfg.Tasks.AutoApproves(config.SecretUse) {
+		s.sayf("tasks.auto_approve includes %q: a plugin may use a secret without asking you, unless it looks as if the value could be read", config.SecretUse)
+	}
 	for ctx.Err() == nil {
 		s.Step(ctx)
 		select {
@@ -636,6 +639,7 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 		return b, err
 	}
 	agent.ReserveTaskTools(b.plugins)
+	agent.GuardSecrets(b.plugins, agent.TaskOptions{Store: s.store, Limits: s.cfg.Tasks}, t.ID)
 	if t.Kind == tasks.KindPlugin {
 		s.loadPlugin(t, b)
 	} else {

@@ -282,6 +282,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args}
 	return t.schedule(ctx, work, p, tool.Version(), func(when string) string {
+		when = secretLines(t.plugins, tool.Secrets()) + when
 		intro := "igor wants to set up a recurring job:"
 		switch {
 		case !p.once.IsZero():
@@ -336,6 +337,12 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, appro
 	// the user about something that cannot be done.
 	if n := t.Store.Pending(); n >= t.Limits.MaxSchedules {
 		return "", fmt.Errorf("there are already %d schedules, counting one-offs that have not run yet, and the limit is %d; ask the user which one to cancel", n, t.Limits.MaxSchedules)
+	}
+	if tool, ok := t.plugins.Lookup(work.Plugin); ok && work.Kind == tasks.KindPlugin {
+		// Asked now, as there will be nobody to ask when it runs.
+		if err := t.plugins.CheckSecrets(ctx, tool); err != nil {
+			return "", fmt.Errorf("the schedule was not created: %w", err)
+		}
 	}
 	if t.Limits.ConfirmSchedules {
 		when, err := p.lines(t.Store)

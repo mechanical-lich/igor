@@ -60,6 +60,8 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `./igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
 | `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `./igor -unpause <id>` | Resume a paused schedule. |
+| `./igor -approve <plugin>` | Look at a plugin that uses a secret, and decide whether it may. See Secrets. |
+| `./igor -plugin-log <plugin>` | Show what a plugin has logged. |
 | `./igor -thinking` | Show the model's thinking as well. Goes with any kind of chat and with `-p`. |
 | `./igor -config path` | Use a config file other than `./igor.json`. |
 
@@ -144,9 +146,10 @@ A stopped or failed turn is not remembered by igor, and the Up key brings the
 message back so you can change it. Opening another chat while igor is working
 asks first, because it stops the turn.
 
-When igor wants to create a schedule, a question takes over the screen. Type
-`yes` and press Enter to approve it; anything else refuses. If the question is
-too long for the window you have to scroll to its end before a yes counts.
+When igor wants to create a schedule, or run a plugin that uses a secret, a
+question takes over the screen. Type `yes` and press Enter to approve it; anything
+else refuses. If the question is too long for the window you have to scroll to its
+end before a yes counts.
 
 Text from tools, files and the web is shown with its control characters replaced
 by visible symbols such as `␛`, so that it cannot change the screen. Answers are
@@ -168,7 +171,8 @@ beside the config file unless you change it:
 |---|---|
 | `workspace/` | The files plugins can read and write, including `plugins/` |
 | `chats/` | Saved conversations |
-| `logs/` | Session logs |
+| `logs/` | Session logs, and in `logs/plugins/` what plugins log |
+| `secrets.json` | Keys that plugins may use, if you make this file. See Secrets. |
 | `notes.md` | What you have asked igor to remember |
 | `tasks/` | Schedules, and queued and finished background tasks |
 | `server.lock` | Held by `igor-server` while it runs. Leave it in place. |
@@ -231,7 +235,7 @@ for the workspace.
 |---|---|
 | `home` | igor's working folder, holding the workspace, chats, logs and notes. Created if missing. It must not be inside the workspace. |
 | `workspace` | Optional. Puts the one folder plugins can read and write somewhere other than `workspace` in the home folder. |
-| `log_dir` | Optional. Puts session logs somewhere other than `logs` in the home folder. Must be outside the workspace. `""` turns logging off. |
+| `log_dir` | Optional. Puts session logs somewhere other than `logs` in the home folder. Must be outside the workspace. `""` turns logging off, for plugins too. |
 | `plugin_mode` | How the model is told about the plugins in the workspace: `"full"` (the default) puts each in its tool list, `"index"` gives it one line about each in its instructions. See How the model sees plugins. |
 | `disabled_tools` | Built-in tools you never use, such as `["http_get", "svg_to_png"]`. They are left out of what the model is sent, which makes every request smaller, and cannot be called, by schedules either. Any tool under Built-in tools can be named except `read_file` and `write_file`: without them igor could not write a plugin, or look at one before changing it. Unknown names are an error. |
 | `model.api` | `"openai"` (the default) for any OpenAI-compatible server, including Ollama, or `"ollama"` for Ollama's own API, which accepts settings the other ignores. |
@@ -259,7 +263,7 @@ for the workspace.
 | `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
-| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read Accepting changes automatically before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see Model profiles. Creating a schedule still asks. |
+| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read Accepting changes automatically before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see Model profiles. `"secret_use"`: a plugin uses a secret; see Secrets. Creating a schedule still asks. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see The inbox. |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
@@ -466,8 +470,10 @@ covers redirects and host names that resolve to a private address. Set
 iteration limit, whichever comes first. A script cannot catch either.
 
 **What is not sandboxed.** igor's own connection to the model is not subject
-to the network rules. There is no secrets handling yet, so do not put API
-keys in the workspace for plugins to read.
+to the network rules.
+
+**Keys and tokens.** Do not put them in the workspace, where the model can read them.
+See Secrets.
 
 ## Plugins
 
@@ -622,7 +628,9 @@ rules:
 | `file_delete(path)` | Removes one file or one empty folder |
 | `dir_create(path)` | Creates a folder and any missing parents |
 | `http_get(url)` | Response body; fails unless the status is 2xx |
-| `http_request(method, url, body, headers)` | `{"status", "body", "headers"}`; `body` and `headers` are optional |
+| `http_request(method, url, body, headers, secret)` | `{"status", "body", "headers"}`; `body`, `headers` and `secret` are optional. `secret` is the name of one that igor adds to the address; see Secrets |
+| `secret(name)` | The value of a secret; see Secrets |
+| `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `./igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |
 | `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
 | `now()`, `now("utc")` | The current moment as text, such as `2026-12-24T19:36:03-05:00` |
 | `today()` | The local date, such as `2026-12-24` |
@@ -643,6 +651,119 @@ seconds since 1970. A time without a zone is read as local time. Units are
 Plus everything in Mechanical Basic's own library: strings, maps, arrays, JSON
 and math. See its
 [extended language reference](https://github.com/mechanical-lich/mechanical-basic/blob/main/docs/extended-language.md).
+
+## Secrets
+
+A plugin that talks to a service often needs a key or a token. Keep these in
+`secrets.json` in igor's home folder, where no plugin and no tool of the model can
+read them. Do not put them in the workspace, and do not type them in a chat.
+
+```bash
+cp secrets.example.json igor-home/secrets.json
+```
+
+```bash
+chmod 600 igor-home/secrets.json
+```
+
+```json
+{
+  "github": {
+    "description": "GitHub token that can read issues",
+    "env": "GITHUB_TOKEN",
+    "hosts": ["api.github.com"]
+  }
+}
+```
+
+The name may have letters, digits and `_`. For each secret:
+
+| Setting | Meaning |
+|---|---|
+| `description` | What it is for. You and the model see this. |
+| `value` | The secret itself, at least 8 characters. |
+| `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
+| `hosts` | The hosts it may be sent to: names only, such as `api.github.com`. Left out or empty, it may not be sent anywhere. |
+| `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. |
+
+igor does not start if there is a mistake in the file, or if the file is inside the
+workspace. It warns you if other users of the computer can read it. A change to the
+file counts at once, for `igor-server` too, but a chat that is open tells its model
+about new secrets only once you open it again. Without the file there are no secrets,
+and nothing is different.
+
+**How a plugin uses one.** Usually you just ask igor for the plugin. The model is
+told the names, descriptions and hosts of your secrets, never the values, and writes:
+
+```basic
+function run(args)
+    let headers = {"Authorization": "Bearer " + secret("github")}
+    let reply = http_request("GET", "https://api.github.com/issues", "", headers)
+    return len(json_parse(reply["body"]))
+endfunction
+```
+
+For a secret with `query`, the plugin gives its name as the fifth argument, and igor
+adds it to the address. The script never holds the value:
+
+```basic
+let reply = http_request("GET", "https://api.weather.example/now?city=Oslo", "", {}, "weather")
+```
+
+The name has to be written out in quotes, in the plugin or in a script it imports, so
+that igor can tell which secrets a plugin uses by reading it. Any other name is
+refused when the plugin runs. A secret can only be used while `run` is running, not in
+`manifest()` or outside the functions.
+
+**What protects a secret.** Its value is handed to code that the model wrote, so there
+are four things around it:
+
+1. **You approve the plugin.** Before a plugin that uses a secret runs for the first
+   time, igor asks you. It names the secrets and their hosts. Answer `yes` to approve,
+   `show` to see the code first, and anything else to refuse. The answer counts for
+   exactly this code: if the plugin, or a script it imports, is changed, you are asked
+   again, and `show` begins with what is different.
+2. **It goes only to its hosts.** A request with the value in its address, headers or
+   body is not sent to a host that is not on the list, nor is a redirect to one
+   followed. The address has to be `https`, except for a private address if
+   `http.allow_private` is on.
+3. **A check of the code.** When a plugin is written, igor looks for places where the
+   value could be read, such as a `print` or a `return`. The model is told, and the
+   question to you has a warning.
+4. **Blanking.** Wherever text leaves a plugin, the value is replaced with
+   `[secret github]`: in its result, what it prints, its errors and its log. Chats,
+   session logs and the records of tasks are made from that. `file_write` and
+   `file_append` refuse text with a secret in it.
+
+**When there is nobody to ask,** as with `-p`, in a background task or in a scheduled
+run, the plugin does not run. The error says why, and the plugin is in your inbox until
+you decide. Press Enter on it in the Inbox view, or use:
+
+```bash
+./igor -approve <plugin>
+```
+
+This runs nothing. If you schedule a plugin that uses a secret, igor asks about the
+secret then, and the question about the schedule names it as well.
+
+With `"secret_use"` in `tasks.auto_approve`, plugins may use secrets without asking
+you, and the inbox tells you which did. That gives up the first protection. A plugin
+with a warning from the check is never approved in this way.
+
+Approvals are kept in `tasks/secret-uses.json` in the home folder. To take one back,
+delete its entry there.
+
+**What this does not do:**
+
+- A plugin you approved can still misuse a key on the key's own hosts, for example to
+  delete something. Give igor keys that can do no more than they need to.
+- Blanking and the host check look for the exact text, and for it in base64,
+  URL-encoded and as written in JSON. A script that reverses the value or takes it
+  apart gets past both, and may get past the check of the code. Your approval is what
+  guards against that, so look at the code.
+- Only the secret itself is protected, not what a service answers. What a plugin
+  fetches or decrypts with a key can be read by the model like anything else.
+- A secret that you type in a chat yourself is sent to the model and saved.
 
 ## Chats and notes
 
@@ -1180,6 +1301,8 @@ not show here.
 | `internal/plugin` | Plugin loading and execution; built-in plugins in `builtin/` |
 | `internal/svgpng` | SVG to PNG conversion |
 | `internal/sandbox` | File and HTTP functions exposed to plugins |
+| `internal/secrets` | The secrets file, and finding secrets in text |
+| `internal/pluginlog` | What plugins log |
 | `internal/sessionlog` | Session log writer |
 | `internal/chat` | Saved conversations |
 | `internal/notes` | The notes file and its limits |
@@ -1205,4 +1328,4 @@ The tests use a scripted stand-in for the model, so they need no network.
 - Finding a chat searches titles, not what was said in it.
 - Notes are only written when you ask. igor does not decide for itself what is worth remembering.
 - Trimming summarises removed turns mechanically, from your message and igor's final answer; it does not ask the model to write a summary.
-- No secrets handling for plugins.
+- Plugin logs can be read only with `-plugin-log`, not on the screen.

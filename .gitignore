@@ -3,6 +3,7 @@
 /logs/
 /igor
 igor.json
+secrets.json
 /eval-results/
 /igor-eval
 /igor-server

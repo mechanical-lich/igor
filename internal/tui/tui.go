@@ -197,6 +197,9 @@ func newModel(ctx context.Context, a *app.App, session *app.Session, approver *a
 
 	m := &model{app: a, approver: approver, ctx: ctx, input: input, filter: filter, width: 80, height: 24}
 	m.show(session)
+	for _, warning := range a.Warnings() {
+		m.say(itemNotice, "Warning: "+warning)
+	}
 	return m
 }
 
@@ -333,11 +336,14 @@ func (m *model) setOverview(o app.Overview) {
 // greet says that there is news, once, without showing it: the Inbox does.
 func (m *model) greet() {
 	var news []string
-	if n := m.overview.Unseen; n > 0 {
+	if n := m.overview.Unseen - m.overview.Inbox.NewUnapproved; n > 0 {
 		news = append(news, plural(n, "schedule or task has", "schedules or tasks have")+" news")
 	}
 	if n := m.overview.Inbox.Paused; n > 0 {
 		news = append(news, plural(n, "schedule is", "schedules are")+" paused")
+	}
+	if n := m.overview.Inbox.Unapproved; n > 0 {
+		news = append(news, plural(n, "plugin needs", "plugins need")+" your approval to use a secret")
 	}
 	if len(news) > 0 {
 		m.say(itemNotice, "While you were away: "+strings.Join(news, ", ")+". Press Tab to go to the Inbox.")

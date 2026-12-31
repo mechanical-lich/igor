@@ -45,6 +45,10 @@ type Inbox struct {
 	// tasks that finished. Paused is how many schedules are paused, which are
 	// listed however long ago the user was told.
 	News, Paused int
+	// Unapproved is how many plugins wait for approval to use a secret. They
+	// too are listed until that is settled. NewUnapproved of them are counted in
+	// News.
+	Unapproved, NewUnapproved int
 }
 
 // Entry is one thing the inbox tells the user.
@@ -56,6 +60,9 @@ type Entry struct {
 	// Text is one line, and perhaps more that are indented below it. It is
 	// safe to show in a terminal.
 	Text string
+	// Approve is the name of a plugin that waits for the user to approve its use
+	// of secrets, if that is what this is about.
+	Approve string
 }
 
 // Empty reports whether there is nothing to tell the user.
@@ -133,7 +140,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		}
 		if t.ScheduleID == "" {
 			in.News++
-			background = append(background, Entry{"Background tasks that finished:", t.ID, t.ID, s.backgroundLine(t)})
+			background = append(background, Entry{Heading: "Background tasks that finished:", ID: t.ID, About: t.ID, Text: s.backgroundLine(t)})
 			continue
 		}
 		if t.Status == Failed {
@@ -174,7 +181,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			if about == "" {
 				about = sch.ID
 			}
-			ran = append(ran, Entry{"Schedules that ran:", sch.ID, about, text})
+			ran = append(ran, Entry{Heading: "Schedules that ran:", ID: sch.ID, About: about, Text: text})
 		}
 		if a := sch.Accepted; a != nil && a.Was != nil && a.At.After(since.At) {
 			in.News++
@@ -182,12 +189,12 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			for _, c := range a.ProfileChanges {
 				text += "  " + OneLine(c, 300) + "\n"
 			}
-			accepted = append(accepted, Entry{"Changed model profiles that were accepted automatically:", "accepted " + sch.ID, sch.ID,
-				text + "  To approve it yourself: igor -unpause " + sch.ID + "\n  To use another profile: igor -task " + sch.ID + " -set-profile <name>"})
+			accepted = append(accepted, Entry{Heading: "Changed model profiles that were accepted automatically:", ID: "accepted " + sch.ID, About: sch.ID,
+				Text: text + "  To approve it yourself: igor -unpause " + sch.ID + "\n  To use another profile: igor -task " + sch.ID + " -set-profile <name>"})
 		} else if a != nil && a.At.After(since.At) {
 			in.News++
-			accepted = append(accepted, Entry{"Changed plugins that were accepted automatically:", "accepted " + sch.ID, sch.ID,
-				fmt.Sprintf("%s (%s): the new version was accepted on %s and runs from now on\n%s  To see what is different: igor -task %s\n  To put back the version you approved: igor -unpause %s",
+			accepted = append(accepted, Entry{Heading: "Changed plugins that were accepted automatically:", ID: "accepted " + sch.ID, About: sch.ID,
+				Text: fmt.Sprintf("%s (%s): the new version was accepted on %s and runs from now on\n%s  To see what is different: igor -task %s\n  To put back the version you approved: igor -unpause %s",
 					OneLine(sch.Name(), 60), sch.ID, s.Show(a.At), s.Summary(a.Changes), sch.ID, sch.ID)})
 		}
 		if sch.Paused {
@@ -196,8 +203,8 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 				reason = "no reason was recorded"
 			}
 			in.Paused++
-			paused = append(paused, Entry{"Paused schedules, which will not run until you resume them:", "paused " + sch.ID, sch.ID,
-				fmt.Sprintf("%s (%s): %s\n  Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.Name(), 60), sch.ID, reason, sch.ID)})
+			paused = append(paused, Entry{Heading: "Paused schedules, which will not run until you resume them:", ID: "paused " + sch.ID, About: sch.ID,
+				Text: fmt.Sprintf("%s (%s): %s\n  Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.Name(), 60), sch.ID, reason, sch.ID)})
 		}
 	}
 
@@ -206,12 +213,13 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 	var held []Entry
 	for _, t := range s.Tasks() {
 		if t.HeldBack() {
-			held = append(held, Entry{"Held back, and will be looked at again once the task named has ended:", "held " + t.ID, t.ID,
-				fmt.Sprintf("%s (%s): %s", OneLine(t.Name(), 60), t.ID, OneLine(t.Held, 300))})
+			held = append(held, Entry{Heading: "Held back, and will be looked at again once the task named has ended:", ID: "held " + t.ID, About: t.ID,
+				Text: fmt.Sprintf("%s (%s): %s", OneLine(t.Name(), 60), t.ID, OneLine(t.Held, 300))})
 		}
 	}
 
-	in.Entries = slices.Concat(ran, background, accepted, held, paused)
+	allowed, waiting := s.secretNews(since, in)
+	in.Entries = slices.Concat(ran, background, accepted, allowed, held, paused, waiting)
 	return in, nil
 }
 

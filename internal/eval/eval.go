@@ -213,6 +213,7 @@ func checkSeeds(tasks []Task, opts Options) error {
 		defer os.RemoveAll(dir)
 		cfg := opts.Config
 		cfg.Workspace = dir
+		cfg.Home = filepath.Join(dir, "home") // no secrets of the user's
 		if err := seed(cfg, opts.PluginsDir); err != nil {
 			return err
 		}
@@ -276,6 +277,9 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 
 	cfg := opts.Config
 	cfg.Workspace = filepath.Join(res.Dir, "workspace")
+	// Not the user's own, so that their secrets are neither used nor in the prompt,
+	// where they would change what is measured.
+	cfg.Home, cfg.LogDir = res.Dir, ""
 	if err := os.MkdirAll(cfg.Workspace, 0o755); err != nil {
 		return fail(err)
 	}

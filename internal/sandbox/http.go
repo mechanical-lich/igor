@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
 // cgnat is the carrier-grade NAT range, which netip does not class as private.
@@ -60,43 +61,112 @@ func checkURL(cfg config.HTTP, u *url.URL) error {
 	return nil
 }
 
-func newHTTPClient(cfg config.HTTP) *http.Client {
+// newTransport connects only to addresses that allowed has no objection to.
+func newTransport(cfg config.HTTP, allowed func(netip.Addr) error) *http.Transport {
 	dialer := &net.Dialer{
 		Timeout: 10 * time.Second,
 		// Control runs after DNS resolution, on the address about to be
 		// connected to. Checking here rather than on the URL means a host
 		// name that resolves to a private address is still refused.
 		Control: func(network, address string, _ syscall.RawConn) error {
-			if cfg.AllowPrivate {
-				return nil
-			}
 			addrPort, err := netip.ParseAddrPort(address)
 			if err != nil {
 				return fmt.Errorf("refusing to connect to %q", address)
 			}
-			if !isPublic(addrPort.Addr()) {
-				return fmt.Errorf("refusing to connect to non-public address %s", addrPort.Addr())
-			}
-			return nil
+			return allowed(addrPort.Addr())
 		},
 	}
+	return &http.Transport{
+		Proxy:                 nil, // a proxy would hide the real destination from the dial check
+		DialContext:           dialer.DialContext,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ResponseHeaderTimeout: time.Duration(cfg.TimeoutSeconds) * time.Second,
+		MaxIdleConns:          4,
+	}
+}
 
+// transports sends a secret over plain http only to private addresses. It has
+// connections of its own for that, as one that is open already is not checked.
+type transports struct{ usual, private http.RoundTripper }
+
+func (t *transports) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Scheme != "https" && !carriedBy(req).None() {
+		return t.private.RoundTrip(req)
+	}
+	return t.usual.RoundTrip(req)
+}
+
+type carriedKey struct{}
+
+// carriedBy returns the secrets in the request that the script made. A redirect
+// belongs to the same one.
+func carriedBy(req *http.Request) secrets.Found {
+	found, _ := req.Context().Value(carriedKey{}).(secrets.Found)
+	return found
+}
+
+func newHTTPClient(cfg config.HTTP, kept *secrets.Store) *http.Client {
+	usual := newTransport(cfg, func(addr netip.Addr) error {
+		if !cfg.AllowPrivate && !isPublic(addr) {
+			return fmt.Errorf("refusing to connect to non-public address %s", addr)
+		}
+		return nil
+	})
+	private := newTransport(cfg, func(addr netip.Addr) error {
+		if !cfg.AllowPrivate || isPublic(addr) {
+			return fmt.Errorf("refusing to send a secret over plain http to %s; use an https address", addr)
+		}
+		return nil
+	})
 	return &http.Client{
-		Timeout: time.Duration(cfg.TimeoutSeconds) * time.Second,
-		Transport: &http.Transport{
-			Proxy:                 nil, // a proxy would hide the real destination from the dial check
-			DialContext:           dialer.DialContext,
-			TLSHandshakeTimeout:   10 * time.Second,
-			ResponseHeaderTimeout: time.Duration(cfg.TimeoutSeconds) * time.Second,
-			MaxIdleConns:          4,
-		},
+		Timeout:   time.Duration(cfg.TimeoutSeconds) * time.Second,
+		Transport: &transports{usual, private},
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
 			if len(via) >= 5 {
 				return errors.New("stopped after 5 redirects")
 			}
-			return checkURL(cfg, req.URL)
+			if err := checkURL(cfg, req.URL); err != nil {
+				return err
+			}
+			// Go takes some headers off when the host changes, but not all, and
+			// a redirect may repeat the body. So where the script could not have
+			// sent the secret itself, it is not followed.
+			for _, found := range []secrets.Found{carriedBy(req), kept.Find(spellings(req.URL.String())...)} {
+				if err := checkCarried(cfg, req.URL, found); err != nil {
+					return fmt.Errorf("the server redirected to another address: %w", err)
+				}
+			}
+			return nil
 		},
 	}
+}
+
+// spellings returns an address as it is and with what is URL-encoded in it
+// decoded.
+func spellings(address string) []string {
+	out := []string{address}
+	if plain, err := url.PathUnescape(address); err == nil {
+		out = append(out, plain)
+	}
+	if plain, err := url.QueryUnescape(address); err == nil {
+		out = append(out, plain)
+	}
+	return out
+}
+
+// checkCarried refuses to send secrets where they may not go, or where they
+// could be read on the way.
+func checkCarried(cfg config.HTTP, u *url.URL, found secrets.Found) error {
+	if found.None() {
+		return nil
+	}
+	if err := found.CheckHost(u.Hostname()); err != nil {
+		return err
+	}
+	if u.Scheme != "https" && !cfg.AllowPrivate {
+		return fmt.Errorf("refused, because the request contains the secret %s and the address is not https", found.Names())
+	}
+	return nil
 }
 
 type httpResult struct {
@@ -105,7 +175,9 @@ type httpResult struct {
 	headers map[string]any
 }
 
-func (s *Sandbox) do(ctx context.Context, method, rawURL, body string, headers map[string]any) (*httpResult, error) {
+// do makes a request. inAddress names a secret for igor to add to the address,
+// or is empty.
+func (s *Sandbox) do(ctx context.Context, method, rawURL, body string, headers map[string]any, inAddress string) (*httpResult, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %v", err)
@@ -113,6 +185,21 @@ func (s *Sandbox) do(ctx context.Context, method, rawURL, body string, headers m
 	if err := checkURL(s.httpCfg, u); err != nil {
 		return nil, err
 	}
+	if inAddress != "" {
+		if err := s.addToAddress(ctx, u, inAddress); err != nil {
+			return nil, err
+		}
+	}
+	sent := append(spellings(rawURL), spellings(u.String())...)
+	sent = append(sent, method, body)
+	for name, value := range headers {
+		sent = append(sent, name, fmt.Sprint(value))
+	}
+	found := s.secrets.Find(sent...)
+	if err := checkCarried(s.httpCfg, u, found); err != nil {
+		return nil, err
+	}
+	ctx = context.WithValue(ctx, carriedKey{}, found)
 
 	var reader io.Reader
 	if body != "" {
@@ -162,7 +249,7 @@ func (s *Sandbox) registerHTTP(r Registrar, ctx func() context.Context) {
 		if err != nil {
 			return nil, err
 		}
-		res, err := s.do(ctx(), "GET", target, "", nil)
+		res, err := s.do(ctx(), "GET", target, "", nil, "")
 		if err != nil {
 			return nil, err
 		}
@@ -172,11 +259,11 @@ func (s *Sandbox) registerHTTP(r Registrar, ctx func() context.Context) {
 		return res.body, nil
 	})
 
-	// http_request(method, url [, body [, headers]]) ->
+	// http_request(method, url [, body [, headers [, secret]]]) ->
 	//   {"status": 200, "body": "...", "headers": {...}}
 	// Never fails on the status code; the script inspects it.
 	r.RegisterFunc("http_request", func(args ...any) (any, error) {
-		if err := wantArgs("http_request", args, 2, 4); err != nil {
+		if err := wantArgs("http_request", args, 2, 5); err != nil {
 			return nil, err
 		}
 		method, err := wantString("http_request", args[0])
@@ -194,13 +281,22 @@ func (s *Sandbox) registerHTTP(r Registrar, ctx func() context.Context) {
 			}
 		}
 		var headers map[string]any
-		if len(args) == 4 && args[3] != nil {
+		if len(args) >= 4 && args[3] != nil {
 			var ok bool
 			if headers, ok = args[3].(map[string]any); !ok {
 				return nil, fmt.Errorf("http_request expects headers as a map, got %T", args[3])
 			}
 		}
-		res, err := s.do(ctx(), method, target, body, headers)
+		inAddress := ""
+		if len(args) == 5 && args[4] != nil {
+			if inAddress, err = wantString("http_request", args[4]); err != nil {
+				return nil, err
+			}
+			if inAddress == "" {
+				return nil, errors.New("http_request takes the name of a secret as its fifth argument, and was given an empty text")
+			}
+		}
+		res, err := s.do(ctx(), method, target, body, headers, inAddress)
 		if err != nil {
 			return nil, err
 		}

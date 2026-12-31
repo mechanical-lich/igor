@@ -14,6 +14,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/secrets"
 	"github.com/mechanical-lich/igor/internal/server"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
@@ -37,6 +38,10 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
+	if err := kept.Err(); err != nil {
+		return err
+	}
 	lock, err := server.Lock(&cfg)
 	if err != nil {
 		return err
@@ -48,6 +53,9 @@ func run() error {
 	}
 	if !found {
 		say(fmt.Sprintf("no %s found; using defaults", *configPath))
+	}
+	for _, warning := range kept.Warnings() {
+		say("warning: " + warning)
 	}
 	store := tasks.Open(cfg.TaskDir())
 	say(fmt.Sprintf("igor-server started: home %s, %d schedules, %d tasks waiting. Ctrl-C stops it.",

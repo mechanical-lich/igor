@@ -385,6 +385,9 @@ func (s *Sandbox) registerFiles(r Registrar) {
 			if err := s.mayChange("write", p, clean); err != nil {
 				return nil, err
 			}
+			if err := s.mayWrite(name, p, content); err != nil {
+				return nil, err
+			}
 			return true, s.writeFile(p, content, add)
 		}
 	}
@@ -475,6 +478,9 @@ func (s *Sandbox) registerFiles(r Registrar) {
 			return nil, err
 		}
 		if err := s.mayChange("create folder", p, clean); err != nil {
+			return nil, err
+		}
+		if err := s.mayWrite("dir_create", p, ""); err != nil {
 			return nil, err
 		}
 		if err := s.root.MkdirAll(clean, 0o755); err != nil {
