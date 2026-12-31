@@ -138,8 +138,15 @@ func (c *Config) OpenCommands() error {
 func (c *Config) CommandWarnings() []string {
 	out := slices.Clone(c.Commands.Warnings())
 	for _, cmd := range c.Commands.List() {
+		var stopped []string
 		if tool := time.Duration(c.Limits.ToolTimeoutSeconds) * time.Second; cmd.Timeout > tool {
-			out = append(out, fmt.Sprintf("the command %q may run for %s, but a plugin that calls it is stopped after %s, the limit set by limits.tool_timeout_seconds", cmd.Name, cmd.Timeout, tool))
+			stopped = append(stopped, fmt.Sprintf("after %s when a model called it, the limit set by limits.tool_timeout_seconds", tool))
+		}
+		if job := time.Duration(c.Tasks.PluginTimeoutSeconds) * time.Second; cmd.Timeout > job {
+			stopped = append(stopped, fmt.Sprintf("after %s when igor-server runs it as a job, the limit set by tasks.plugin_timeout_seconds", job))
+		}
+		if len(stopped) > 0 {
+			out = append(out, fmt.Sprintf("the command %q may run for %s, but a plugin that calls it is stopped %s", cmd.Name, cmd.Timeout, strings.Join(stopped, ", and ")))
 		}
 	}
 	return out
@@ -207,6 +214,12 @@ type Tasks struct {
 	// can rightly take many minutes, so without this one stuck request would
 	// hold up every schedule until someone noticed.
 	PromptTimeoutSeconds int `json:"prompt_timeout_seconds"`
+	// PluginTimeoutSeconds is how long a plugin may run that igor-server runs as a
+	// job of its own, and not as a tool that a model called: Limits has the limit for
+	// that, which has to be short, as somebody is waiting. A job may be long, but it
+	// holds up every other plugin job. Left out of the config, it is the default or
+	// the limit for tools, whichever is longer.
+	PluginTimeoutSeconds int `json:"plugin_timeout_seconds"`
 	// ChatIdleSeconds holds prompt tasks back until no chat has been used for
 	// this long. On a local model a task's requests make the server forget the
 	// chat it has read, so the chat's next turn has to wait while it is read
@@ -247,6 +260,10 @@ func (c *Config) TaskDir() string { return filepath.Join(c.Home, "tasks") }
 // second server from starting and tells the chat whether there is one.
 func (c *Config) ServerLockPath() string { return filepath.Join(c.Home, "server.lock") }
 
+// maxPluginTimeout is more than any job should take, and catches a value that was
+// meant in milliseconds.
+const maxPluginTimeout = 24 * 60 * 60
+
 func (t *Tasks) validate() error {
 	for _, s := range []struct {
 		name       string
@@ -259,12 +276,16 @@ func (t *Tasks) validate() error {
 		{"max_failures", t.MaxFailures, 1},
 		{"keep_finished", t.KeepFinished, 0},
 		{"prompt_timeout_seconds", t.PromptTimeoutSeconds, 1},
+		{"plugin_timeout_seconds", t.PluginTimeoutSeconds, 1},
 		{"chat_idle_seconds", t.ChatIdleSeconds, 0},
 		{"max_progress_messages", t.MaxProgressMessages, 0},
 	} {
 		if s.value < s.min {
 			return fmt.Errorf("tasks.%s must be at least %d, got %d", s.name, s.min, s.value)
 		}
+	}
+	if t.PluginTimeoutSeconds > maxPluginTimeout {
+		return fmt.Errorf("tasks.plugin_timeout_seconds must be at most %d, which is a day, got %d", maxPluginTimeout, t.PluginTimeoutSeconds)
 	}
 	if t.Notify != "" && !toolNameRE.MatchString(t.Notify) {
 		return fmt.Errorf("tasks.notify must be the name of a notification plugin, got %q", t.Notify)
@@ -440,6 +461,7 @@ func Default() Config {
 			MinPromptIntervalSeconds: 900,
 
 			PromptTimeoutSeconds: 7200,
+			PluginTimeoutSeconds: 600,
 
 			MaxProgressMessages: 10,
 		},
@@ -480,6 +502,13 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	var model map[string]json.RawMessage
 	_ = json.Unmarshal(present["model"], &model)
 	_, modelNamed := model["name"]
+
+	var given map[string]json.RawMessage
+	_ = json.Unmarshal(present["tasks"], &given)
+	if _, set := given["plugin_timeout_seconds"]; !set {
+		// Before there was this setting, the other was the one to raise for a long job.
+		cfg.Tasks.PluginTimeoutSeconds = max(cfg.Tasks.PluginTimeoutSeconds, min(cfg.Limits.ToolTimeoutSeconds, maxPluginTimeout))
+	}
 
 	if err := cfg.resolve(filepath.Dir(path), logDirSet); err != nil {
 		return cfg, true, err

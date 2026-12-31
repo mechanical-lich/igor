@@ -40,6 +40,7 @@
     "auto_approve": [],
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
+    "plugin_timeout_seconds": 600,
     "chat_idle_seconds": 0
   },
   "approved_servers": [],

@@ -50,6 +50,17 @@ A repeating schedule has one of two forms:
 If the server was off when runs were due, it does one run when it starts, not
 all the missed ones.
 
+## How long a run may take
+
+A scheduled plugin is stopped after ten minutes, or after what
+`tasks.plugin_timeout_seconds` says. That is a failed run, and the error names the
+setting. Plugin jobs run one at a time, so a long one holds up the others; see
+[Configuration](configuration.md#task-settings).
+
+In a chat, a plugin has `limits.tool_timeout_seconds`, one minute by default. When igor
+tries out a plugin for a long job before scheduling it, have it do so on a small part of
+the work, or it is stopped.
+
 ## Single runs
 
 A single run is a task that waits for its moment. You can give igor a delay

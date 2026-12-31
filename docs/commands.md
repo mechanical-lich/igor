@@ -57,7 +57,7 @@ each command:
 | `description` | What it does. The model goes by this. |
 | `run` | The program and its arguments, as a list. The program is a plain name, which igor looks up in `PATH` when it starts, or a full path. It must not be inside the workspace. `{name}` in an argument stands for a parameter; it can be all of the argument or a part of it, but never in the program. |
 | `params` | The parameters, by name. Each needs a `description`, and says what it accepts; see below. |
-| `timeout_seconds` | How long it may run: 30 by default, 600 at most. In a plugin, `limits.tool_timeout_seconds` counts as well, for the whole call of the plugin. |
+| `timeout_seconds` | How long it may run: 30 by default, 600 at most. In a plugin, the limit for the whole call of the plugin counts as well: `limits.tool_timeout_seconds` in a chat, `tasks.plugin_timeout_seconds` when `igor-server` runs it as a job. The command is stopped with it, and the error says so. |
 | `max_output_bytes` | How much of its output is kept: 100,000 by default, 1,048,576 at most. The rest is cut off, with a mark that says so. |
 | `confirm` | `true` for a command that changes something. igor then asks you each time, showing exactly what it will run. Such a command cannot be used where nobody can answer: with `-p`, in background work or in a schedule. |
 | `env` | Names of environment variables that the program needs besides the usual ones, such as `["PGPASSFILE"]`. |

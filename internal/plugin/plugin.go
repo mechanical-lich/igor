@@ -103,6 +103,9 @@ func (t *Tool) Schema() map[string]any {
 type Registry struct {
 	sb     *sandbox.Sandbox
 	limits config.Limits
+	// jobSeconds is the time limit of a plugin that is run as a job. Without one it
+	// is that of a tool.
+	jobSeconds int
 
 	builtin map[string]*Tool // by tool name; loaded once
 	user    map[string]*Tool // by file name; reloaded when the file changes
@@ -162,6 +165,7 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.jobSeconds = cfg.Tasks.PluginTimeoutSeconds
 	if len(cfg.Commands.List()) > 0 {
 		r.Reserve(config.RunCommandTool)
 	}
@@ -528,9 +532,9 @@ func quoteSource(msg, src string, lineNo, col int) string {
 // its result as text. Anything the plugin PRINTs comes before the return value.
 //
 // It is what the model reads, so it begins with the messages to the user that the
-// plugin could not send. Secrets are blanked in what comes out of it; see CallValue.
+// plugin could not send. Secrets are blanked in what comes out of it; see callValue.
 func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, error) {
-	printed, value, note, err := r.callValue(ctx, name, argsJSON, false)
+	printed, value, note, err := r.callValue(ctx, name, argsJSON, asTool)
 	if err != nil {
 		return note + printed, err
 	}
@@ -543,21 +547,23 @@ func (r *Registry) asText(printed string, value any) string {
 	return r.sb.Secrets().Blank(printed + toText(value))
 }
 
-// CallValue is Call with what the plugin printed apart from the value it
-// returned.
+// callAs is what a plugin is called for.
+type callAs int
+
+const (
+	asTool   callAs = iota // a model called it
+	asJob                  // it is a job of igor-server's, which may take longer
+	asNotice               // it is a notification plugin, and igor gives it its arguments
+)
+
+// callValue is Call with what the plugin printed apart from the value it returned,
+// and note about messages that were not sent; see unsentNote.
 //
 // This is where text leaves a plugin, so secrets are blanked here, in both and in
 // the error. What is kept in chats, logs and records comes from here. Whoever
 // makes text of the value uses asText. A plugin that uses secrets is run only if
 // the user has approved that.
-func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printed string, value any, err error) {
-	printed, value, _, err = r.callValue(ctx, name, argsJSON, false)
-	return printed, value, err
-}
-
-// callValue does that. notice says that the arguments are those that igor gives a
-// notification plugin. note is about messages that were not sent; see unsentNote.
-func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice bool) (printed string, value any, note string, err error) {
+func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as callAs) (printed string, value any, note string, err error) {
 	tool := r.find(name)
 	if tool == nil {
 		return "", nil, "", fmt.Errorf("no tool named %q", name)
@@ -575,7 +581,7 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice 
 		return "", nil, "", err
 	}
 
-	if tool.Notifier && !notice {
+	if tool.Notifier && as != asNotice {
 		asMessage(args, time.Now())
 	}
 
@@ -584,7 +590,11 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice 
 		return "", nil, "", r.blankError(err)
 	}
 
-	limit := startLimit(ctx, time.Duration(r.limits.ToolTimeoutSeconds)*time.Second)
+	seconds := r.limits.ToolTimeoutSeconds
+	if as == asJob && r.jobSeconds > 0 {
+		seconds = r.jobSeconds
+	}
+	limit := startLimit(ctx, time.Duration(seconds)*time.Second)
 	defer limit.stop()
 	ctx = sandbox.ForPlugin(limit, sandbox.Caller{Plugin: tool.Name, Secrets: tool.secrets.Names, Commands: tool.commands, Pause: limit.pause})
 	r.callCtx = ctx
@@ -599,9 +609,17 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice 
 	tool.output.Reset()
 
 	if err != nil {
-		var limit *basic.LimitError
-		if errors.As(err, &limit) && errors.Is(err, context.DeadlineExceeded) {
-			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
+		var stopped *basic.LimitError
+		between := errors.As(err, &stopped) && errors.Is(err, context.DeadlineExceeded)
+		switch {
+		case as == asJob && r.jobSeconds > 0 && errors.Is(limit.Err(), context.DeadlineExceeded):
+			why := fmt.Sprintf("the plugin was stopped after %d seconds, the limit set by tasks.plugin_timeout_seconds in the config. If the job needs longer, raise that and restart igor-server", seconds)
+			if !between { // in the middle of a request or a command
+				why += ". When it was stopped: " + err.Error()
+			}
+			err = errors.New(why)
+		case between:
+			err = fmt.Errorf("tool timed out after %d seconds", seconds)
 		}
 		return blank.Blank(printed), nil, note, r.blankError(err)
 	}

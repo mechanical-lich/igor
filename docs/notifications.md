@@ -121,9 +121,10 @@ as "Messages" in `bin/igor -task <id>`, and in the inbox once the run is over.
 - One run may send 10 messages, or as many as `tasks.max_progress_messages` allows. Those
   after that are dropped, and the record says how many. For a prompt, all the plugins it
   uses count together.
-- The plugin waits while its message is sent. That does not count towards its time limit.
-  Even so, a plugin is stopped after `limits.tool_timeout_seconds`, 60 by default, so raise
-  that for long jobs.
+- A job may take ten minutes, or what `tasks.plugin_timeout_seconds` says. The plugin waits
+  while a message is sent, which does not count towards that. A notification plugin has only
+  `limits.tool_timeout_seconds`, so a service that does not answer cannot hold up a job for
+  long.
 - If `igor-server` is killed during a run, the messages it had not come to are never sent,
   as the run is not started again. For one that was on its way the record says that it may
   or may not have arrived. No message is sent twice.

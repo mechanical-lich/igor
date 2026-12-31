@@ -74,6 +74,7 @@ for the workspace.
     "auto_approve": [],
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
+    "plugin_timeout_seconds": 600,
     "chat_idle_seconds": 0,
     "notify": "",
     "max_progress_messages": 10
@@ -129,8 +130,8 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | Setting | Meaning |
 |---|---|
 | `limits.max_steps` | Model round trips allowed per message before the turn is stopped. |
-| `limits.tool_timeout_seconds` | Wall-clock limit for one tool call. |
-| `limits.max_iterations` | Loop iterations a plugin may run in one call. |
+| `limits.tool_timeout_seconds` | Wall-clock limit for one tool call, so for a plugin that the model runs in a chat or while it works on a prompt, and for a [notification plugin](notifications.md). A plugin that `igor-server` runs as a job has `tasks.plugin_timeout_seconds` instead. |
+| `limits.max_iterations` | Loop iterations a plugin may run in one call, as a job too. |
 | `limits.max_tool_output` | Characters of a tool result passed to the model; the rest is cut off. |
 | `limits.max_file_bytes` | Largest file a plugin may read or write. |
 
@@ -147,6 +148,7 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read [Accepting changes automatically](schedule-changes.md#accepting-changes-automatically) before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see [Model profiles](model-profiles.md). `"secret_use"`: a plugin uses a secret; see [Secrets](secrets.md). Creating a schedule still asks. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see [The inbox](inbox.md). |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task, or the making of a summary, may run in all before it is stopped. Raise it for long jobs on a slow model. |
+| `tasks.plugin_timeout_seconds` | How long a plugin may run that `igor-server` runs as a job: a scheduled plugin, a single run, and the plugin that collects for a summary. 600, ten minutes, by default; if you leave it out and `limits.tool_timeout_seconds` is longer, that counts. 86400, a day, at most. The time that messages with `notify()` take to send is not counted. **Only one plugin job runs at a time, so a long one holds up all other scheduled plugins**, and those whose turn comes meanwhile run late. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, and summaries until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
 | `tasks.notify` | The [notification plugin](notifications.md) that the outcome of schedules and background tasks is sent through, unless they name another or `none`. Empty by default: nothing is sent. `igor-server` reads it when it starts. |
 | `tasks.max_progress_messages` | How many messages the plugins of one run may send with `notify()` while it goes on. More are dropped, so that a loop cannot flood a channel. `0` allows none. See [Notifications](notifications.md#messages-during-a-long-job). |

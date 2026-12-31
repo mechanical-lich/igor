@@ -118,7 +118,7 @@ func (r *Registry) Notify(ctx context.Context, name string, n Notice) (string, e
 	if err != nil {
 		return "", err
 	}
-	printed, value, _, err := r.callValue(ctx, name, args, true)
+	printed, value, _, err := r.callValue(ctx, name, args, asNotice)
 	if err != nil {
 		return printed, err
 	}

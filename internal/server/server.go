@@ -160,8 +160,8 @@ func called(t *tasks.Task) string {
 
 // Run recovers from any earlier interruption and then works until ctx is
 // cancelled, and returns when both lanes have stopped. A plugin task in progress
-// at that point is allowed to finish, which takes no longer than the tool time
-// limit; a prompt task is stopped.
+// at that point is allowed to finish, which can take as long as
+// tasks.plugin_timeout_seconds allows; a prompt task is stopped.
 func (s *Server) Run(ctx context.Context) {
 	s.Recover()
 	if s.cfg.Tasks.AutoApproves(config.ProfileChanges) {
@@ -184,8 +184,27 @@ func (s *Server) Run(ctx context.Context) {
 		case <-time.After(s.poll):
 		}
 	}
+	s.sayWaiting()
 	s.plugins.wait()
 	s.prompts.wait()
+}
+
+// sayWaiting tells the user why the server does not stop at once, and for how long,
+// if a plugin is running.
+func (s *Server) sayWaiting() {
+	if s.plugins.free() {
+		return
+	}
+	for _, t := range s.store.Unfinished() {
+		if t.Status != tasks.Running || laneOf(t) != tasks.KindPlugin {
+			continue
+		}
+		limit := time.Duration(s.cfg.Tasks.PluginTimeoutSeconds) * time.Second
+		ran := s.store.Now().Sub(t.Started)
+		s.sayf("waiting for %s to finish. It has run for %s and is stopped after %s, not counting the time its messages take to send. "+
+			"Ctrl-C again quits without waiting: the plugin then ends where it is, and is marked as failed when igor-server next starts",
+			called(t), ran.Round(time.Second), limit)
+	}
 }
 
 // Recover deals with tasks an earlier server left marked as running. They are

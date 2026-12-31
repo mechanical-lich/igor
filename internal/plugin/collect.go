@@ -18,7 +18,7 @@ const (
 // what the model is given of it, and report whether there is anything to report at
 // all. If the plugin fails, text is what it printed.
 func (r *Registry) Collect(ctx context.Context, name, argsJSON string) (text string, report bool, err error) {
-	printed, value, err := r.CallValue(ctx, name, argsJSON)
+	printed, value, _, err := r.callValue(ctx, name, argsJSON, asJob)
 	if err != nil {
 		return printed, false, err
 	}
@@ -35,7 +35,7 @@ func (r *Registry) Collect(ctx context.Context, name, argsJSON string) (text str
 // without saying so. Such a plugin can mean something else by "notify", so an odd
 // value is not an error here, as it is with a summary.
 func (r *Registry) CallReport(ctx context.Context, name, argsJSON string) (text string, quiet, silent bool, err error) {
-	printed, value, err := r.CallValue(ctx, name, argsJSON)
+	printed, value, _, err := r.callValue(ctx, name, argsJSON, asJob)
 	if err != nil {
 		return printed, false, false, err
 	}

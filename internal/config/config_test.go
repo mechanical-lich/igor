@@ -137,7 +137,7 @@ func TestTaskSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200, MaxProgressMessages: 10}
+	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200, PluginTimeoutSeconds: 600, MaxProgressMessages: 10}
 	if !reflect.DeepEqual(cfg.Tasks, want) {
 		t.Errorf("got %+v, want %+v", cfg.Tasks, want)
 	}
@@ -298,5 +298,27 @@ func TestNotify(t *testing.T) {
 	tk := Tasks{Notify: "a"}
 	if tk.NotifyThrough("") != "a" || tk.NotifyThrough("b") != "b" || tk.NotifyThrough("none") != "" {
 		t.Error("wrong plugin")
+	}
+}
+
+func TestPluginTimeout(t *testing.T) {
+	for text, want := range map[string]int{
+		`{}`: 600,
+		`{"tasks": {"plugin_timeout_seconds": 20}}`:                                           20,
+		`{"limits": {"tool_timeout_seconds": 1800}}`:                                          1800, // raised for long jobs, before there was this
+		`{"limits": {"tool_timeout_seconds": 1800}, "tasks": {"plugin_timeout_seconds": 20}}`: 20,
+		`{"limits": {"tool_timeout_seconds": 1800}, "tasks": {"max_failures": 2}}`:            1800,
+		`{"tasks": {"plugin_timeout_seconds": 86400}}`:                                        86400,
+		`{"tasks": {"plugin_timeout_seconds": 0}}`:                                            -1,
+		`{"tasks": {"plugin_timeout_seconds": 600000}}`:                                       -1,
+	} {
+		cfg, _, err := Load(write(t, text))
+		if want < 0 {
+			if err == nil || !strings.Contains(err.Error(), "tasks.plugin_timeout_seconds must be at") {
+				t.Errorf("%s: %v", text, err)
+			}
+		} else if err != nil || cfg.Tasks.PluginTimeoutSeconds != want {
+			t.Errorf("%s: %d, %v", text, cfg.Tasks.PluginTimeoutSeconds, err)
+		}
 	}
 }
