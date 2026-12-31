@@ -80,8 +80,14 @@ type ollamaResponse struct {
 	Error           string `json:"error"`
 }
 
+// ollamaRoot is the address of an Ollama server without the /v1 that its
+// OpenAI-compatible endpoint is under.
+func ollamaRoot(baseURL string) string {
+	return strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
+}
+
 func (c *Ollama) endpoint() string {
-	return strings.TrimSuffix(strings.TrimRight(c.BaseURL, "/"), "/v1") + "/api/chat"
+	return ollamaRoot(c.BaseURL) + "/api/chat"
 }
 
 func (c *Ollama) request(messages []Message, tools []ToolDef) ollamaRequest {

@@ -26,6 +26,7 @@ bin/igor-eval -runs 5
 | `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs. Instructions about `query_csv` go with it. |
 | `-out path` | Where results go (default `eval-results/<time>`) |
 | `-profile name` | Model profile to measure, in place of the one the config names |
+| `-unload` | Before the first task, have the server unload every model it has loaded. See [Comparing profiles](#comparing-profiles). |
 | `-config path` | Config file; the model, http, limits, `plugin_mode` and `disabled_tools` settings are used, and `commands` is ignored. Point it at different files to compare settings. |
 
 The `Makefile` runs the shipped sets of tasks from source, without building first:
@@ -38,13 +39,14 @@ The `Makefile` runs the shipped sets of tasks from source, without building firs
 | `make eval-profiles PROFILES="a b"` | One set for each model profile in turn: `SUITE=standard` (the default), `writing` or `plugins` |
 
 `PROFILE`, `RUNS`, `TASK`, `MODE`, `WITHOUT` and `OUT` set the flags of the same
-names, and `ARGS` adds any others:
+names, `UNLOAD=yes` adds `-unload`, and `ARGS` adds any others:
 
 ```bash
 make eval PROFILE=qwen4 RUNS=5 TASK=team_plan_count,top_country
 ```
 
-With `eval-profiles`, each profile's results go in a folder of its own inside `OUT`.
+With `eval-profiles`, each profile's results go in a folder of its own inside `OUT`,
+and `-unload` is on unless you give `UNLOAD=no`.
 
 Every run gets a fresh workspace, so runs cannot affect each other or your
 own workspace. Ctrl-C stops after the current run and reports what finished.
@@ -103,6 +105,41 @@ text of the answer only, so a model that guesses the right number passes.
 
 A task about existing plugins also names them, as `"uses": ["account_health"]`,
 and is refused unless `-seed` supplies them.
+
+If the profile has a `reasoning_effort` that its model does not accept, a warning says so
+at the start and again below the report. See
+[Thinking levels](model-profiles.md#thinking-levels).
+
+## Comparing profiles
+
+Ollama keeps a model in memory for a while after its last request. The next model you
+measure may then not fit on the GPU beside it, and run several times slower than it
+would alone. With `-unload`, `igor-eval` first asks the server to unload everything it has
+loaded, and prints what that was. `make eval-profiles` does this before each profile
+(with `SUITE=plugins`, before each mode):
+
+```bash
+make eval-profiles PROFILES="qwen4 gemma4"
+```
+
+**On a server you share, this unloads other people's models too**, and those of your own
+chats and of `igor-server`. Nobody loses an answer: a model that is busy finishes it first.
+But their next message has to wait for the model to load again, and loads it beside the one
+you are measuring. That is why no other command unloads anything unless you ask for it. To
+compare profiles without it:
+
+```bash
+make eval-profiles PROFILES="qwen4 gemma4" UNLOAD=no
+```
+
+`igor-eval` waits up to 30 seconds until the server has nothing loaded. If something is still
+there after that, it says what, and carries on: be careful with the times of that run. The
+first task of a run includes the time to load the model, for every profile alike.
+
+This works only with Ollama, through either `api`. igor takes `base_url` without the `/v1` at
+its end as the address of the server, and asks it for its list of loaded models. If the
+address does not end in `/v1` with `"api": "openai"`, or the answer is not such a list, igor
+says that nothing was unloaded and carries on.
 
 ## Tasks that need a plugin written
 

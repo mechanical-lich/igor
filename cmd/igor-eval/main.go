@@ -8,6 +8,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -18,6 +19,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/eval"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/safetext"
 )
 
 func main() {
@@ -39,6 +41,7 @@ func run() error {
 	mode := flag.String("mode", "", "how the model is told about workspace plugins, full or index (default: plugin_mode in the config)")
 	seed := flag.String("seed", "", "folder of plugins to put in each run's workspace, such as eval/plugins (default none)")
 	profile := flag.String("profile", "", "model profile to measure (default: the one the config names)")
+	unload := flag.Bool("unload", false, "first have the server unload every model it has loaded, including any that others are using (Ollama only)")
 	flag.Parse()
 
 	cfg, _, err := config.LoadProfile(*configPath, *profile)
@@ -82,6 +85,10 @@ func run() error {
 		extra, _ := json.Marshal(cfg.Model.ExtraBody)
 		fmt.Fprintf(os.Stderr, "Extra request fields: %s\n", extra)
 	}
+	thinking := llm.ThinkingWarning(context.Background(), cfg)
+	if thinking != "" {
+		fmt.Fprintln(os.Stderr, "Warning:", thinking)
+	}
 	if hidden := append(slices.Clone(cfg.DisabledTools), splitList(*without)...); len(hidden) > 0 {
 		fmt.Fprintf(os.Stderr, "Hidden built-in tools: %s\n", strings.Join(hidden, ", "))
 	}
@@ -96,6 +103,10 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
+	var before func(context.Context)
+	if *unload {
+		before = func(ctx context.Context) { unloadModels(ctx, os.Stderr, cfg.Model, unloadLimit) }
+	}
 	done, total := 0, len(tasks)**runs
 	results, runErr := eval.Run(ctx, tasks, eval.Options{
 		Config:      cfg,
@@ -108,6 +119,7 @@ func run() error {
 		NewModel: func() llm.Client {
 			return llm.FromConfig(cfg.Model, os.Getenv(cfg.Model.APIKeyEnv))
 		},
+		Before: before,
 		Progress: func(r eval.Result) {
 			done++
 			status := "wrong"
@@ -135,6 +147,9 @@ func run() error {
 		fmt.Fprintln(os.Stderr, "could not save results:", err)
 	}
 	report := eval.Report(results)
+	if thinking != "" {
+		report += "\nWarning: " + thinking + "\n"
+	}
 	if err := os.WriteFile(filepath.Join(outDir, "report.txt"), []byte(report), 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, "could not save report:", err)
 	}
@@ -142,6 +157,34 @@ func run() error {
 	fmt.Print(report)
 	return nil
 }
+
+// unloadLimit is how long to wait for the server to have nothing loaded.
+const unloadLimit = 30 * time.Second
+
+// unloadModels carries out -unload and says what came of it. The runs go on
+// whatever that is.
+func unloadModels(ctx context.Context, out io.Writer, m config.Model, limit time.Duration) {
+	gone, left, err := llm.Unload(ctx, m, os.Getenv(m.APIKeyEnv), limit)
+	if ctx.Err() != nil {
+		return
+	}
+	if len(gone) > 0 {
+		fmt.Fprintf(out, "Unloaded from %s: %s\n", m.Server(), modelNames(gone))
+	}
+	switch {
+	case err != nil && len(gone) == 0:
+		fmt.Fprintf(out, "Warning: nothing was unloaded from %s: %s\n", m.Server(), safetext.Clean(err.Error()))
+	case err != nil:
+		fmt.Fprintf(out, "Warning: not everything was unloaded: %s\n", safetext.Clean(err.Error()))
+	case len(gone)+len(left) == 0:
+		fmt.Fprintf(out, "Nothing to unload: %s has no models loaded.\n", m.Server())
+	}
+	if len(left) > 0 {
+		fmt.Fprintf(out, "Warning: still loaded: %s. Something else may be using the server, and the times below may be too long.\n", modelNames(left))
+	}
+}
+
+func modelNames(names []string) string { return safetext.Clean(strings.Join(names, ", ")) }
 
 func splitList(s string) []string {
 	var out []string

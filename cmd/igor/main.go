@@ -14,6 +14,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/safetext"
 )
@@ -219,8 +220,13 @@ func removeChat(a *app.App, id string) error {
 
 func printProfiles(a *app.App) {
 	cfg := a.Config()
+	warnings := map[string]string{}
+	llm.ThinkingWarnings(context.Background(), cfg, func(profile, warning string) { warnings[profile] = warning })
 	if len(cfg.Profiles) == 0 {
 		fmt.Printf("There are no profiles in the config. igor uses %s.\n", cfg.Using())
+		if w := warnings[""]; w != "" {
+			fmt.Println("warning:", w)
+		}
 		return
 	}
 	for _, name := range cfg.ProfileNames() {
@@ -238,6 +244,9 @@ func printProfiles(a *app.App) {
 		}
 		if !p.WritePlugins {
 			fmt.Println("    May not write plugins.")
+		}
+		if w := warnings[name]; w != "" {
+			fmt.Println("    warning: " + strings.TrimPrefix(w, "profile "+name+": "))
 		}
 	}
 	fmt.Println("\n* is in use. For another, start igor, igor-server or igor-eval with: -profile <name>")

@@ -16,7 +16,7 @@ description: Every flag of igor and igor-server.
 | `bin/igor -p "..."` | Run one prompt, print the answer and exit. |
 | `bin/igor -profile <name>` | Use another model profile. Works with the other flags. See [Model profiles](model-profiles.md). |
 | `bin/igor -task <id> -set-profile <name>` | Have a prompt run on another model profile from now on. |
-| `bin/igor -profiles` | List the model profiles in the config. |
+| `bin/igor -profiles` | List the model profiles in the config, and warn about a `reasoning_effort` that a model on Ollama does not accept. See [Thinking levels](model-profiles.md#thinking-levels). |
 | `bin/igor -tools` | List the loaded tools and any plugins that failed to load. |
 | `bin/igor -libraries` | List the libraries in the workspace, with their versions, the plugins that use them and any problems. See [Libraries](libraries.md). |
 | `bin/igor -install <name>` | Install a plugin or library: a name, `<source>/<name>`, an `https` address or a folder, after showing you what it is. With `-replace`, also over what is there. See [Installing plugins](installing.md). |
@@ -63,9 +63,11 @@ vertical bar. An answer is printed once, when it is complete.
 ## igor-server
 
 `bin/igor-server` runs [background tasks and schedules](background-work.md). It takes two
-flags, `-config path` and `-profile <name>`, which mean the same as for `igor`.
+flags, `-config path` and `-profile <name>`, which mean the same as for `igor`. When it
+starts it warns about every profile whose `reasoning_effort` its model does not accept.
 
 ## igor-eval
 
 `bin/igor-eval` measures how reliably a model works with igor. Its flags are in
-[Measuring reliability](evaluating.md).
+[Measuring reliability](evaluating.md). One of them, `-unload`, affects others who use
+the same Ollama server: it unloads their models as well.

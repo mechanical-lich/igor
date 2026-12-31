@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"time"
 
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/llm"
@@ -106,8 +107,10 @@ func onePrompt(a *app.App, open func() (*app.Session, error), prompt string, sho
 	defer session.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
+	thinking := thinkingCheck{a.CheckThinking(session.Config())}
 	answer, err := session.Send(ctx, prompt, progress.print)
 	progress.endLine()
+	thinking.show(os.Stderr, 0)
 	if err != nil {
 		return err
 	}
@@ -125,6 +128,7 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 		return err
 	}
 	defer session.Close()
+	thinking := thinkingCheck{a.CheckThinking(session.Config())}
 	logPath, err := session.StartLog()
 	if err != nil {
 		return err
@@ -155,10 +159,12 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 		fmt.Fprintln(os.Stderr, "/profile lists the model profiles, and /profile <name> changes to another.")
 	}
 	greetWithInbox(os.Stderr, a)
+	thinking.show(os.Stderr, thinkingGrace)
 
 	input := readLines(os.Stdin)
 	approver.input = input
 	for {
+		thinking.show(os.Stderr, 0)
 		fmt.Fprint(os.Stderr, "\n> ")
 		line, ok := input.next(context.Background())
 		if !ok {
@@ -173,8 +179,13 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 		// Ctrl-C cancels this turn only, then the chat carries on.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		if words := strings.Fields(line); words[0] == "/profile" && len(words) <= 2 {
+			before := session.Config().Profile
 			changeProfile(ctx, os.Stderr, session, words[1:])
 			stop()
+			if session.Config().Profile != before {
+				thinking = thinkingCheck{a.CheckThinking(session.Config())}
+				thinking.show(os.Stderr, thinkingGrace)
+			}
 			continue
 		}
 		answer, err := session.Send(ctx, line, progress.print)
@@ -188,6 +199,36 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 		default:
 			fmt.Println(answer)
 		}
+	}
+}
+
+// thinkingGrace is how long the line-by-line chat waits before a prompt for the
+// server to say what its model accepts. A server that is well answers in less.
+// If it does not, the warning comes before a later prompt, so that it never
+// lands in the middle of what the user is typing.
+const thinkingGrace = 300 * time.Millisecond
+
+// thinkingCheck is a warning about the reasoning_effort that may be on its way.
+type thinkingCheck struct{ found <-chan string }
+
+// show prints the warning if it is there, or comes within wait.
+func (t *thinkingCheck) show(out io.Writer, wait time.Duration) {
+	var warning string
+	select {
+	case warning = <-t.found:
+	default:
+		if wait <= 0 {
+			return
+		}
+		select {
+		case warning = <-t.found:
+		case <-time.After(wait):
+			return
+		}
+	}
+	t.found = nil // it has been closed, or is about to be
+	if warning != "" {
+		fmt.Fprintln(out, "warning:", warning)
 	}
 }
 

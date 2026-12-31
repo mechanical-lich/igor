@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/agent"
@@ -85,6 +86,9 @@ type App struct {
 	// home is the address of the model server that the config itself names.
 	home    string
 	secrets *secrets.Store
+
+	checking sync.Mutex
+	checked  map[string]bool // profiles that CheckThinking has asked about
 }
 
 // Warnings are things about the setup that the user should know when igor
@@ -95,6 +99,31 @@ func (a *App) Warnings() []string {
 		out = append(out, tasks.OneLine(warning, 1000))
 	}
 	return out
+}
+
+// CheckThinking finds out in the background whether the model in cfg accepts its
+// reasoning_effort. The channel gets a warning if it does not, and is closed when
+// that is known or the server has taken too long. Each profile is asked about
+// once: after that the channel is closed without a warning.
+func (a *App) CheckThinking(cfg config.Config) <-chan string {
+	found := make(chan string, 1)
+	a.checking.Lock()
+	defer a.checking.Unlock()
+	if a.checked[cfg.Profile] {
+		close(found)
+		return found
+	}
+	if a.checked == nil {
+		a.checked = map[string]bool{}
+	}
+	a.checked[cfg.Profile] = true
+	go func() {
+		defer close(found)
+		if warning := llm.ThinkingWarning(context.Background(), cfg); warning != "" {
+			found <- warning
+		}
+	}()
+	return found
 }
 
 // Open reads the config. Nothing is created until something needs it.

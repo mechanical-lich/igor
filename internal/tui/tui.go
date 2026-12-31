@@ -237,7 +237,7 @@ func (m *model) tooSmall() bool        { return m.width < minWidth || m.height <
 func (m *model) hasSidebar() bool      { return m.width >= sidebarFrom }
 func (m *model) bodyHeight() int       { return m.height - 2 }
 func (m *model) transcriptHeight() int { return m.bodyHeight() - 2 - m.input.Height() }
-func (m *model) Init() tea.Cmd         { return tea.Batch(m.refresh(true), m.approver.next) }
+func (m *model) Init() tea.Cmd         { return tea.Batch(m.refresh(true), m.approver.next, m.checkThinking()) }
 
 func (m *model) mainWidth() int {
 	if m.hasSidebar() {
@@ -251,6 +251,21 @@ func (m *model) refresh(repeat bool) tea.Cmd {
 	m.asked++
 	a, number := m.app, m.asked
 	return func() tea.Msg { return overviewMsg{a.Overview(), number, repeat} }
+}
+
+// warningMsg is something about the setup that took a while to find out.
+type warningMsg string
+
+// checkThinking warns if the chat's model does not accept its reasoning_effort,
+// whenever the server has said so.
+func (m *model) checkThinking() tea.Cmd {
+	found := m.app.CheckThinking(m.session.Config())
+	return func() tea.Msg {
+		if warning, ok := <-found; ok {
+			return warningMsg(warning)
+		}
+		return nil
+	}
 }
 
 func follow(turn *app.Turn) tea.Cmd {
@@ -305,8 +320,11 @@ func (m *model) update(msg tea.Msg) tea.Cmd {
 		case msg.session == m.session:
 			m.say(itemNotice, msg.said)
 			m.tell(msg.said)
+			return tea.Batch(m.refresh(false), m.checkThinking())
 		}
 		return m.refresh(false)
+	case warningMsg:
+		m.say(itemNotice, "Warning: "+string(msg))
 	case doneMsg:
 		if msg.err != nil {
 			m.complain(msg.err)
@@ -467,7 +485,7 @@ func (m *model) leaveChat(doing string, open func() (*app.Session, error)) tea.C
 			m.complain(err)
 		}
 		m.show(session)
-		return m.refresh(false)
+		return tea.Batch(m.refresh(false), m.checkThinking())
 	}
 	if m.turn == nil {
 		return move()
