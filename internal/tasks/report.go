@@ -254,6 +254,9 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	for _, a := range t.AllAccepted() {
 		line(&b, "Changed", "%s", s.AcceptedText(a))
 	}
+	if t.Progress != nil {
+		line(&b, "Messages", "%s", t.Progress.text())
+	}
 	if t.Notification != nil {
 		line(&b, "Notified", "%s", s.notified(t.Notification))
 	}

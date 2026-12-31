@@ -220,6 +220,8 @@ type Task struct {
 	CancelRequested bool `json:"cancel_requested,omitempty"`
 	// Notification is what there was to send of the outcome, if anything.
 	Notification *Notification `json:"notification,omitempty"`
+	// Progress is about the messages that were sent during the run, if any.
+	Progress *Progress `json:"progress,omitempty"`
 }
 
 // Schedule creates a task every time it comes due.

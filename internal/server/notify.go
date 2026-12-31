@@ -3,10 +3,8 @@ package server
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/mechanical-lich/igor/internal/agent"
 	"github.com/mechanical-lich/igor/internal/plugin"
@@ -21,11 +19,13 @@ import (
 // something of its own, so the run it is about is over and cannot be changed by it.
 
 const (
-	// maxNotice is how much of a result is sent, and maxNoticeError how much of an
-	// error or of the reason for a pause, in characters.
-	maxNotice      = 8000
+	// maxNoticeError is how much is sent of an error or of the reason for a pause, in
+	// characters. Of anything else it is plugin.MaxNotice.
 	maxNoticeError = 1000
 )
+
+// errUnsure is for what was being sent when a server was killed.
+var errUnsure = errors.New("igor-server stopped while this was being sent, so it may or may not have arrived. It was not sent again")
 
 // notification is what to put on a record that has news, or nil if the work is not
 // to be sent anywhere.
@@ -125,7 +125,7 @@ func (s *Server) notices() []*notice {
 func (s *Server) recoverNotices() {
 	for _, n := range s.notices() {
 		if n.sending.State == tasks.NotifySending {
-			s.noticeOver(n, errors.New("igor-server stopped while this was being sent, so it may or may not have arrived. It was not sent again"))
+			s.noticeOver(n, errUnsure)
 		}
 	}
 }
@@ -179,25 +179,18 @@ func (s *Server) send(ctx context.Context, n *notice) bool {
 func (s *Server) prepareNotice(n *notice) (b *bench, err error) {
 	defer caught(&err)
 	b = &bench{cfg: s.cfg}
-	if b.sandbox, err = sandbox.New(b.cfg); err != nil {
-		return b, err
-	}
-	if b.plugins, err = plugin.Open(b.sandbox, b.cfg); err != nil {
-		return b, err
-	}
-	agent.ReserveTaskTools(b.plugins)
-	agent.GuardSecrets(b.plugins, agent.TaskOptions{Store: s.store, Limits: s.cfg.Tasks}, n.taskID)
-	b.plugins.ReloadOnly(func(src plugin.Source) bool {
-		if !src.MayDefine(n.sending.To) {
-			return false
-		}
+	plugins, err := agent.OpenNotifier(s.cfg, s.store, n.sending.To, n.taskID, func(sb *sandbox.Sandbox, src plugin.Source) bool {
 		b.present = true
-		if why, by := s.edits.changing(b.sandbox, src.Paths); why != "" {
+		if why, by := s.edits.changing(sb, src.Paths); why != "" {
 			b.held, b.heldBy = why, by
 			return false
 		}
 		return true
 	})
+	if err != nil {
+		return b, err
+	}
+	b.plugins, b.sandbox = plugins, plugins.Sandbox()
 	if _, ok := b.plugins.Lookup(n.sending.To); ok {
 		b.held = "" // what is being changed is another that mentions its name
 	} else if !b.present {
@@ -208,9 +201,12 @@ func (s *Server) prepareNotice(n *notice) (b *bench, err error) {
 
 func (s *Server) callNotifier(ctx context.Context, b *bench, n *notice) (err error) {
 	defer caught(&err)
-	most, full := maxNotice, "igor -task "+n.ID
-	if n.Status != plugin.NoticeDone {
+	most, full := plugin.MaxNotice, "igor -task "+n.ID
+	switch n.Status {
+	case plugin.NoticeFailed, plugin.NoticePaused:
 		most = maxNoticeError
+	case plugin.NoticeProgress:
+		full = "" // it is kept nowhere
 	}
 	blank := b.sandbox.Secrets().Blank
 	// Blanked again at the end, as cleaning takes out characters that do not show,
@@ -218,20 +214,11 @@ func (s *Server) callNotifier(ctx context.Context, b *bench, n *notice) (err err
 	safe := func(text string) string { return blank(safetext.Clean(blank(text))) }
 	out := n.Notice
 	out.Title, out.Job = tasks.OneLine(safe(out.Title), 200), tasks.OneLine(safe(out.Job), 200)
-	out.Text = cutNotice(strings.TrimSpace(safe(out.Text)), most, full)
+	out.Text = plugin.CutNotice(strings.TrimSpace(safe(out.Text)), most, full)
 	if n.Status == plugin.NoticePaused {
 		out.Text += "\n\nIt will not run until you resume it. Once this is dealt with, ask igor to, or run: igor -unpause " + n.ID
 	}
 	out.Time = out.Time.In(s.store.Now().Location())
 	_, err = b.plugins.Notify(ctx, n.sending.To, out)
 	return err
-}
-
-// cutNotice shortens a text to so many characters, and says so in it.
-func cutNotice(text string, most int, full string) string {
-	size := utf8.RuneCountInString(text)
-	if size <= most {
-		return text
-	}
-	return strings.TrimSpace(string([]rune(text)[:most])) + fmt.Sprintf("\n... (cut off here, after %d of %d characters. To see all of it: %s)", most, size, full)
 }

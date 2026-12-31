@@ -8,13 +8,67 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/sandbox"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
 // This file is about naming the notification plugin that igor-server sends the
 // outcome of scheduled and background work through.
 
-const notifierIs = `has "notifier": true in its manifest and no params, gets args title, text, status ("done", "failed", "paused" or "message"), id, job and time, and raises an error if sending fails`
+// OpenNotifier loads a notification plugin as it is now, and no other, for sending
+// something with nobody to ask: if it uses a secret that is not approved, it does not
+// run, and waits for approval in the inbox. ready may refuse to load a script; nil is no objection. Close
+// the sandbox of what is returned.
+func OpenNotifier(cfg config.Config, store *tasks.Store, name, taskID string, ready func(*sandbox.Sandbox, plugin.Source) bool) (*plugin.Registry, error) {
+	sb, err := sandbox.New(cfg)
+	if err != nil {
+		return nil, err
+	}
+	plugins, err := plugin.Open(sb, cfg)
+	if err != nil {
+		sb.Close()
+		return nil, err
+	}
+	ReserveTaskTools(plugins)
+	GuardSecrets(plugins, TaskOptions{Store: store, Limits: cfg.Tasks}, taskID)
+	plugins.ReloadOnly(func(src plugin.Source) bool { return src.MayDefine(name) && (ready == nil || ready(sb, src)) })
+	return plugins, nil
+}
+
+// SendProgressFromChat has what plugins send with notify() go through the user's
+// default notification plugin. There is no job behind it that could name another.
+func SendProgressFromChat(plugins *plugin.Registry, cfg config.Config, store *tasks.Store) {
+	run, count := 0, 0
+	plugins.OnNotify(func(ctx context.Context, p plugin.Progress) error {
+		if p.Run != run {
+			run, count = p.Run, 0
+		}
+		to := cfg.Tasks.NotifyThrough("")
+		if to == "" {
+			return errors.New("this is not a scheduled or background run, and the user has set no default notification plugin (tasks.notify in the config)")
+		}
+		if count++; count > cfg.Tasks.MaxProgressMessages {
+			return OverProgressLimit(cfg.Tasks)
+		}
+		defer p.Pause()()
+		with, err := OpenNotifier(cfg, store, to, "", nil)
+		if err != nil {
+			return err
+		}
+		defer with.Sandbox().Close()
+		_, err = with.Notify(ctx, to, plugin.Notice{
+			Title: p.Plugin, Text: plugin.CutNotice(p.Text, plugin.MaxNotice, ""), Status: plugin.NoticeProgress, Time: store.Now(),
+		})
+		return err
+	})
+}
+
+// OverProgressLimit is why a message is dropped that comes after the last one allowed.
+func OverProgressLimit(limits config.Tasks) error {
+	return fmt.Errorf("one run may send %d messages, the limit set by tasks.max_progress_messages", limits.MaxProgressMessages)
+}
+
+const notifierIs = `has "notifier": true in its manifest and no params, gets args title, text, status ("done", "failed", "paused", "progress" or "message"), id, job and time, and raises an error if sending fails`
 
 // notifyPrompt tells the model about that. With no notification plugin it is one
 // sentence, on how to write one, and nothing for a model that cannot. It is made
@@ -105,7 +159,7 @@ func (t *taskTools) notifyLines(named string, to *plugin.Tool) string {
 	if named == "" {
 		text += ", your default"
 	}
-	text += ", with failures and pauses. It is not asked about again if its code changes, unless it uses a secret"
+	text += ", with failures, pauses and what its plugins send with notify(). It is not asked about again if its code changes, unless it uses a secret"
 	if used := secretLines(t.plugins, to.Secrets()) + commandLines(t.plugins, to.Commands()); used != "" {
 		text += "\n  " + strings.ReplaceAll(strings.TrimRight(used, "\n"), "\n", "\n  ")
 	}

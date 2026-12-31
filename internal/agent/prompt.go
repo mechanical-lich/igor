@@ -81,6 +81,9 @@ func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 	if len(plugins.Sandbox().Commands().List()) > 0 {
 		prompt += promptCommand
 	}
+	if len(plugins.Notifiers()) > 0 {
+		prompt += promptNotify
+	}
 	return prompt + promptPrint + secretsPrompt(plugins) + commandsPrompt(plugins, true)
 }
 
@@ -249,6 +252,10 @@ Built-in functions:
 // promptCommand is only there if the user has defined commands.
 const promptCommand = `
 - Commands: command(name, params) runs one of the commands listed below under "Commands" and returns what it writes as text, or fails if the command does. Write its name out in quotes, and call it only inside run`
+
+// promptNotify is only there if the user has a notification plugin.
+const promptNotify = `
+- Progress: notify(text), inside run, sends the user a message at once, for a long scheduled job. The result is still sent at the end; if nothing is left to say, return {"notify": false}`
 
 const promptPrint = `
 

@@ -457,13 +457,17 @@ func TestExamplesInTheDocs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blocks := strings.Split(string(page), "```basic\n")
-	if len(blocks) != 3 {
-		t.Fatalf("%d examples", len(blocks)-1)
-	}
 	codes := map[string]string{}
-	for i, name := range []string{"discord", "slack"} {
-		codes[name], _, _ = strings.Cut(blocks[i+1], "```")
+	for _, block := range strings.Split(string(page), "```basic\n")[1:] {
+		code, _, _ := strings.Cut(block, "```")
+		for _, name := range []string{"discord", "slack"} {
+			if strings.Contains(code, `"name": "`+name+`_notify"`) {
+				codes[name] = code
+			}
+		}
+	}
+	if len(codes) != 2 {
+		t.Fatalf("%d examples", len(codes))
 	}
 	for name, code := range codes {
 		r, srv := notifyRig(t, func(cfg *config.Config) {

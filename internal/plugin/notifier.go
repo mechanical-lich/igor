@@ -26,10 +26,12 @@ const NotifierKey = "notifier"
 
 // What a Notice is about.
 const (
-	NoticeDone    = "done"    // a run finished, and the text is its result
-	NoticeFailed  = "failed"  // a run failed, and the text is the error
-	NoticePaused  = "paused"  // a schedule was paused, and the text is why
-	NoticeMessage = "message" // no run, but something the user asked to have sent
+	NoticeDone   = "done"   // a run finished, and the text is its result
+	NoticeFailed = "failed" // a run failed, and the text is the error
+	NoticePaused = "paused" // a schedule was paused, and the text is why
+	// NoticeProgress is for a message that a plugin sent while its run goes on.
+	NoticeProgress = "progress"
+	NoticeMessage  = "message" // no run, but something the user asked to have sent
 )
 
 // Notice is what a notification plugin is given.
@@ -116,7 +118,7 @@ func (r *Registry) Notify(ctx context.Context, name string, n Notice) (string, e
 	if err != nil {
 		return "", err
 	}
-	printed, value, err := r.callValue(ctx, name, args, true)
+	printed, value, _, err := r.callValue(ctx, name, args, true)
 	if err != nil {
 		return printed, err
 	}

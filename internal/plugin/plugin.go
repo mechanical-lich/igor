@@ -117,6 +117,10 @@ type Registry struct {
 
 	callCtx context.Context // context of the call in progress
 	allow   AllowSecrets
+
+	running  *running // the call in progress; nil while there is none
+	calls    int      // so far
+	onNotify func(ctx context.Context, p Progress) error
 }
 
 // NewRegistry loads the built-in plugins. A broken built-in is a bug in igor,
@@ -379,6 +383,7 @@ func (r *Registry) newInterpreter(output *strings.Builder, src string, libs map[
 		return lib.source, lib.err
 	})
 	r.sb.Register(unlessOwn{mb, src, libs}, func() context.Context { return r.callCtx })
+	r.registerNotify(unlessOwn{mb, src, libs})
 	registerDataLib(mb, func() context.Context { return r.callCtx })
 	if !definesOwn(sandbox.SecretFunc, src, libs) {
 		mb.SetSensitiveValues(sensitive)
@@ -522,13 +527,14 @@ func quoteSource(msg, src string, lineNo, col int) string {
 // Call runs a tool with the JSON arguments the model supplied and returns
 // its result as text. Anything the plugin PRINTs comes before the return value.
 //
-// Secrets are blanked in what comes out of it; see CallValue.
+// It is what the model reads, so it begins with the messages to the user that the
+// plugin could not send. Secrets are blanked in what comes out of it; see CallValue.
 func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, error) {
-	printed, value, err := r.CallValue(ctx, name, argsJSON)
+	printed, value, note, err := r.callValue(ctx, name, argsJSON, false)
 	if err != nil {
-		return printed, err
+		return note + printed, err
 	}
-	return r.asText(printed, value), nil
+	return note + r.asText(printed, value), nil
 }
 
 // asText joins what a plugin printed and a value from it. Secrets are blanked once
@@ -545,15 +551,16 @@ func (r *Registry) asText(printed string, value any) string {
 // makes text of the value uses asText. A plugin that uses secrets is run only if
 // the user has approved that.
 func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printed string, value any, err error) {
-	return r.callValue(ctx, name, argsJSON, false)
+	printed, value, _, err = r.callValue(ctx, name, argsJSON, false)
+	return printed, value, err
 }
 
 // callValue does that. notice says that the arguments are those that igor gives a
-// notification plugin.
-func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice bool) (printed string, value any, err error) {
+// notification plugin. note is about messages that were not sent; see unsentNote.
+func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice bool) (printed string, value any, note string, err error) {
 	tool := r.find(name)
 	if tool == nil {
-		return "", nil, fmt.Errorf("no tool named %q", name)
+		return "", nil, "", fmt.Errorf("no tool named %q", name)
 	}
 
 	args := map[string]any{}
@@ -561,11 +568,11 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice 
 		dec := json.NewDecoder(strings.NewReader(argsJSON))
 		dec.UseNumber()
 		if err := dec.Decode(&args); err != nil {
-			return "", nil, fmt.Errorf("arguments are not a JSON object: %v", err)
+			return "", nil, "", fmt.Errorf("arguments are not a JSON object: %v", err)
 		}
 	}
 	if err := tool.checkRequired(args); err != nil {
-		return "", nil, err
+		return "", nil, "", err
 	}
 
 	if tool.Notifier && !notice {
@@ -574,19 +581,21 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice 
 
 	// Before the time limit starts, as the user may take a while to answer.
 	if err := r.CheckSecrets(ctx, tool); err != nil {
-		return "", nil, r.blankError(err)
+		return "", nil, "", r.blankError(err)
 	}
 
 	limit := startLimit(ctx, time.Duration(r.limits.ToolTimeoutSeconds)*time.Second)
 	defer limit.stop()
 	ctx = sandbox.ForPlugin(limit, sandbox.Caller{Plugin: tool.Name, Secrets: tool.secrets.Names, Commands: tool.commands, Pause: limit.pause})
 	r.callCtx = ctx
-	defer func() { r.callCtx = context.Background() }()
+	r.calls++
+	r.running = &running{number: r.calls, tool: tool, pause: limit.pause}
+	defer func() { r.callCtx, r.running = context.Background(), nil }()
 
 	blank := r.sb.Secrets()
 	tool.output.Reset()
 	value, err = tool.mb.CallContext(ctx, "run", normalize(args))
-	printed = tool.output.String()
+	printed, note = tool.output.String(), unsentNote(r.running)
 	tool.output.Reset()
 
 	if err != nil {
@@ -594,9 +603,9 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice 
 		if errors.As(err, &limit) && errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
 		}
-		return blank.Blank(printed), nil, r.blankError(err)
+		return blank.Blank(printed), nil, note, r.blankError(err)
 	}
-	return blank.Blank(printed), blank.BlankAll(value), nil
+	return blank.Blank(printed), blank.BlankAll(value), note, nil
 }
 
 // checkRequired names every required argument that is missing. A null counts as

@@ -204,6 +204,9 @@ func (s *Server) Recover() {
 			if t.AtSummary() && t.CancelRequested {
 				t.Status, t.Error = tasks.Cancelled, errCancelled.Error()
 			}
+			if p := t.Progress; p != nil && p.Sending {
+				p.Fail(s.cfg.Tasks.NotifyThrough(t.Notify), s.store.Now(), errUnsure.Error())
+			}
 			t.Notification = s.outcomeNotification(t, outcome{})
 			return nil
 		})
@@ -518,6 +521,7 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 	cause := context.Cause(runCtx)
 	stop(nil)
 	<-watching
+	b.progress.over()
 
 	if err == nil && out.collected != nil && !out.quiet {
 		if err = s.handOver(t, out.collected); err == nil {
@@ -667,6 +671,8 @@ type bench struct {
 	// why there is none although the config allows it.
 	accepted *plugin.Version
 	unfit    string
+	progress *progress // the messages of the run
+
 	// held is why the task has to wait, if it does, and heldBy the prompt task
 	// it waits for.
 	held, heldBy string
@@ -710,6 +716,7 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	}
 	agent.ReserveTaskTools(b.plugins)
 	agent.GuardSecrets(b.plugins, agent.TaskOptions{Store: s.store, Limits: s.cfg.Tasks}, t.ID)
+	b.progress = s.sendProgress(t, b)
 	if t.Kind == tasks.KindPlugin {
 		s.loadPlugin(t, b)
 	} else {

@@ -216,6 +216,9 @@ type Tasks struct {
 	// background work is sent through if the work names none. Empty means that
 	// such work is not sent anywhere.
 	Notify string `json:"notify"`
+	// MaxProgressMessages is how many messages the plugins of one run may send with
+	// notify() while it goes on, so that a loop cannot flood a channel.
+	MaxProgressMessages int `json:"max_progress_messages"`
 }
 
 // NoNotify is what work gives in place of a notification plugin so that nothing is
@@ -257,6 +260,7 @@ func (t *Tasks) validate() error {
 		{"keep_finished", t.KeepFinished, 0},
 		{"prompt_timeout_seconds", t.PromptTimeoutSeconds, 1},
 		{"chat_idle_seconds", t.ChatIdleSeconds, 0},
+		{"max_progress_messages", t.MaxProgressMessages, 0},
 	} {
 		if s.value < s.min {
 			return fmt.Errorf("tasks.%s must be at least %d, got %d", s.name, s.min, s.value)
@@ -436,6 +440,8 @@ func Default() Config {
 			MinPromptIntervalSeconds: 900,
 
 			PromptTimeoutSeconds: 7200,
+
+			MaxProgressMessages: 10,
 		},
 	}
 }

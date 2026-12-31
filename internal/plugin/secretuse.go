@@ -274,7 +274,7 @@ type unlessOwn struct {
 }
 
 func (u unlessOwn) RegisterFunc(name string, f func(args ...any) (any, error)) {
-	if (name == sandbox.SecretFunc || name == sandbox.LogFunc || name == sandbox.CommandFunc) && definesOwn(name, u.src, u.libs) {
+	if (name == sandbox.SecretFunc || name == sandbox.LogFunc || name == sandbox.CommandFunc || name == NotifyFunc) && definesOwn(name, u.src, u.libs) {
 		return
 	}
 	u.Registrar.RegisterFunc(name, f)

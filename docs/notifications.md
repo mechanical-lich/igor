@@ -92,6 +92,47 @@ every hour.
 If a schedule is paused because it failed several times in a row, you get a message for
 the last failure and one for the pause.
 
+## Messages during a long job
+
+The table above is about runs that are over. A plugin that works for a while can also say
+how it is going, by calling `notify`:
+
+```basic
+function run(args)
+    notify("Backup started")
+    ' ... long work ...
+    notify("Half way: 40 of 80 files done")
+    return "Backup finished: 80 files, 2.1 GB"
+endfunction
+```
+
+Each message is sent straight away, to where the results of that job go. The plugin does
+not say where that is, and needs no approval for it. If the results go nowhere, nor do the
+messages.
+
+The result is still sent at the end, and so is a failure, which a plugin could not tell you
+of itself. A plugin that has said everything with `notify` returns `{"notify": false}`,
+which means that there is nothing more to report.
+
+`notify` returns `true` if the message was sent and `false` if not. A message that could
+not be sent does not stop the job, and is not tried again. It is on the record of the run,
+as "Messages" in `bin/igor -task <id>`, and in the inbox once the run is over.
+
+- One run may send 10 messages, or as many as `tasks.max_progress_messages` allows. Those
+  after that are dropped, and the record says how many. For a prompt, all the plugins it
+  uses count together.
+- The plugin waits while its message is sent. That does not count towards its time limit.
+  Even so, a plugin is stopped after `limits.tool_timeout_seconds`, 60 by default, so raise
+  that for long jobs.
+- If `igor-server` is killed during a run, the messages it had not come to are never sent,
+  as the run is not started again. For one that was on its way the record says that it may
+  or may not have arrived. No message is sent twice.
+- With a summary, messages are sent as the plugin wrote them. The model has no part in it.
+- When igor runs a plugin in a chat or with `-p`, there is no job. Its messages then go to
+  the default in `tasks.notify`, if there is one and it needs no approval that it does not
+  have. Otherwise they are not sent, and the result of the plugin says so.
+- A notification plugin cannot use `notify` itself.
+
 ## The plugin
 
 A notification plugin has `"notifier": true` in its manifest. igor calls its `run` with
@@ -101,9 +142,9 @@ these arguments, which it does not declare. All are text and always there:
 |---|---|
 | `title` | A heading, such as `Sales report` or `Sales report failed` |
 | `text` | What there is to say |
-| `status` | `done`, `failed`, `paused`, or `message` if it is not about a run |
-| `id` | The id of the task, or of the schedule if it was paused. Empty for a message |
-| `job` | The title of the task or schedule. Empty for a message |
+| `status` | `done`, `failed`, `paused`, `progress` for a [message during a run](#messages-during-a-long-job), or `message` if it is not about a run |
+| `id` | The id of the task, or of the schedule if it was paused. Empty in a chat |
+| `job` | The title of the task or schedule. Empty in a chat |
 | `time` | When it happened, such as `2026-12-24T08:00:03-05:00` |
 
 It must raise an error, with `error("...")`, if the service did not accept the message.
@@ -213,7 +254,7 @@ never comes twice, and one that may be missing is always in the inbox.
 
 ## Limits
 
-- Notification plugins run with the scheduled plugins, one at a time and with the same
+- At the end of a run, notification plugins run with the scheduled plugins, one at a time and with the same
   time limit, `limits.tool_timeout_seconds`. One that is slow holds up the next plugin, but
   no prompt. A long prompt does not hold them up either, unless it is changing that very
   plugin.

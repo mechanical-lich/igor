@@ -338,7 +338,7 @@ func (s *Store) Prune(keep int) {
 			history[t.ScheduleID]--
 		}
 		// The record is where the inbox finds that something could not be sent.
-		unsent := t.Notification.failedSince(seen.At)
+		unsent := t.Notification.failedSince(seen.At) || t.progressFailedSince(seen.At)
 		if unsent {
 			keptUnsent[t.ScheduleID]++
 			unsent = keptUnsent[t.ScheduleID] <= limit

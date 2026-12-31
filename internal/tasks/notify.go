@@ -27,6 +27,52 @@ type Notification struct {
 	Error string            `json:"error,omitempty"`
 }
 
+// Progress is what became of the messages that the plugins of a run sent with
+// notify() while it went on. Each is tried once, when the plugin sends it.
+type Progress struct {
+	Sent   int `json:"sent,omitempty"`
+	Failed int `json:"failed,omitempty"`
+	// Dropped were over the limit for one run.
+	Dropped int `json:"dropped,omitempty"`
+	// Sending is set while one is on its way. If it still is when a server starts,
+	// nobody can say whether that arrived.
+	Sending bool `json:"sending,omitempty"`
+	// To, At and Error are about the latest that failed.
+	To    string    `json:"to,omitempty"`
+	At    time.Time `json:"at,omitzero"`
+	Error string    `json:"error,omitempty"`
+}
+
+// Fail records that the message being sent did not get through.
+func (p *Progress) Fail(to string, at time.Time, why string) {
+	p.Sending, p.To, p.At, p.Error = false, to, at, why
+	p.Failed++
+}
+
+func (p *Progress) text() string {
+	parts := []string{fmt.Sprintf("%d sent", p.Sent)}
+	if p.Sending {
+		parts = append(parts, "1 being sent")
+	}
+	if p.Failed > 0 {
+		parts = append(parts, fmt.Sprintf("%d could not be sent", p.Failed))
+	}
+	if p.Dropped > 0 {
+		parts = append(parts, fmt.Sprintf("%d dropped, over the limit for one run", p.Dropped))
+	}
+	text := strings.Join(parts, ", ")
+	if p.Failed > 0 {
+		text += ". The latest failure, through " + OneLine(p.To, 64) + ": " + OneLine(p.Error, 600)
+	}
+	return text
+}
+
+// progressFailedSince reports whether a run that has ended has messages which could
+// not be sent, and the user does not know yet. One they cancelled does not count. They are told once it has ended.
+func (t *Task) progressFailedSince(since time.Time) bool {
+	return t.Progress != nil && t.Progress.Failed > 0 && t.Status != Cancelled && t.Finished.After(since)
+}
+
 // NotificationState is how far a Notification is.
 type NotificationState string
 
@@ -77,17 +123,14 @@ func (s *Store) notifyNews(since Seen, all []*Task, schedules []*Schedule, in *I
 	failures := map[string]*failure{}
 	var order []string
 	names := map[string]string{}
-	add := func(id, about, name string, n *Notification) {
-		if !n.failedSince(since.At) {
-			return
-		}
+	add := func(id, about, name string, n *Notification, count int) {
 		f := failures[id]
 		if f == nil {
 			f = &failure{}
 			failures[id], names[id] = f, name
 			order = append(order, id)
 		}
-		f.count++
+		f.count += count
 		if f.latest == nil || !n.At.Before(f.latest.At) {
 			f.latest, f.about = n, about
 		}
@@ -95,7 +138,9 @@ func (s *Store) notifyNews(since Seen, all []*Task, schedules []*Schedule, in *I
 	there := map[string]bool{}
 	for _, sch := range schedules {
 		there[sch.ID] = true
-		add(sch.ID, sch.ID, sch.Name(), sch.Notification)
+		if sch.Notification.failedSince(since.At) {
+			add(sch.ID, sch.ID, sch.Name(), sch.Notification, 1)
+		}
 	}
 	for _, t := range all {
 		id := t.ID
@@ -104,7 +149,13 @@ func (s *Store) notifyNews(since Seen, all []*Task, schedules []*Schedule, in *I
 				continue // removed since
 			}
 		}
-		add(id, t.ID, t.Name(), t.Notification)
+		if t.progressFailedSince(since.At) {
+			p := t.Progress
+			add(id, t.ID, t.Name(), &Notification{To: p.To, State: NotifyFailed, At: p.At, Error: p.Error}, p.Failed)
+		}
+		if t.Notification.failedSince(since.At) {
+			add(id, t.ID, t.Name(), t.Notification, 1)
+		}
 	}
 	var out []Entry
 	for _, id := range order {

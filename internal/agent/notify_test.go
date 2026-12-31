@@ -254,3 +254,19 @@ func TestInstructionsAboutAddressSecrets(t *testing.T) {
 		t.Error("too much")
 	}
 }
+
+func TestInstructionsAboutProgress(t *testing.T) {
+	ag, dir := setup(t, &scriptedModel{}, nil)
+	without := systemPrompt(ag.plugins, false, true)
+	os.MkdirAll(filepath.Join(dir, "plugins"), 0o755)
+	os.WriteFile(filepath.Join(dir, "plugins/post.bas"), []byte(postPlugin), 0o644)
+	ag.plugins.Reload()
+	with := systemPrompt(ag.plugins, false, true)
+	if strings.Contains(without, "notify(") || !strings.Contains(with, "\n- Progress: notify(text)") || len(with)-len(without) != len(promptNotify) {
+		t.Error("it should be there only with a notification plugin")
+	}
+	if strings.Contains(systemPrompt(ag.plugins, false, false), "notify(") {
+		t.Error("a model that writes no plugins has no use for it")
+	}
+	t.Logf("%d characters", len(promptNotify))
+}

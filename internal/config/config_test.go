@@ -137,7 +137,7 @@ func TestTaskSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200}
+	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200, MaxProgressMessages: 10}
 	if !reflect.DeepEqual(cfg.Tasks, want) {
 		t.Errorf("got %+v, want %+v", cfg.Tasks, want)
 	}

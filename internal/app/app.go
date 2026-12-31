@@ -185,6 +185,7 @@ func (a *App) openTools(cfg config.Config) (*workbench, error) {
 	}
 	agent.GuardSecrets(plugins, a.taskOptions(cfg), "")
 	agent.GuardCommands(plugins, a.taskOptions(cfg))
+	agent.SendProgressFromChat(plugins, cfg, a.tasks)
 	return &workbench{sb, plugins}, nil
 }
 

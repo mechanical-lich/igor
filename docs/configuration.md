@@ -75,7 +75,8 @@ for the workspace.
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
     "chat_idle_seconds": 0,
-    "notify": ""
+    "notify": "",
+    "max_progress_messages": 10
   },
   "approved_servers": [],
   "profile": "",
@@ -148,3 +149,4 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `tasks.prompt_timeout_seconds` | How long a background prompt task, or the making of a summary, may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, and summaries until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
 | `tasks.notify` | The [notification plugin](notifications.md) that the outcome of schedules and background tasks is sent through, unless they name another or `none`. Empty by default: nothing is sent. `igor-server` reads it when it starts. |
+| `tasks.max_progress_messages` | How many messages the plugins of one run may send with `notify()` while it goes on. More are dropped, so that a loop cannot flood a channel. `0` allows none. See [Notifications](notifications.md#messages-during-a-long-job). |
