@@ -202,6 +202,9 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		}
 	}
 
+	// Both kinds of change can be there, and each has its own heading.
+	sort.SliceStable(accepted, func(a, b int) bool { return accepted[a].Heading < accepted[b].Heading })
+
 	// Not news, as nothing has happened yet, but the user may be looking here for
 	// what the run should have produced.
 	var held []Entry
@@ -212,8 +215,6 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		}
 	}
 
-	// Both kinds of change can be there, and each has its own heading.
-	sort.SliceStable(accepted, func(a, b int) bool { return accepted[a].Heading < accepted[b].Heading })
 	in.Entries = slices.Concat(ran, background, accepted, held, paused)
 	return in, nil
 }

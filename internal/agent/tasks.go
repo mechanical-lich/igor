@@ -304,7 +304,10 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		case p.timing.Every != "":
 			intro = "igor wants to set up a recurring job, starting one interval from now:"
 		}
-		return pluginQuestion(intro, tool.Name, tool.File, &work, when+summaryLines(&work, moves), p.afterwards())
+		if moves {
+			when += summaryMoves
+		}
+		return pluginQuestion(intro, tool.Name, tool.File, &work, when, p.afterwards())
 	})
 }
 
@@ -397,7 +400,7 @@ func pluginQuestion(intro, name, file string, work *tasks.Work, when, afterwards
   Arguments:  %s
 %s
   Purpose:    %s
-%s`, intro, name, source, work.ArgsText(), when, work.Title, afterwards)
+%s`, intro, name, source, work.ArgsText(), when+summaryLines(work), work.Title, afterwards)
 }
 
 // promptQuestion asks about giving the model a prompt. Unlike a plugin, what

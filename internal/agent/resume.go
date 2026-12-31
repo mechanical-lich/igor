@@ -300,7 +300,7 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string) string {
 	if err == nil {
 		when = t.Store.Show(next)
 	}
-	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, whenLines(sch.Timing, "Next run", when)+summaryLines(&sch.Work, false), keepsRunning)
+	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, whenLines(sch.Timing, "Next run", when), keepsRunning)
 }
 
 // askChanged shows the user what changed. It returns Approve or Restore, or an

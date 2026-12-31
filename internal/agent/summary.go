@@ -53,16 +53,15 @@ func summaryText(work *tasks.Work, profile *config.Target) string {
 
 // summaryLines is the part of a question about a plugin that says so, or "" if
 // there is no summary.
-func summaryLines(work *tasks.Work, moves bool) string {
+func summaryLines(work *tasks.Work) string {
 	if !work.Summarized() {
 		return ""
 	}
-	text := summaryText(work, work.Profile)
-	if moves {
-		text += "\n  NOTE:       that is another model server than this chat uses. What the plugin returns is sent there, with the instruction and the previous summary."
-	}
-	return text
+	return summaryText(work, work.Profile)
 }
+
+// summaryMoves is the warning for a summary that is made on another server.
+const summaryMoves = "\n  NOTE:       the summary is made on another model server than this chat uses. What the plugin returns is sent there, with the instruction and the previous summary."
 
 func summaryServerQuestion(work *tasks.Work) string {
 	return fmt.Sprintf(`igor wants to have the output of a plugin summarized on another model server than this chat uses, with nobody watching:
