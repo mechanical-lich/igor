@@ -11,6 +11,9 @@
 //   - Secrets: a script gets only those the user approved for its plugin, and
 //     a request or file that contains one is refused unless the user allows it
 //     to go there. See secrets.go.
+//   - Commands: a script can run the programs that the user defined in the
+//     config, and no others. This is the one way out of all of the above. See
+//     commands.go.
 package sandbox
 
 import (
@@ -19,6 +22,7 @@ import (
 	"net/http"
 	"os"
 
+	"github.com/mechanical-lich/igor/internal/commands"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/secrets"
 )
@@ -32,6 +36,8 @@ type Sandbox struct {
 	onChange     func(changed string)
 	protected    string // a folder scripts may not change; "" for none
 	secrets      *secrets.Store
+	commands     *commands.Set
+	confirm      func(ctx context.Context, run CommandRun) error
 	pluginLogs   string // the folder for what plugins log; "" if that is off
 }
 
@@ -47,6 +53,7 @@ func New(cfg config.Config) (*Sandbox, error) {
 	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
 	return &Sandbox{
 		secrets:      kept,
+		commands:     cfg.Commands,
 		pluginLogs:   cfg.PluginLogDir(),
 		root:         root,
 		client:       newHTTPClient(cfg.HTTP, kept),
@@ -73,6 +80,7 @@ func (s *Sandbox) Register(r Registrar, ctx func() context.Context) {
 	s.registerFiles(r)
 	s.registerHTTP(r, ctx)
 	s.registerSecrets(r, ctx)
+	s.registerCommands(r, ctx)
 }
 
 // -----------------------------------------------------------------------------

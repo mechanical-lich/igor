@@ -2,7 +2,7 @@
 title: Functions for plugins
 parent: Plugins
 nav_order: 1
-description: Files, HTTP, dates, CSV and images from a plugin.
+description: Files, HTTP, commands, dates, CSV and images from a plugin.
 ---
 
 # Functions for plugins
@@ -19,6 +19,7 @@ description: Files, HTTP, dates, CSV and images from a plugin.
 | `http_get(url)` | Response body; fails unless the status is 2xx |
 | `http_request(method, url, body, headers, secret)` | `{"status", "body", "headers"}`; `body`, `headers` and `secret` are optional. `secret` is the name of one that igor adds to the address; see [Secrets](secrets.md) |
 | `secret(name)` | The value of a secret; see [Secrets](secrets.md) |
+| `command(name [, params])` | What one of your commands writes, as text; fails if the command does. `params` is a map. `name` has to be written out in quotes; see [Commands](commands.md) |
 | `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `bin/igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |
 | `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
 | `now()`, `now("utc")` | The current moment as text, such as `2026-12-24T19:36:03-05:00` |

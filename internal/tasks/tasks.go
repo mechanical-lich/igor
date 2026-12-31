@@ -29,6 +29,7 @@ import (
 	"unicode"
 	"unicode/utf16"
 
+	"github.com/mechanical-lich/igor/internal/commands"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/filelock"
 	"github.com/mechanical-lich/igor/internal/plugin"
@@ -176,6 +177,8 @@ type Task struct {
 	// Fingerprint is, for such a one-off, that of the plugin the user approved.
 	// The task fails instead of running any other version.
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Commands are the user's commands which that uses, as they were defined then.
+	Commands []commands.Approved `json:"commands,omitempty"`
 
 	// Held is why the server left the task waiting when it could have started,
 	// if it did. It stays afterwards, to explain a run that was late.
@@ -240,6 +243,10 @@ type Schedule struct {
 	// file written by hand may leave it out; the server fills it in on the
 	// first run.
 	Fingerprint string `json:"fingerprint,omitempty"`
+	// Commands are the user's commands that the plugin uses, as they were defined
+	// when it was approved. If one is defined otherwise later, the schedule is
+	// paused in the same way.
+	Commands []commands.Approved `json:"commands,omitempty"`
 
 	Runs       int       `json:"runs"`
 	FailedRuns int       `json:"failed_runs"`
@@ -466,7 +473,7 @@ func (s *Store) EnqueueBackground(work Work, max int) (*Task, error) {
 // on schedules, max, because like them it is a promise about the future.
 func (s *Store) AddOnce(work Work, at time.Time, approved plugin.Version, max int) (*Task, error) {
 	return s.enqueue(work, "", func(t *Task) error {
-		t.NotBefore, t.Fingerprint = at, approved.Fingerprint
+		t.NotBefore, t.Fingerprint, t.Commands = at, approved.Fingerprint, approved.Commands
 		if err := s.roomFor(max); err != nil {
 			return err
 		}
@@ -647,7 +654,7 @@ func (s *Store) addSchedule(work Work, timing Timing, approved plugin.Version, m
 	if atOnce {
 		first = now
 	}
-	sch := &Schedule{ID: s.unusedID("s"), Work: work, Timing: timing, NextRun: first, Created: now, Fingerprint: approved.Fingerprint}
+	sch := &Schedule{ID: s.unusedID("s"), Work: work, Timing: timing, NextRun: first, Created: now, Fingerprint: approved.Fingerprint, Commands: approved.Commands}
 	if err := s.KeepApproved(approved); err != nil {
 		return nil, err
 	}
@@ -713,7 +720,7 @@ func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule
 		if seen || sch.Kind == KindPlugin && approved.Fingerprint == sch.Yours() {
 			sch.Accepted = nil
 		}
-		sch.Fingerprint, sch.NextRun = approved.Fingerprint, next
+		sch.Fingerprint, sch.Commands, sch.NextRun = approved.Fingerprint, approved.Commands, next
 		return s.KeepApproved(approved)
 	})
 	s.tidyCopies()

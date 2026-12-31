@@ -1,6 +1,6 @@
 ---
 title: Measuring reliability
-nav_order: 10
+nav_order: 11
 description: Compare models and settings with igor-eval.
 ---
 
@@ -26,7 +26,7 @@ bin/igor-eval -runs 5
 | `-without a,b` | Hide the named built-in tools, to measure what their presence in the tool list costs. Instructions about `query_csv` go with it. |
 | `-out path` | Where results go (default `eval-results/<time>`) |
 | `-profile name` | Model profile to measure, in place of the one the config names |
-| `-config path` | Config file; the model, http, limits, `plugin_mode` and `disabled_tools` settings are used. Point it at different files to compare settings. |
+| `-config path` | Config file; the model, http, limits, `plugin_mode` and `disabled_tools` settings are used, and `commands` is ignored. Point it at different files to compare settings. |
 
 The `Makefile` runs the shipped sets of tasks from source, without building first:
 

@@ -68,6 +68,8 @@ type Tool struct {
 	version Version
 	output  *strings.Builder // collects PRINT output during a call
 	secrets SecretUse
+
+	commands []string
 }
 
 // Schema returns the tool's parameters as a JSON schema object.
@@ -108,6 +110,8 @@ type Registry struct {
 	// reserved holds tool names the host keeps for itself.
 	reserved map[string]bool
 	disabled map[string]bool // built-in tools hidden by Disable
+	// noRunCommand is set if the config turns off the tool for running commands.
+	noRunCommand bool
 
 	callCtx context.Context // context of the call in progress
 	allow   AllowSecrets
@@ -152,8 +156,22 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	return r, r.Disable(cfg.DisabledTools...)
+	if len(cfg.Commands.List()) > 0 {
+		r.Reserve(config.RunCommandTool)
+	}
+	for _, name := range cfg.DisabledTools {
+		if name == config.RunCommandTool { // not a plugin, so there is none to hide
+			r.noRunCommand = true
+		} else if err := r.Disable(name); err != nil {
+			return nil, err
+		}
+	}
+	return r, nil
 }
+
+// MayRunCommands reports whether the model gets the tool that runs commands. If
+// not, plugins can still run them.
+func (r *Registry) MayRunCommands() bool { return !r.noRunCommand && len(r.sb.Commands().List()) > 0 }
 
 // Reload rescans the workspace plugins folder. Unchanged files keep their
 // loaded state; new files, and ones that changed or import something that
@@ -320,7 +338,9 @@ func (t *Tool) Fingerprint() string {
 }
 
 // Version is the code the tool was loaded from.
-func (t *Tool) Version() Version { return Version{t.Fingerprint(), t.version.Scripts} }
+func (t *Tool) Version() Version {
+	return Version{Fingerprint: t.Fingerprint(), Scripts: t.version.Scripts}
+}
 
 // Sandbox is the workspace the registry reads plugins from.
 func (r *Registry) Sandbox() *sandbox.Sandbox { return r.sb }
@@ -383,6 +403,7 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 	}
 	var warnings []basic.Warning
 	warnings, tool.secrets = r.lint(tool.mb, src, libs)
+	tool.commands = commandsNamed(src, libs)
 	for _, w := range warnings {
 		tool.Warnings = append(tool.Warnings, r.sb.Secrets().Blank(quoteSource(w.String(), src, w.Line, w.Column)))
 	}
@@ -541,8 +562,9 @@ func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printe
 		return "", nil, r.blankError(err)
 	}
 
-	ctx, cancel := r.timeout(sandbox.ForPlugin(ctx, tool.Name, tool.secrets.Names))
-	defer cancel()
+	limit := startLimit(ctx, time.Duration(r.limits.ToolTimeoutSeconds)*time.Second)
+	defer limit.stop()
+	ctx = sandbox.ForPlugin(limit, sandbox.Caller{Plugin: tool.Name, Secrets: tool.secrets.Names, Commands: tool.commands, Pause: limit.pause})
 	r.callCtx = ctx
 	defer func() { r.callCtx = context.Background() }()
 

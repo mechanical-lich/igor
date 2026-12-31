@@ -86,6 +86,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 	t := &taskTools{TaskOptions: opts, plugins: a.plugins, noWriting: a.noWriting}
 	ReserveTaskTools(a.plugins)
 	a.AddToSystemPrompt(taskPrompt(!a.noWriting))
+	a.AddToSystemPrompt(commandsTaskPrompt(a.plugins, !a.noWriting))
 
 	idParam := func(what string) map[string]any {
 		return map[string]any{
@@ -294,9 +295,9 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	if err != nil {
 		return "", err
 	}
-	return t.schedule(ctx, work, p, tool.Version(), func(when string) string {
+	return t.schedule(ctx, work, p, t.plugins.WithCommands(tool.Version()), func(when string) string {
 		secrets := secretLines(t.plugins, tool.Secrets())
-		when = secrets + when + secretsNote(secrets, &work)
+		when = secrets + commandLines(t.plugins, tool.Commands()) + when + secretsNote(secrets, &work)
 		intro := "igor wants to set up a recurring job:"
 		switch {
 		case !p.once.IsZero():
@@ -344,7 +345,7 @@ func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, err
 			return "", err
 		}
 	}
-	return t.schedule(ctx, work, p, plugin.Version{}, func(when string) string { return promptQuestion(&work, when, p, moves) })
+	return t.schedule(ctx, work, p, plugin.Version{}, func(when string) string { return promptQuestion(&work, when, p, moves, unattendedCommands(t.plugins)) })
 }
 
 // schedule asks the user to approve a plan, if the config says so, and puts it
@@ -356,6 +357,9 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, appro
 		return "", fmt.Errorf("there are already %d schedules, counting one-offs that have not run yet, and the limit is %d; ask the user which one to cancel", n, t.Limits.MaxSchedules)
 	}
 	if tool, ok := t.plugins.Lookup(work.Plugin); ok && work.Kind == tasks.KindPlugin {
+		if why := t.plugins.Sandbox().Commands().Unusable(tool.Commands()); why != "" {
+			return "", errors.New("the schedule was not created: " + why)
+		}
 		// Asked now, as there will be nobody to ask when it runs.
 		if err := t.plugins.CheckSecrets(ctx, tool); err != nil {
 			return "", fmt.Errorf("the schedule was not created: %w", err)
@@ -415,7 +419,7 @@ func pluginQuestion(intro, name, file string, work *tasks.Work, when, afterwards
 // each run will do cannot be known, so it says what a run is able to do. The
 // prompt is marked off line by line, so that nothing in it can pass for igor's
 // own words.
-func promptQuestion(work *tasks.Work, when string, p plan, moves bool) string {
+func promptQuestion(work *tasks.Work, when string, p plan, moves bool, commands string) string {
 	often, run, use := "again and again", "Each run", "it can look up its own earlier answers, and it uses the model server every time"
 	if !p.once.IsZero() {
 		often, run, use = "later, once", "The run", "and it uses the model server"
@@ -427,10 +431,10 @@ func promptQuestion(work *tasks.Work, when string, p plan, moves bool) string {
 	return fmt.Sprintf(`igor wants to give the model a prompt %s, with nobody watching:
 %s
   Purpose:    %s
-%s starts a new conversation with the model and lets it use igor's tools without asking you: it can change files in the workspace, write and run plugins, and use the network as far as your settings allow. It sees nothing of this chat, %s.
+%s starts a new conversation with the model and lets it use igor's tools without asking you: it can change files in the workspace, write and run plugins,%s and use the network as far as your settings allow. It sees nothing of this chat, %s.
 The whole prompt:
   | %s
-%s`, often, when, work.Title, run, use, strings.ReplaceAll(work.Prompt, "\n", "\n  | "), p.afterwards())
+%s`, often, when, work.Title, run, commands, use, strings.ReplaceAll(work.Prompt, "\n", "\n  | "), p.afterwards())
 }
 
 // withProfile adds a parameter for the model profile to a tool, if there is more

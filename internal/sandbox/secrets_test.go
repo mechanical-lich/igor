@@ -44,7 +44,7 @@ func withSecrets(t *testing.T, edit func(*config.Config), servers ...*httptest.S
 	}
 	t.Cleanup(func() { sb.Close() })
 	f := funcs{}
-	ctx := ForPlugin(context.Background(), "tester", []string{"token", "maps", "anywhere"})
+	ctx := ForPlugin(context.Background(), Caller{Plugin: "tester", Secrets: []string{"token", "maps", "anywhere"}})
 	sb.Register(f, func() context.Context { return ctx })
 	return f, cfg
 }

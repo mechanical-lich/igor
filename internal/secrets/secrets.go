@@ -17,7 +17,6 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
-	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
@@ -25,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"unicode/utf8"
+
+	"github.com/mechanical-lich/igor/internal/paths"
 )
 
 // minLength is the shortest value allowed. Something shorter would turn up in
@@ -218,7 +219,7 @@ var (
 )
 
 func load(path, workspace string) (map[string]entry, error) {
-	if within(workspace, path) {
+	if paths.Within(workspace, path) {
 		return nil, fmt.Errorf("the secrets file %s is inside the workspace %s, where plugins and the model could read it. Move one of them, or change home or workspace in the config", path, workspace)
 	}
 	data, err := os.ReadFile(path)
@@ -352,32 +353,4 @@ func readPlace(text string) (string, bool) {
 		return "", false
 	}
 	return place(host, port), true
-}
-
-// within reports whether a file is in a folder, by any name either goes by.
-// Asking the file system whether two folders are the same one covers symlinks
-// and systems that do not tell upper case from lower.
-func within(folder, file string) bool {
-	root, err := os.Stat(folder)
-	if err != nil {
-		return false // not made yet, so there is nothing in it
-	}
-	real, err := filepath.EvalSymlinks(file)
-	if err != nil {
-		real = file
-	}
-	for _, at := range []string{file, real} {
-		if full, err := filepath.Abs(at); err == nil {
-			at = full
-		}
-		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
-			if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
-				return true
-			}
-			if dir == filepath.Dir(dir) {
-				break
-			}
-		}
-	}
-	return false
 }

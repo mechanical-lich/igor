@@ -55,13 +55,7 @@ func (r *Registry) ReadSecretUse(v Version) SecretUse {
 	if len(v.Scripts) == 0 {
 		return SecretUse{}
 	}
-	text := v.Scripts[0].Text
-	_, libs := gather(text, func(path string) (string, error) {
-		if text, ok := v.Text(path); ok {
-			return text, nil
-		}
-		return "", errors.New("there is no such script")
-	})
+	text, libs := v.Scripts[0].Text, v.libraries()
 	tool := &Tool{output: &strings.Builder{}}
 	mb := r.newInterpreter(tool.output, text, libs)
 	_, use := r.lint(mb, text, libs)
@@ -150,6 +144,7 @@ func definesOwn(name, src string, libs map[string]library) bool {
 
 type scanned struct {
 	secrets   []string // named as secret("x") or as the fifth argument of http_request
+	commands  []string // named as command("x")
 	functions []string // defined here
 }
 
@@ -171,6 +166,9 @@ func scan(src string) (found scanned) {
 		c := &open[len(open)-1]
 		if c.size == 1 && c.only != "" && (c.name == sandbox.SecretFunc && c.arg == 0 || c.name == "http_request" && c.arg == 4) {
 			found.secrets = append(found.secrets, c.only)
+		}
+		if c.size == 1 && c.only != "" && c.name == sandbox.CommandFunc && c.arg == 0 {
+			found.commands = append(found.commands, c.only)
 		}
 		c.arg, c.only, c.size = c.arg+1, "", 0
 	}
@@ -276,7 +274,7 @@ type unlessOwn struct {
 }
 
 func (u unlessOwn) RegisterFunc(name string, f func(args ...any) (any, error)) {
-	if (name == sandbox.SecretFunc || name == sandbox.LogFunc) && definesOwn(name, u.src, u.libs) {
+	if (name == sandbox.SecretFunc || name == sandbox.LogFunc || name == sandbox.CommandFunc) && definesOwn(name, u.src, u.libs) {
 		return
 	}
 	u.Registrar.RegisterFunc(name, f)

@@ -26,6 +26,22 @@ refused. The check is made on the address actually connected to, so it also
 covers redirects and host names that resolve to a private address. Set
 `allow_hosts` to restrict plugins to specific hosts.
 
+## Commands
+
+There is one deliberate way out of the workspace: a [command](commands.md), which is a
+program with its arguments that you define in the config, and that plugins and the
+model can run by name. It is narrow on purpose. Being able to run any program would
+undo everything else on this page, so:
+
+- Only the config file defines commands, and it cannot be inside the workspace then.
+- There is no shell. A script gives a name and values for the parameters you declared,
+  and each value has to be one that you said is accepted.
+- The program gets none of igor's keys, and starts in an empty folder.
+- One marked `confirm` runs only if you say yes, each time.
+
+What the program itself does is not limited. Without a `commands` section there is no way
+out.
+
 ## Runaway scripts
 
 Each tool call is stopped at the timeout or the
@@ -34,7 +50,7 @@ iteration limit, whichever comes first. A script cannot catch either.
 ## What is not sandboxed
 
 igor's own connection to the model is not subject
-to the network rules.
+to the network rules. Nor is anything that a command does.
 
 ## Keys and tokens
 

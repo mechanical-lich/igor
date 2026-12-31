@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -38,6 +39,9 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if err := cfg.OpenCommands(); err != nil {
+		return err
+	}
 	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
 	if err := kept.Err(); err != nil {
 		return err
@@ -54,8 +58,15 @@ func run() error {
 	if !found {
 		say(fmt.Sprintf("no %s found; using defaults", *configPath))
 	}
-	for _, warning := range kept.Warnings() {
+	for _, warning := range append(kept.Warnings(), cfg.CommandWarnings()...) {
 		say("warning: " + warning)
+	}
+	if all := cfg.Commands.List(); len(all) > 0 {
+		names := make([]string, len(all))
+		for i, c := range all {
+			names[i] = c.Name
+		}
+		say("commands in the config: " + strings.Join(names, ", "))
 	}
 	store := tasks.Open(cfg.TaskDir())
 	say(fmt.Sprintf("igor-server started: home %s, %d schedules, %d tasks waiting. Ctrl-C stops it.",

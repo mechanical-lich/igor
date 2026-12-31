@@ -56,4 +56,5 @@ plugins that import it.
 
 - [Functions for plugins](plugin-functions.md): what a script can call.
 - [Secrets](secrets.md): using a key or token in a plugin.
+- [Commands](commands.md): running a program that you have defined.
 - [The sandbox](sandbox.md): what a script can and cannot reach.

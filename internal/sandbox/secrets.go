@@ -20,23 +20,27 @@ const (
 	LogFunc    = "log_write"
 )
 
-// caller is the plugin that is running.
-type caller struct {
-	plugin  string
-	secrets []string // the ones it was approved for
+// Caller is the plugin that is running.
+type Caller struct {
+	Plugin   string
+	Secrets  []string // the ones it was approved for
+	Commands []string // the ones named in its code
+	// Pause stops the clock of its time limit, while the user is asked something,
+	// until what it returns is called. It may be nil.
+	Pause func() (resume func())
 }
 
 type callerKey struct{}
 
-// ForPlugin returns a context for a call to a plugin's run function, with the
-// names of the secrets it may use. Without one, as while a plugin is loaded, a
-// script gets no secrets and cannot log.
-func ForPlugin(ctx context.Context, plugin string, secrets []string) context.Context {
-	return context.WithValue(ctx, callerKey{}, caller{plugin, secrets})
+// ForPlugin returns a context for a call to a plugin's run function. Without one,
+// as while a plugin is loaded, a script gets no secrets, runs no commands and
+// cannot log.
+func ForPlugin(ctx context.Context, c Caller) context.Context {
+	return context.WithValue(ctx, callerKey{}, c)
 }
 
-func callerOf(ctx context.Context) (caller, bool) {
-	c, ok := ctx.Value(callerKey{}).(caller)
+func callerOf(ctx context.Context) (Caller, bool) {
+	c, ok := ctx.Value(callerKey{}).(Caller)
 	return c, ok
 }
 
@@ -50,7 +54,7 @@ func (s *Sandbox) maySecret(ctx context.Context, name string) (secrets.Secret, e
 	if err != nil {
 		return secrets.Secret{}, err
 	}
-	if !slices.Contains(c.secrets, name) {
+	if !slices.Contains(c.Secrets, name) {
 		return secrets.Secret{}, fmt.Errorf("the name of the secret %q has to be written out in the code, as in secret(%q), so that igor can ask the user about it before the plugin runs", name, name)
 	}
 	return about, nil
@@ -128,7 +132,7 @@ func (s *Sandbox) registerSecrets(r Registrar, ctx func() context.Context) {
 		if s.pluginLogs == "" {
 			return false, nil // the user has turned logging off
 		}
-		if err := pluginlog.Append(s.pluginLogs, c.plugin, s.secrets.Blank(text), time.Now()); err != nil {
+		if err := pluginlog.Append(s.pluginLogs, c.Plugin, s.secrets.Blank(text), time.Now()); err != nil {
 			return nil, fmt.Errorf("log_write: %w", err)
 		}
 		return true, nil

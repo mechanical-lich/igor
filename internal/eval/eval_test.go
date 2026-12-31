@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mechanical-lich/igor/internal/commands"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 )
@@ -214,6 +215,24 @@ func TestWithoutHidesAToolAndItsInstructions(t *testing.T) {
 		if strings.Contains(model.prompt, "query_csv") == hidden || slices.Contains(model.tools, "query_csv") == hidden {
 			t.Errorf("without %v: tools %v, prompt %q", without, model.tools, model.prompt)
 		}
+	}
+}
+
+// Commands would change what is measured, and reach outside the run's folder.
+func TestCommandsAreLeftOut(t *testing.T) {
+	cfg := config.Default()
+	cfg.CommandsGiven = commands.Definitions{"disk": {Description: "D.", Run: []string{"echo"}}}
+	if err := cfg.OpenCommands(); err != nil || len(cfg.Commands.List()) != 1 {
+		t.Fatal(err)
+	}
+	model := &watcher{}
+	if _, err := Run(context.Background(), []Task{{Name: "t", Prompt: "p"}}, Options{
+		Config: cfg, OutDir: t.TempDir(), Runs: 1, Timeout: time.Minute, NewModel: func() llm.Client { return model },
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(model.prompt, "Commands") || slices.Contains(model.tools, "run_command") {
+		t.Errorf("tools %v, prompt %q", model.tools, model.prompt)
 	}
 }
 

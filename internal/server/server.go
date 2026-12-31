@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/agent"
+	"github.com/mechanical-lich/igor/internal/commands"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/filelock"
 	"github.com/mechanical-lich/igor/internal/llm"
@@ -794,7 +795,13 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (out out
 	if t.Fingerprint != "" && t.Kind == tasks.KindPlugin {
 		// A one-off has no schedule to pause, so it fails: that is reported to
 		// the user, who can have it set up again.
-		if reason := b.notAsApproved(t.Plugin, t.Fingerprint); reason != "" && b.accepted != nil {
+		reason := b.notAsApproved(t.Plugin, t.Fingerprint)
+		if reason == "" || b.accepted != nil {
+			if wrong := b.commandsWrong(t.Plugin, t.Commands, reason != ""); wrong != "" {
+				return out, errors.New("not run: " + wrong + restartHint + " If it is still wanted, ask igor to schedule it again.")
+			}
+		}
+		if reason != "" && b.accepted != nil {
 			if err := s.acceptOnce(t, b); err != nil {
 				return out, fmt.Errorf("not run: its plugin was changed, and that the new version was accepted could not be recorded: %w", err)
 			}
@@ -825,7 +832,7 @@ func (s *Server) acceptOnce(t *tasks.Task, b *bench) error {
 	look := review.LookAt(s.store, b.sandbox, t.ID, *b.accepted, t.Fingerprint, nil)
 	saved, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
 		t.Accepted = &tasks.Accepted{Yours: t.Fingerprint, At: s.store.Now(), Changes: look.Changes}
-		t.Fingerprint = b.accepted.Fingerprint
+		t.Fingerprint, t.Commands = b.accepted.Fingerprint, b.plugins.WithCommands(*b.accepted).Commands
 		return s.store.KeepApproved(*b.accepted)
 	})
 	if err == nil {
@@ -845,7 +852,7 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			return notRun
 		}
 	}
-	paused, accepted := "", ""
+	paused, accepted, hint := "", "", ""
 	var look *review.Review
 	if b.approved != "" && b.notAsApproved(t.Plugin, b.approved) != "" {
 		if b.accepted != nil {
@@ -870,11 +877,25 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			// Written by hand, by someone who could not be expected to work the
 			// fingerprint out. Hold the schedule to the plugin as it is now.
 			if tool, ok := b.plugins.Lookup(t.Plugin); ok {
-				sch.Fingerprint = tool.Fingerprint()
-				return s.store.KeepApproved(tool.Version())
+				if notRun = s.cfg.Commands.Unusable(tool.Commands()); notRun == "" {
+					v := b.plugins.WithCommands(tool.Version())
+					sch.Fingerprint, sch.Commands = v.Fingerprint, v.Commands
+					return s.store.KeepApproved(v)
+				}
+				notRun, hint = notRun+".", restartHint
 			}
 		}
-		if notRun = b.notAsApproved(t.Plugin, sch.Fingerprint); notRun == "" {
+		if notRun == "" {
+			notRun = b.notAsApproved(t.Plugin, sch.Fingerprint)
+		}
+		if notRun == "" || b.accepted != nil && look != nil {
+			// By this server's config, which is what would run. It may be older than
+			// the one the schedule was approved with, or newer.
+			if wrong := b.commandsWrong(t.Plugin, sch.Commands, notRun != ""); wrong != "" {
+				notRun, hint = wrong, restartHint
+			}
+		}
+		if notRun == "" {
 			// Schedules approved before igor kept copies get theirs now. What is
 			// loaded has the approved fingerprint, so it is what was approved.
 			if tool, ok := b.plugins.Lookup(t.Plugin); ok && !s.store.HasApproved(sch.Fingerprint) {
@@ -884,13 +905,14 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			}
 			return errSkip
 		}
-		if b.accepted != nil && look != nil {
+		if b.accepted != nil && look != nil && hint == "" {
 			// Written down before the run: if it cannot be, there is no run.
 			if err := s.store.KeepApproved(*b.accepted); err != nil {
 				return err
 			}
 			notRun = ""
 			sch.Fingerprint, sch.Changes = b.accepted.Fingerprint, nil
+			sch.Commands = b.plugins.WithCommands(*b.accepted).Commands
 			if sch.Fingerprint == b.yours {
 				sch.Accepted = nil
 				accepted = "its plugin is the version you approved again"
@@ -913,7 +935,7 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 		if t.Held != "" {
 			paused += " The run was held back because " + t.Held + "."
 		}
-		paused += " To see what is different: igor -task " + t.ScheduleID + ". To carry on, resume the schedule."
+		paused += hint + " To see what is different: igor -task " + t.ScheduleID + ". To carry on, resume the schedule."
 		sch.Paused, sch.PausedReason = true, paused
 		return nil
 	})
@@ -952,6 +974,28 @@ func (s *Server) checked(t *tasks.Task, err error, notRun, accepted, paused stri
 		s.sayf("schedule %s paused: %s", t.ScheduleID, tasks.OneLine(paused, 800))
 	}
 	return notRun
+}
+
+// commandsWrong returns what is wrong if a command that a plugin uses is not
+// defined as it was approved, or cannot be used with nobody there. With added, the
+// plugin is a new version that is accepted as it is, and may use others as well.
+func (b *bench) commandsWrong(name string, approved []commands.Approved, added bool) string {
+	tool, ok := b.plugins.Lookup(name)
+	if !ok {
+		return ""
+	}
+	set, used := b.sandbox.Commands(), tool.Commands()
+	if why := set.Unusable(used); why != "" {
+		return why + "."
+	}
+	changed := set.Changed(approved, used, added)
+	switch len(changed) {
+	case 0:
+		return ""
+	case 1:
+		return fmt.Sprintf("the command %s, which its plugin uses, is not defined in the config as it was when the schedule was approved.", changed[0])
+	}
+	return fmt.Sprintf("the commands %s, which its plugin uses, are not defined in the config as they were when the schedule was approved.", strings.Join(changed, ", "))
 }
 
 // notAsApproved returns what is wrong if a plugin is missing or is not the
