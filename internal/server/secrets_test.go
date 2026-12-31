@@ -27,7 +27,7 @@ func secretRig(t *testing.T, edit func(*config.Config)) (*rig, string) {
 			edit(cfg)
 		}
 	})
-	os.WriteFile(r.cfg.SecretsPath(), []byte(`{"token": {"value": "`+key+`", "hosts": ["127.0.0.1"]}}`), 0o600)
+	os.WriteFile(r.cfg.SecretsPath(), []byte(`{"token": {"value": "`+key+`", "hosts": ["`+strings.TrimPrefix(srv.URL, "http://")+`"]}}`), 0o600)
 	code := "function manifest()\nreturn {\"name\": \"issues\", \"description\": \"Count.\"}\nendfunction\nfunction run(args)\nlet r = http_request(\"GET\", \"" + srv.URL + "\", \"\", {\"X-Key\": secret(\"token\")})\nprint r[\"body\"]\nlog_write(\"done with \" + r[\"body\"])\nreturn 1\nendfunction\n"
 	r.write("plugins/issues.bas", code)
 	return r, code

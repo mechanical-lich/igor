@@ -66,8 +66,11 @@ func (s *Sandbox) addToAddress(ctx context.Context, u *url.URL, name string) err
 	if about.Query == "" {
 		return fmt.Errorf("the secret %s is not one that goes in the address, as it has no \"query\" in secrets.json. Use secret(%q) in a header instead", name, name)
 	}
-	if !about.Allows(u.Hostname()) {
-		return fmt.Errorf("refused, because the secret %s may not be sent to %s. It may be sent to: %s. Only the user can change that", name, u.Hostname(), about.SentTo())
+	if len(about.Hosts) == 0 {
+		return fmt.Errorf("the secret %s has no list of hosts. igor adds a secret to an address only if the user has listed where it may go, under \"hosts\" in secrets.json", name)
+	}
+	if !about.Allows(u) {
+		return fmt.Errorf("refused, because the secret %s may not be sent to %s. It may be sent to: %s. Only the user can change that", name, secrets.Place(u), about.SentTo())
 	}
 	if u.Query().Has(about.Query) {
 		return fmt.Errorf("the address already has the parameter %s, which igor adds itself for the secret %s; leave it out", about.Query, name)

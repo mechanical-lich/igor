@@ -160,7 +160,7 @@ func checkCarried(cfg config.HTTP, u *url.URL, found secrets.Found) error {
 	if found.None() {
 		return nil
 	}
-	if err := found.CheckHost(u.Hostname()); err != nil {
+	if err := found.CheckHost(u); err != nil {
 		return err
 	}
 	if u.Scheme != "https" && !cfg.AllowPrivate {

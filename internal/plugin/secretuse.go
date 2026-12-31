@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"unicode"
@@ -85,14 +86,28 @@ func (r *Registry) lint(mb *basic.MechBasic, src string, libs map[string]library
 	mb.SetSensitiveValues(basic.SensitiveValues{})
 	others, _ := mb.Lint(src)
 	mb.SetSensitiveValues(sensitive)
-	for _, w := range all {
+	for n, w := range all {
 		if i := slices.Index(others, w); i >= 0 {
 			others = slices.Delete(others, i, i+1)
 			continue
 		}
+		w.Message = orWorkedOut(w.Message)
+		all[n] = w
 		use.Warnings = append(use.Warnings, w.String())
 	}
 	return all, use
+}
+
+var aboutValueRE = regexp.MustCompile(`^the values? from (.+?) (?:is|are) (returned|printed|passed|used)\b`)
+
+// orWorkedOut makes a warning about a secret say that it need not be the secret as
+// it is. A model that returned only its length took "the value is returned" for a
+// false alarm, and told the user so.
+func orWorkedOut(warning string) string {
+	if better := aboutValueRE.ReplaceAllString(warning, "$1, or something worked out from it, is $2"); better != warning {
+		return better
+	}
+	return "about a secret, or something worked out from it: " + warning
 }
 
 // sensitive tells the interpreter's lint what to follow and where it may go.

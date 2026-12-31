@@ -13,6 +13,14 @@ import (
 
 const key = `s3cr/t+Va"lue&42`
 
+func at(address string) *url.URL {
+	u, err := url.Parse(address)
+	if err != nil {
+		panic(err)
+	}
+	return u
+}
+
 func write(t *testing.T, path, text string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
@@ -59,8 +67,8 @@ func TestLoad(t *testing.T) {
 	if _, err := s.Get("gihub"); err == nil || !strings.Contains(err.Error(), "github, maps, unset") {
 		t.Errorf("an unknown name should list those there are: %v", err)
 	}
-	if all[2].Allows("anywhere.com") || !strings.Contains(all[2].SentTo(), "nowhere") {
-		t.Error("with no hosts it may go nowhere")
+	if !all[2].Allows(at("https://anywhere.com:99")) || all[2].SentTo() != "any host" {
+		t.Error("with no hosts it may go anywhere")
 	}
 }
 
@@ -84,10 +92,10 @@ func TestRejections(t *testing.T) {
 		`{"a": {}}`:                                                        "either",
 		`{"a": {"value": "12345678", "env": "X"}}`:                         "either",
 		`{"a": {"value": "12345678", "host": ["x.com"]}}`:                  "unknown field",
-		`{"a": {"value": "12345678", "hosts": ["https://x.com"]}}`:         "only a host name",
-		`{"a": {"value": "12345678", "hosts": ["x.com:80"]}}`:              "only a host name",
-		`{"a": {"value": "12345678", "hosts": ["*.x.com"]}}`:               "only a host name",
-		`{"a": {"value": "12345678", "hosts": [""]}}`:                      "only a host name",
+		`{"a": {"value": "12345678", "hosts": ["https://x.com"]}}`:         "has to be a host name",
+		`{"a": {"value": "12345678", "hosts": ["x.com:0"]}}`:               "has to be a host name",
+		`{"a": {"value": "12345678", "hosts": ["*.x.com"]}}`:               "has to be a host name",
+		`{"a": {"value": "12345678", "hosts": [""]}}`:                      "has to be a host name",
 		`{"a": {"value": "12345678", "hosts": ["x.com"], "query": "a&b"}}`: "query parameter",
 		`{"a": `: "unexpected EOF",
 		`{} {}`:  "after the end",
@@ -143,7 +151,7 @@ func TestReadAgainWhenChanged(t *testing.T) {
 	if got := s.Blank("old-value-1 new-value-1"); got != "[secret a] [secret a]" {
 		t.Errorf("got %q", got)
 	}
-	if found := s.Find("old-value-1"); found.CheckHost("y.com") != nil || found.CheckHost("x.com") == nil {
+	if found := s.Find("old-value-1"); found.CheckHost(at("https://y.com")) != nil || found.CheckHost(at("https://x.com")) == nil {
 		t.Error("the hosts there are now count")
 	}
 
@@ -154,11 +162,14 @@ func TestReadAgainWhenChanged(t *testing.T) {
 	if s.Blank("new-value-1") != "[secret a]" {
 		t.Error("blanking should go on")
 	}
+	if s.Find("new-value-1").CheckHost(at("https://y.com")) == nil {
+		t.Error("with a mistake in the file nothing says where it may go")
+	}
 	os.Remove(path)
 	if s.Err() != nil || len(s.List()) != 0 {
 		t.Error("a file that is gone is no secrets")
 	}
-	if s.Blank("new-value-1") != "[secret a]" || s.Find("new-value-1").CheckHost("y.com") == nil {
+	if s.Blank("new-value-1") != "[secret a]" || s.Find("new-value-1").CheckHost(at("https://y.com")) == nil {
 		t.Error("a value that was read stays one")
 	}
 }
@@ -183,7 +194,7 @@ func TestForms(t *testing.T) {
 			t.Errorf("%s: got %q", name, got)
 		}
 		found := s.Find("x" + text + "x")
-		if found.None() || found.CheckHost("OK.com.") != nil || found.CheckHost("evil.com") == nil || found.Names() != "k" {
+		if found.None() || found.CheckHost(at("https://OK.com.")) != nil || found.CheckHost(at("https://evil.com")) == nil || found.Names() != "k" {
 			t.Errorf("%s: found %+v", name, found)
 		}
 	}
@@ -207,7 +218,60 @@ func TestForms(t *testing.T) {
 func TestOneKeyUnderTwoNames(t *testing.T) {
 	s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["a.com"]}, "b": {"value": "12345678", "hosts": ["b.com"], "query": "k"}}`)
 	found := s.Find("12345678")
-	if found.CheckHost("a.com") != nil || found.CheckHost("b.com") != nil || found.CheckHost("c.com") == nil {
+	if found.CheckHost(at("https://a.com")) != nil || found.CheckHost(at("https://b.com")) != nil || found.CheckHost(at("https://c.com")) == nil {
 		t.Error("it may go where either of them may")
+	}
+}
+
+func TestHostsAndPorts(t *testing.T) {
+	for entry, c := range map[string]struct{ yes, no string }{
+		"x.com":           {"https://x.com https://x.com:443 http://x.com http://X.com.:80", "https://x.com:80 http://x.com:443 https://x.com:8443 https://y.x.com"},
+		"X.com.:8443":     {"https://x.com:8443 http://x.com:8443", "https://x.com https://x.com:844"},
+		"x.com:443":       {"https://x.com https://x.com:443", "https://x.com:8443 http://x.com"},
+		"127.0.0.1:8791":  {"http://127.0.0.1:8791", "http://127.0.0.1:8792 http://127.0.0.1 http://localhost:8791"},
+		"::1":             {"http://[::1] https://[0:0::1]:443", "http://[::1]:8080"},
+		"[::1]":           {"http://[::1]", "http://[::1]:8080"},
+		"[0:0:0::1]:8080": {"http://[::1]:8080", "http://[::1] http://[::2]:8080"},
+	} {
+		s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["`+entry+`"]}}`)
+		if s.Err() != nil {
+			t.Errorf("%s: %v", entry, s.Err())
+			continue
+		}
+		found := s.Find("12345678")
+		for _, address := range strings.Fields(c.yes) {
+			if err := found.CheckHost(at(address)); err != nil {
+				t.Errorf("%s should allow %s: %v", entry, address, err)
+			}
+		}
+		for _, address := range strings.Fields(c.no) {
+			if found.CheckHost(at(address)) == nil {
+				t.Errorf("%s should not allow %s", entry, address)
+			}
+		}
+	}
+	for _, bad := range []string{"x.com:", "x.com:http", "x.com:65536", ":443", "[x.com]:443", "[127.0.0.1]:80", "[::1", "::1]:80", "a:b:c", "x.com:80/path", "."} {
+		if s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["`+bad+`"]}}`); s.Err() == nil {
+			t.Errorf("%q was accepted as %v", bad, s.List()[0].Hosts)
+		}
+	}
+	s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["x.com", "x.com:8443"]}}`)
+	if err := s.Find("12345678").CheckHost(at("https://x.com:9000")); err == nil || !strings.Contains(err.Error(), "may not be sent to x.com:9000. It may be sent to: x.com, x.com:8443.") {
+		t.Errorf("the error should have the ports: %v", err)
+	}
+}
+
+func TestNoHostsIsAnyHost(t *testing.T) {
+	s, path := open(t, `{"a": {"value": "12345678"}, "b": {"value": "abcdefgh", "hosts": [], "query": "k"}}`)
+	if s.Find("12345678 abcdefgh").CheckHost(at("http://anywhere.com:81")) != nil {
+		t.Error("it may be sent anywhere")
+	}
+	if w := s.Warnings(); len(w) != 1 || !strings.Contains(w[0], `"b"`) {
+		t.Errorf("the one with query needs a list: %q", w)
+	}
+	// One that the user has taken out is another matter.
+	write(t, path, `{"b": {"value": "abcdefgh"}}`)
+	if s.Find("12345678").CheckHost(at("https://anywhere.com")) == nil {
+		t.Error("a secret that was removed may go nowhere")
 	}
 }

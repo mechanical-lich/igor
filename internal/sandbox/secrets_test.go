@@ -18,8 +18,8 @@ import (
 const key = "s3cr/t+Value42"
 
 // withSecrets is a sandbox whose functions are called by a plugin that may use
-// the secrets token and maps, both allowed to go to 127.0.0.1.
-func withSecrets(t *testing.T, edit func(*config.Config)) (funcs, config.Config) {
+// the secrets token and maps, both allowed to go to these servers.
+func withSecrets(t *testing.T, edit func(*config.Config), servers ...*httptest.Server) (funcs, config.Config) {
 	t.Helper()
 	cfg := config.Default()
 	cfg.Home = t.TempDir()
@@ -29,10 +29,14 @@ func withSecrets(t *testing.T, edit func(*config.Config)) (funcs, config.Config)
 	if edit != nil {
 		edit(&cfg)
 	}
+	hosts := `"example.com", "192.0.2.1"`
+	for _, srv := range servers {
+		hosts += `, "` + strings.TrimPrefix(srv.URL, "http://") + `"`
+	}
 	os.WriteFile(cfg.SecretsPath(), []byte(`{
-		"token": {"value": "`+key+`", "hosts": ["127.0.0.1", "example.com", "192.0.2.1"]},
-		"maps": {"value": "maps/key&1", "hosts": ["127.0.0.1"], "query": "k"},
-		"homeless": {"value": "goes-nowhere"},
+		"token": {"value": "`+key+`", "hosts": [`+hosts+`]},
+		"maps": {"value": "maps/key&1", "hosts": [`+hosts+`], "query": "k"},
+		"anywhere": {"value": "goes-anywhere", "query": "k"},
 		"other": {"value": "not-approved"}}`), 0o600)
 	sb, err := New(cfg)
 	if err != nil {
@@ -40,7 +44,7 @@ func withSecrets(t *testing.T, edit func(*config.Config)) (funcs, config.Config)
 	}
 	t.Cleanup(func() { sb.Close() })
 	f := funcs{}
-	ctx := ForPlugin(context.Background(), "tester", []string{"token", "maps", "homeless"})
+	ctx := ForPlugin(context.Background(), "tester", []string{"token", "maps", "anywhere"})
 	sb.Register(f, func() context.Context { return ctx })
 	return f, cfg
 }
@@ -60,7 +64,7 @@ func TestSecretFunction(t *testing.T) {
 	_, err := f["secret"]("other")
 	refused(t, "a name that was not listed", err, "written out in the code")
 	_, err = f["secret"]("nosuch")
-	refused(t, "an unknown name", err, "homeless, maps, other, token")
+	refused(t, "an unknown name", err, "anywhere, maps, other, token")
 	_, err = f["secret"]()
 	refused(t, "no name", err, "expects 1 argument")
 
@@ -80,7 +84,7 @@ func TestRequestsWithSecrets(t *testing.T) {
 	hits := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++; got = r }))
 	defer srv.Close()
-	f, _ := withSecrets(t, nil)
+	f, _ := withSecrets(t, nil, srv)
 	request := f["http_request"]
 
 	if _, err := request("GET", srv.URL, "", map[string]any{"Authorization": "Bearer " + key}); err != nil || got.Header.Get("Authorization") != "Bearer "+key {
@@ -108,10 +112,16 @@ func TestRequestsWithSecrets(t *testing.T) {
 	}
 	_, err := f["http_get"](local(srv) + "/?x=" + url.QueryEscape(key))
 	refused(t, "http_get", err, "may not be sent to localhost")
-	_, err = request("GET", srv.URL, "", map[string]any{"X": "goes-nowhere"})
-	refused(t, "a secret with no hosts", err, "nowhere")
+	// Another port is another service.
+	second := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer second.Close()
+	_, err = request("GET", second.URL, "", map[string]any{"X-Key": key})
+	refused(t, "another port", err, "may not be sent to "+strings.TrimPrefix(second.URL, "http://"))
 	if hits != 0 {
 		t.Errorf("%d of the refused requests were sent", hits)
+	}
+	if _, err := request("GET", second.URL, "", map[string]any{"X-Key": "goes-anywhere"}); err != nil || hits != 1 {
+		t.Errorf("a secret with no hosts may go to any: %v", err)
 	}
 }
 
@@ -119,7 +129,7 @@ func TestFifthArgument(t *testing.T) {
 	var got string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got = r.URL.RawQuery }))
 	defer srv.Close()
-	f, _ := withSecrets(t, nil)
+	f, _ := withSecrets(t, nil, srv)
 	request := f["http_request"]
 
 	if _, err := request("GET", srv.URL+"/?z=1&a=2", nil, nil, "maps"); err != nil || got != "z=1&a=2&k=maps%2Fkey%261" {
@@ -130,6 +140,8 @@ func TestFifthArgument(t *testing.T) {
 	}
 	_, err := request("GET", srv.URL, "", nil, "token")
 	refused(t, "a secret for headers", err, "not one that goes in the address")
+	_, err = request("GET", srv.URL, "", nil, "anywhere")
+	refused(t, "no list of hosts", err, "has no list of hosts")
 	_, err = request("GET", srv.URL+"?k=1", "", nil, "maps")
 	refused(t, "the parameter twice", err, "already has the parameter k")
 	_, err = request("GET", srv.URL, "", nil, "other")
@@ -145,15 +157,20 @@ func TestRedirectsWithSecrets(t *testing.T) {
 	to := ""
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, to, http.StatusTemporaryRedirect) }))
 	defer srv.Close()
-	f, _ := withSecrets(t, nil)
+	f, _ := withSecrets(t, nil, srv, target)
 	carrying := []any{"POST", srv.URL, "", map[string]any{"X-Key": key}}
 
 	to = target.URL
 	if _, err := f["http_request"](carrying...); err != nil || hits != 1 {
 		t.Errorf("to a host on the list: %v", err)
 	}
-	to = local(target)
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
+	defer other.Close()
+	to = other.URL
 	_, err := f["http_request"](carrying...)
+	refused(t, "another port", err, "may not be sent to "+strings.TrimPrefix(other.URL, "http://"))
+	to = local(target)
+	_, err = f["http_request"](carrying...)
 	refused(t, "off the list", err, "may not be sent to localhost")
 	_, err = f["http_request"]("GET", srv.URL, "", nil, "maps")
 	refused(t, "off the list, from the fifth argument", err, "may not be sent to localhost")
@@ -178,6 +195,8 @@ func TestSecretsNeedHTTPS(t *testing.T) {
 	f, _ = withSecrets(t, nil)
 	_, err = f["http_request"]("GET", "http://192.0.2.1", "", map[string]any{"X": key})
 	refused(t, "plain http to a public address", err, "over plain http to 192.0.2.1")
+	_, err = f["http_request"]("GET", "http://192.0.2.2", "", map[string]any{"X": "goes-anywhere"})
+	refused(t, "the same with no list of hosts", err, "over plain http to 192.0.2.2")
 }
 
 func TestSecretsAreNotWritten(t *testing.T) {

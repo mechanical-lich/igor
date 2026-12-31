@@ -36,7 +36,7 @@ func keyApp(t *testing.T, steps ...any) (*App, *user, string) {
 	t.Cleanup(srv.Close)
 	a.cfg.HTTP.AllowPrivate = true
 	os.MkdirAll(a.cfg.Home, 0o700)
-	os.WriteFile(a.cfg.SecretsPath(), []byte(`{"token": {"description": "For the issue tracker", "value": "`+key+`", "hosts": ["127.0.0.1"]}}`), 0o600)
+	os.WriteFile(a.cfg.SecretsPath(), []byte(`{"token": {"description": "For the issue tracker", "value": "`+key+`", "hosts": ["`+strings.TrimPrefix(srv.URL, "http://")+`"]}}`), 0o600)
 	u := &user{}
 	a.SetApprover(u)
 	code := strings.Replace(keyPlugin, "URL", srv.URL, 1)
@@ -64,7 +64,7 @@ func TestApprovingASecret(t *testing.T) {
 	if !strings.Contains(events[1], "the user was asked and did not approve it") || len(u.asked) != 1 {
 		t.Errorf("refused: %q", events)
 	}
-	for _, want := range []string{"The plugin issues wants to use a secret", "token: For the issue tracker", "may be sent to: 127.0.0.1", "plugins/issues.bas", "Answer show"} {
+	for _, want := range []string{"The plugin issues wants to use a secret", "token: For the issue tracker", "may be sent to: 127.0.0.1:", "plugins/issues.bas", "Answer show"} {
 		if !strings.Contains(u.asked[0], want) {
 			t.Errorf("the question lacks %q:\n%s", want, u.asked[0])
 		}
@@ -91,7 +91,7 @@ func TestApprovingASecret(t *testing.T) {
 	if !strings.HasSuffix(events[1], " [secret token]") || len(u.asked) != 2 {
 		t.Fatalf("changed: %q, asked %q", events, u.asked)
 	}
-	for _, want := range []string{"WARNING: it looks as if this plugin lets the value be read", `secret("token") on line 6 is returned by run`, "You approved another version of it on"} {
+	for _, want := range []string{"WARNING: it looks as if this plugin lets a secret, or something worked out from it, be read", `secret("token") on line 6, or something worked out from it, is returned by run`, "You approved another version of it on"} {
 		if !strings.Contains(u.asked[0], want) {
 			t.Errorf("the question lacks %q:\n%s", want, u.asked[0])
 		}
@@ -215,7 +215,7 @@ func TestSchedulingAPluginThatUsesASecret(t *testing.T) {
 	u.next(Approve)
 	u.yes = true
 	run(t, s, "two")
-	if len(u.asked) != 2 || !strings.Contains(u.asked[1], "Uses secret: token (For the issue tracker), which may be sent to: 127.0.0.1\n  How often:") || len(a.tasks.Schedules()) != 1 {
+	if len(u.asked) != 2 || !strings.Contains(u.asked[1], "Uses secret: token (For the issue tracker), which may be sent to: 127.0.0.1:") || !strings.Contains(u.asked[1], "\n  How often:") || len(a.tasks.Schedules()) != 1 {
 		t.Errorf("asked %q", u.asked)
 	}
 }
@@ -249,6 +249,15 @@ func TestResumingAChangedPluginAsksAboutItsSecret(t *testing.T) {
 	}
 	u.next(Approve, Approve)
 	if _, err := a.ResumeSchedule(context.Background(), id); err != nil || len(u.asked) != 2 || !strings.Contains(u.asked[0], "Uses secret: token") {
+		t.Errorf("%v, asked %q", err, u.asked)
+	}
+}
+
+func TestAskingAboutASecretForAnyHost(t *testing.T) {
+	a, u, _ := keyApp(t)
+	os.WriteFile(a.cfg.SecretsPath(), []byte(`{"token": {"value": "`+key+`"}}`), 0o600)
+	u.next(Approve)
+	if _, err := a.ApproveSecrets(context.Background(), "issues"); err != nil || !strings.Contains(u.asked[0], "  token\n    may be sent to: any host\n") {
 		t.Errorf("%v, asked %q", err, u.asked)
 	}
 }

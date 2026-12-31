@@ -52,7 +52,7 @@ func withSecrets(t *testing.T, secrets string) *secretRig {
 }
 
 const twoSecrets = `{
-	"token": {"value": "s3cr/t+Value\"42", "hosts": ["127.0.0.1"]},
+	"token": {"value": "s3cr/t+Value\"42", "hosts": []},
 	"maps": {"value": "maps-key-1", "hosts": ["127.0.0.1"], "query": "k"}}`
 
 func (r *secretRig) put(path, text string) {
@@ -195,8 +195,11 @@ return r["body"]`
 		"log":     `log_write(secret("token"))`,
 	} {
 		tool := r.plugin("let q = args[\"a\"] / 2\n" + body)
-		if use := tool.Secrets(); len(use.Warnings) != 1 || !strings.Contains(use.Warnings[0], `secret("token")`) {
+		if use := tool.Secrets(); len(use.Warnings) != 1 || !strings.Contains(use.Warnings[0], `secret("token") on line 6, or something worked out from it, is `) {
 			t.Errorf("%s: %q", what, use.Warnings)
+		}
+		if use := tool.Secrets(); len(use.Warnings) == 1 && !strings.Contains(strings.Join(tool.Warnings, "\n"), use.Warnings[0]) {
+			t.Errorf("%s: the model is told something else: %q", what, tool.Warnings)
 		}
 		// With the other warnings, for the model.
 		if len(r.NewWarnings()["p.bas"]) != 2 {
@@ -301,5 +304,20 @@ endfunction
 	r.plugin(`return secret("a")`)
 	if _, err := r.Call(context.Background(), "p", ""); err == nil || !strings.Contains(err.Error(), "nor any other") {
 		t.Errorf("with no secrets file: %v", err)
+	}
+}
+
+func TestWarningsCoverWhatIsWorkedOut(t *testing.T) {
+	r := withSecrets(t, twoSecrets)
+	use := r.plugin("let k = secret(\"token\")\nreturn asc(k) + asc(mid(k, 2, 1))").Secrets()
+	if len(use.Warnings) != 1 || !strings.Contains(use.Warnings[0], `secret("token") on line 5, or something worked out from it, is returned by run; it should only be passed`) {
+		t.Errorf("got %q", use.Warnings)
+	}
+	use = r.plugin("return secret(\"token\") + secret(\"maps\")").Secrets()
+	if len(use.Warnings) != 1 || !strings.Contains(use.Warnings[0], `secret("maps") on line 5, or something worked out from it, is returned`) {
+		t.Errorf("two of them: %q", use.Warnings)
+	}
+	if got := orWorkedOut("worded in another way"); !strings.Contains(got, "or something worked out from it") {
+		t.Errorf("got %q", got)
 	}
 }

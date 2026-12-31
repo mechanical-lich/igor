@@ -121,7 +121,7 @@ func (g *secretGuard) question(name string, v plugin.Version, use plugin.SecretU
 		b.WriteString("\n    may be sent to: " + tasks.OneLine(s.SentTo(), 1000) + "\n")
 	}
 	if len(use.Warnings) > 0 {
-		b.WriteString("\nWARNING: it looks as if this plugin lets the value be read, by the model or by others:\n")
+		b.WriteString("\nWARNING: it looks as if this plugin lets a secret, or something worked out from it, be read by the model or by others:\n")
 		for _, w := range use.Warnings {
 			b.WriteString("  - " + tasks.OneLine(w, 600) + "\n")
 		}

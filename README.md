@@ -683,8 +683,8 @@ The name may have letters, digits and `_`. For each secret:
 | `description` | What it is for. You and the model see this. |
 | `value` | The secret itself, at least 8 characters. |
 | `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
-| `hosts` | The hosts it may be sent to: names only, such as `api.github.com`. Left out or empty, it may not be sent anywhere. |
-| `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. |
+| `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
+| `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. It needs `hosts` as well. |
 
 igor does not start if there is a mistake in the file, or if the file is inside the
 workspace. It warns you if other users of the computer can read it. A change to the
@@ -723,13 +723,16 @@ are four things around it:
    `show` to see the code first, and anything else to refuse. The answer counts for
    exactly this code: if the plugin, or a script it imports, is changed, you are asked
    again, and `show` begins with what is different.
-2. **It goes only to its hosts.** A request with the value in its address, headers or
-   body is not sent to a host that is not on the list, nor is a redirect to one
-   followed. The address has to be `https`, except for a private address if
+2. **It goes only to its hosts,** if you list them. A request with the value in its
+   address, headers or body is not sent to a host or port that is not on the list,
+   nor is a redirect to one followed. Without a list it may go to any host, the
+   question to you says so, and your approval is all that decides where it goes. With
+   or without a list, the address has to be `https`, except for a private address if
    `http.allow_private` is on.
 3. **A check of the code.** When a plugin is written, igor looks for places where the
-   value could be read, such as a `print` or a `return`. The model is told, and the
-   question to you has a warning.
+   value, or something worked out from it such as its length, could be read: a
+   `print` or a `return`, for example. The model is told, and the question to you has a
+   warning.
 4. **Blanking.** Wherever text leaves a plugin, the value is replaced with
    `[secret github]`: in its result, what it prints, its errors and its log. Chats,
    session logs and the records of tasks are made from that. `file_write` and
@@ -755,6 +758,8 @@ delete its entry there.
 
 **What this does not do:**
 
+- A secret with no `hosts` can be sent anywhere by a plugin you approved, and a
+  redirect can take it to another host. List the hosts wherever you know them.
 - A plugin you approved can still misuse a key on the key's own hosts, for example to
   delete something. Give igor keys that can do no more than they need to.
 - Blanking and the host check look for the exact text, and for it in base64,

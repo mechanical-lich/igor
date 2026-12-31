@@ -112,8 +112,10 @@ func (s *Store) BlankAll(value any) any {
 type Found struct{ secrets []foundSecret }
 
 type foundSecret struct {
-	name  string
-	hosts Secret // of every secret with this value together
+	name string
+	// from are the secrets there are now with this value. There are none if the
+	// user has removed it, and then it may not be sent anywhere.
+	from []Secret
 }
 
 // Find looks for secrets in some texts.
@@ -132,12 +134,10 @@ func (s *Store) Find(texts ...string) Found {
 		// The same key may be listed twice, for a service that takes it in the
 		// header in one place and in the address in another.
 		for _, k := range s.known {
-			if k.value == f.value {
-				one.hosts.Hosts = append(one.hosts.Hosts, s.entries[k.name].Hosts...)
+			if e, ok := s.entries[k.name]; ok && k.value == f.value {
+				one.from = append(one.from, e.Secret)
 			}
 		}
-		slices.Sort(one.hosts.Hosts)
-		one.hosts.Hosts = slices.Compact(one.hosts.Hosts)
 		found.secrets = append(found.secrets, one)
 	}
 	return found
@@ -155,13 +155,23 @@ func (f Found) Names() string {
 	return strings.Join(names, ", ")
 }
 
-// CheckHost returns an error if any of them may not be sent to a host.
-func (f Found) CheckHost(host string) error {
+// CheckHost returns an error if any of them may not be sent to the host and port
+// of an address.
+func (f Found) CheckHost(u *url.URL) error {
 	for _, s := range f.secrets {
-		if !s.hosts.Allows(host) {
-			return fmt.Errorf("refused, because the request contains the secret %s, which may not be sent to %s. It may be sent to: %s. Only the user can change that",
-				s.name, normalHost(host), s.hosts.SentTo())
+		if slices.ContainsFunc(s.from, func(one Secret) bool { return one.Allows(u) }) {
+			continue
 		}
+		if len(s.from) == 0 {
+			return fmt.Errorf("refused, because the request contains the secret %s, which is not in the user's secrets.json now", s.name)
+		}
+		var places []string
+		for _, one := range s.from {
+			places = append(places, one.Hosts...)
+		}
+		slices.Sort(places)
+		return fmt.Errorf("refused, because the request contains the secret %s, which may not be sent to %s. It may be sent to: %s. Only the user can change that",
+			s.name, Place(u), strings.Join(slices.Compact(places), ", "))
 	}
 	return nil
 }

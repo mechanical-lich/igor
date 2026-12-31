@@ -13,12 +13,15 @@ import (
 	"fmt"
 	"io/fs"
 	"maps"
+	"net"
 	"net/netip"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -31,21 +34,29 @@ const minLength = 8
 // Secret is what may be known about one: everything but its value.
 type Secret struct {
 	Name, Description string
-	// Hosts are the host names the value may be sent to, in lower case. With
-	// none it may not be sent anywhere.
+	// Hosts are where the value may be sent: host names in lower case, with a port
+	// if it is not the usual one. With none it may be sent to any host, and the
+	// user's approval of the plugin is what guards it.
 	Hosts []string
 	// Query is the query parameter that igor puts the value in, for a service
 	// that takes its key in the address. It is empty for the others.
 	Query string
 }
 
-// Allows reports whether the value may be sent to a host.
-func (s *Secret) Allows(host string) bool { return slices.Contains(s.Hosts, normalHost(host)) }
+// Allows reports whether the value may be sent to the host and port of an
+// address. A host listed without a port allows only the usual one.
+func (s *Secret) Allows(u *url.URL) bool {
+	port := u.Port()
+	if port == "" {
+		port = usualPorts[u.Scheme]
+	}
+	return len(s.Hosts) == 0 || slices.Contains(s.Hosts, Place(u)) || slices.Contains(s.Hosts, place(u.Hostname(), port))
+}
 
 // SentTo says in words where the value may go.
 func (s *Secret) SentTo() string {
 	if len(s.Hosts) == 0 {
-		return "nowhere, as its hosts list is empty"
+		return "any host"
 	}
 	return strings.Join(s.Hosts, ", ")
 }
@@ -105,8 +116,12 @@ func (s *Store) Warnings() []string {
 		out = append(out, fmt.Sprintf("other users of this computer can read your secrets. To stop that, run: chmod 600 %q", s.path))
 	}
 	for _, name := range slices.Sorted(maps.Keys(s.entries)) {
-		if p := s.entries[name].problem; p != nil {
-			out = append(out, p.Error())
+		e := s.entries[name]
+		if e.problem != nil {
+			out = append(out, e.problem.Error())
+		}
+		if e.Query != "" && len(e.Hosts) == 0 {
+			out = append(out, fmt.Sprintf(`igor does not add the secret %q to an address until it has a list of hosts in secrets.json, although it has "query"`, name))
 		}
 	}
 	return out
@@ -251,9 +266,9 @@ func load(path, workspace string) (map[string]entry, error) {
 			return nil, wrong(`has a "query" that is not the name of a query parameter: %q`, w.Query)
 		}
 		for _, host := range w.Hosts {
-			plain := normalHost(host)
-			if _, err := netip.ParseAddr(plain); plain == "" || err != nil && strings.ContainsAny(plain, "/:*?#@ \t") {
-				return nil, wrong("has %q in hosts, which has to be only a host name, such as api.example.com, with no https://, port, path or *", host)
+			plain, ok := readPlace(host)
+			if !ok {
+				return nil, wrong("has %q in hosts, which has to be a host name, such as api.example.com, or one with a port, such as api.example.com:8443, with no https://, path or *", host)
 			}
 			if !slices.Contains(e.Hosts, plain) {
 				e.Hosts = append(e.Hosts, plain)
@@ -264,8 +279,63 @@ func load(path, workspace string) (map[string]entry, error) {
 	return entries, nil
 }
 
-func normalHost(host string) string {
-	return strings.ToLower(strings.TrimSuffix(strings.TrimSpace(host), "."))
+// usualPorts are the ones that need not be written.
+var usualPorts = map[string]string{"https": "443", "http": "80"}
+
+// Place is the host of an address as it is written in a list of hosts: with its
+// port, unless that is the usual one for the address.
+func Place(u *url.URL) string {
+	port := u.Port()
+	if port == usualPorts[u.Scheme] {
+		port = ""
+	}
+	return place(u.Hostname(), port)
+}
+
+func place(host, port string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String() // an IPv6 address can be written in several ways
+	}
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// readPlace reads an entry of a list of hosts: a name or an IP address, which may
+// have a port after it. An IPv6 address has to be in brackets then.
+func readPlace(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	host, port := text, ""
+	if _, err := netip.ParseAddr(text); err != nil {
+		inner, bracketed := strings.CutPrefix(text, "[")
+		inner, closed := strings.CutSuffix(inner, "]")
+		switch {
+		case bracketed && closed:
+			host = inner
+		case strings.Contains(text, ":"):
+			if host, port, err = net.SplitHostPort(text); err != nil {
+				return "", false
+			}
+			n, err := strconv.ParseUint(port, 10, 16)
+			if err != nil || n == 0 {
+				return "", false
+			}
+			port = strconv.FormatUint(n, 10)
+		}
+		ip, err := netip.ParseAddr(host)
+		if strings.HasPrefix(text, "[") && (err != nil || !ip.Is6()) {
+			return "", false
+		}
+		if err != nil && strings.ContainsAny(host, "/:*?#@[] \t") {
+			return "", false
+		}
+	}
+	if strings.Trim(host, ".") == "" {
+		return "", false
+	}
+	return place(host, port), true
 }
 
 // within reports whether a file is in a folder, by any name either goes by.
