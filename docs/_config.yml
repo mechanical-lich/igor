@@ -1,0 +1,28 @@
+title: igor
+description: A small agent harness whose tools are plugins written in Mechanical Basic.
+remote_theme: just-the-docs/just-the-docs@v0.10.1
+
+plugins:
+  - jekyll-remote-theme
+  - jekyll-relative-links
+  - jekyll-seo-tag
+  - jekyll-include-cache
+
+# Addresses are /igor/ on GitHub Pages.
+baseurl: /igor
+url: https://mechanical-lich.github.io
+
+aux_links:
+  igor on GitHub:
+    - https://github.com/mechanical-lich/igor
+
+heading_anchors: true
+search:
+  heading_level: 3
+
+gh_edit_link: true
+gh_edit_link_text: Edit this page on GitHub
+gh_edit_repository: https://github.com/mechanical-lich/igor
+gh_edit_branch: main
+gh_edit_source: docs
+gh_edit_view_mode: edit

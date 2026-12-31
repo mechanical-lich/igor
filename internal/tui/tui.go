@@ -532,7 +532,7 @@ func (m *model) chooseTaskProfile(id string) {
 
 func (m *model) chooseProfile(title string, choices []app.ProfileChoice, current string, pick func(string) tea.Cmd) {
 	if len(choices) == 0 {
-		m.tell("There are no model profiles in the config. The README says how to add them.")
+		m.tell("There are no model profiles in the config. The documentation says how to add them.")
 		return
 	}
 	d := &dialog{title: title, pick: pick}

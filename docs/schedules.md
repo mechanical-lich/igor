@@ -1,0 +1,84 @@
+---
+title: Schedules and timing
+parent: Background work
+nav_order: 1
+description: Times, intervals, single runs and approval.
+---
+
+# Schedules and timing
+
+A schedule runs a plugin or a prompt again and again, or once at a later time.
+
+## Approving a schedule
+
+A schedule keeps acting after the chat has ended, so
+igor asks first, showing when it will run, the first run, and what it does. It
+asks in the same way about a single run, giving its date and time.
+
+- For a plugin, its script and its arguments. If the script is changed later, the
+  schedule is paused until you approve it again; see [Resuming](schedule-changes.md#resuming). A single run fails
+  instead, and you can ask igor to set it up again. If it has a summary, also the
+  instruction and the model profile.
+- For a prompt, the whole prompt, and a reminder that the model will use igor's
+  tools with nobody watching. You are approving the request, not each thing the
+  model does about it.
+
+Only `yes` or `y` approves it. With `-p` there is nobody to ask, so igor refuses
+to create schedules unless `tasks.confirm_schedules` is `false`.
+
+## Repeating schedules
+
+A repeating schedule has one of two forms:
+
+- **A time of day**, every day or on some days of the week. The first run is the
+  next time it comes round. It follows the clock of the computer `igor-server`
+  runs on, so 08:00 stays 08:00 when the clocks change. On the day they change
+  there is still one run: a time that is skipped runs later by as much as the
+  clocks moved (02:30 runs at 03:30), and a time that comes twice runs the first
+  time. If the computer moves to another time zone, restart `igor-server`.
+- **An interval**, such as `30m`, `12h`, `1h30m` or `1d`. The first run is one
+  interval after the schedule is made, or straight away if you ask for that, and
+  later runs keep to those times. `1d`
+  means 24 hours, so it shifts by an hour when the clocks change.
+  `tasks.min_interval_seconds`, and `tasks.min_prompt_interval_seconds` for a
+  prompt or a plugin with a summary, apply only to this form.
+
+If the server was off when runs were due, it does one run when it starts, not
+all the missed ones.
+
+## Single runs
+
+A single run is a task that waits for its moment. You can give igor a delay
+("in 10 minutes", "in 2 days") or a day and time ("tomorrow at 09:00", "Friday at
+9am", "2026-12-25 09:00"); a time alone means the next time it comes round. If
+the server is off at that moment, the task runs when it next starts. Until then
+it is listed with your schedules and tasks, and you can cancel it. Afterwards it
+is an ordinary finished task. While waiting it counts towards
+`tasks.max_schedules`, not `tasks.max_queued`; the shortest intervals do not
+apply to it.
+
+## Writing a schedule by hand
+
+igor and the server never talk to each other. They share the
+JSON files in `tasks/`, so either can be started or stopped at any time, and
+work queued with no server running waits for one. You can write a schedule by
+hand, as `tasks/schedules/s-<date>-<time>-<4 hex digits>.json`:
+
+```json
+{
+  "kind": "plugin",
+  "title": "Sales report",
+  "plugin": "sales_report",
+  "args": {"region": "north"},
+  "at": "08:00",
+  "days": ["mon", "tue", "wed", "thu", "fri"]
+}
+```
+
+Leave out `days` to run every day. For an interval, replace `at` and `days` with
+`"every": "12h"`; a schedule cannot have both. With no `next_run`, a schedule
+with `at` waits for that time, and one with `every` runs straight away. For a
+prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
+`args`. To have a plugin's output summarized, add `"summarize": "..."` with the
+instruction. Without a `fingerprint`, the server records the plugin as it is on the
+first run, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.

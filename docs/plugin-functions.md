@@ -1,0 +1,42 @@
+---
+title: Functions for plugins
+parent: Plugins
+nav_order: 1
+description: Files, HTTP, dates, CSV and images from a plugin.
+---
+
+# Functions for plugins
+
+| Function | Result |
+|---|---|
+| `file_read(path)` | File contents |
+| `file_write(path, text)` | Replaces the file, creating folders as needed |
+| `file_append(path, text)` | Adds to the end of the file |
+| `file_exists(path)` | `true` or `false` |
+| `file_list(path)` | Array of names; folders end in `/` |
+| `file_delete(path)` | Removes one file or one empty folder |
+| `dir_create(path)` | Creates a folder and any missing parents |
+| `http_get(url)` | Response body; fails unless the status is 2xx |
+| `http_request(method, url, body, headers, secret)` | `{"status", "body", "headers"}`; `body`, `headers` and `secret` are optional. `secret` is the name of one that igor adds to the address; see [Secrets](secrets.md) |
+| `secret(name)` | The value of a secret; see [Secrets](secrets.md) |
+| `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `bin/igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |
+| `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
+| `now()`, `now("utc")` | The current moment as text, such as `2026-12-24T19:36:03-05:00` |
+| `today()` | The local date, such as `2026-12-24` |
+| `timestamp()`, `timestamp(when)` | Seconds since 1970, now or for a given moment |
+| `date_format(when, pattern)` | A moment as text. The pattern uses `YYYY MM DD HH mm ss`, plus `YY`, `MMM`, `MMMM`, `ddd`, `dddd`; text in `[brackets]` is copied as it is |
+| `date_add(when, amount, unit)` | The moment that many units later, or earlier if negative. Months and years follow the calendar: a month after 31 January is the last day of February |
+| `date_diff(from, to, unit)` | Whole units between two moments, negative if `to` is earlier |
+| `date_part(when, part)` | One field as a number: `year`, `month`, `day`, `hour`, `minute`, `second` or `weekday` (Monday is 1, Sunday is 7) |
+| `csv_stringify(rows [, columns])` | CSV text from an array of maps, or of arrays; `columns` sets which columns and their order |
+| `mermaid_to_svg(text [, theme])` | SVG text; the theme is `default`, `dark`, `neutral`, `forest` or `base` |
+| `svg_to_png(svg [, scale])` | `{"data", "width", "height", "skipped"}`; pass `data` to `file_write` |
+
+Wherever a date is expected, a function accepts a date (`2026-12-24`), a date
+and time with or without a zone (`2026-12-24T19:36:03Z`, `2026-12-24 19:36`), or
+seconds since 1970. A time without a zone is read as local time. Units are
+`seconds`, `minutes`, `hours`, `days`, `weeks`, `months` and `years`.
+
+Plus everything in Mechanical Basic's own library: strings, maps, arrays, JSON
+and math. See its
+[extended language reference](https://github.com/mechanical-lich/mechanical-basic/blob/main/docs/extended-language.md).

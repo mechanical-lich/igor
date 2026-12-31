@@ -2,7 +2,7 @@
 
 ## igor-server
 
-The first version is done: `igor-server` runs background prompts, and plugins or prompts at a set time, once or again and again; the chat can create, list, inspect and cancel them. See "Background tasks and schedules" in the README.
+The first version is done: `igor-server` runs background prompts, and plugins or prompts at a set time, once or again and again; the chat can create, list, inspect and cancel them. See [Background work](docs/background-work.md).
 
 Deliberately left for later:
 
@@ -25,12 +25,12 @@ Deliberately left for later:
 
 - ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
 - ~~Persistence~~ done: chats are saved after every turn and resumed with `-resume` or `-chat <id>`; notes are saved only when the user asks, through the remember and forget tools. Everything lives in one home folder.
-- ~~Secrets: let a plugin use an API key or bot token without it being readable from the workspace~~ done: `secrets.json` in the home folder, `secret("name")` in plugins, approval of each plugin version that uses one, a list of hosts for each secret, and blanking. See "Secrets" in the README
+- ~~Secrets: let a plugin use an API key or bot token without it being readable from the workspace~~ done: `secrets.json` in the home folder, `secret("name")` in plugins, approval of each plugin version that uses one, a list of hosts for each secret, and blanking. See [Secrets](docs/secrets.md)
 
 ## Open design questions
 
 - Decided: there are three kinds of task, a full agent run (a prompt, the model decides what to do), a direct plugin call (no model), and a plugin whose output the model then summarizes, once and without tools. Recurring work should be a direct plugin call wherever a script can do it; a prompt can be scheduled for the rest.
-- ~~"Collect, then summarize"~~ done, for jobs such as a daily summary of a server's logs: `summarize` on a plugin schedule. See "Collecting, then summarizing" in the README for how it works, why the model gets no tools and what the limits are. Still open:
+- ~~"Collect, then summarize"~~ done, for jobs such as a daily summary of a server's logs: `summarize` on a plugin schedule. See [Collecting, then summarizing](docs/summaries.md) for how it works, why the model gets no tools and what the limits are. Still open:
   - Named commands (see above) as a second kind of collector, for data from outside the workspace
   - Delivery outside the terminal (see above). The plugin's `"notify": false` now answers how a run says that it does not matter
 - Workspaces (one shared workspace for now): sharing needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
@@ -41,7 +41,7 @@ Deliberately left for later:
 
 ## Plugin index
 
-Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out of the model's tool list and gives it one line about each instead. See "How the model sees plugins" in the README. `disabled_tools` drops built-in tools you never use.
+Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out of the model's tool list and gives it one line about each instead. See [How the model sees plugins](docs/plugin-modes.md). `disabled_tools` drops built-in tools you never use.
 
 - Measured on qwen4 on 2026-12-27, with 33 plugins: 24 of 24 correct in both modes and no failed plugin calls, at 10 seconds a run in index mode against 8 in full. On the plugin-writing tasks on 2026-12-30, with 34 plugins: 41 of 42 correct in both modes and the same time per run, 41 seconds. Index mode sent a fifth fewer prompt tokens (35,600 a run against 45,000) but used the existing plugins less (5 calls against 14) and wrote more (69 against 56). So it stays off by default: on a local server it saves no time at this size. Still to measure: 100 or more plugins, where full mode's tool list would crowd the context, and a hosted model billed per token. A possible default: switch to the index by itself above some number of plugins
 - If the built-in set grows past roughly 15 to 20, tier it: a core set as real tools, and specialised ones (such as the conversion tools) listed in the index
@@ -52,7 +52,7 @@ Ruled out for now: choosing the most relevant plugins per turn, or promoting rec
 
 ## Model profiles
 
-Done: profiles in the config and `-profile`, `num_ctx` for Ollama, `write_plugins`, a profile for each chat with switching inside it, prompts that take the profile of their chat and keep it, changing a prompt's profile from the views or with `-set-profile`, the question before anything moves to another server, `approved_servers`, and pausing a schedule whose profile changed, with `"profile_changes"` in `tasks.auto_approve`. See "Model profiles" in the README.
+Done: profiles in the config and `-profile`, `num_ctx` for Ollama, `write_plugins`, a profile for each chat with switching inside it, prompts that take the profile of their chat and keep it, changing a prompt's profile from the views or with `-set-profile`, the question before anything moves to another server, `approved_servers`, and pausing a schedule whose profile changed, with `"profile_changes"` in `tasks.auto_approve`. See [Model profiles](docs/model-profiles.md).
 
 Still to do:
 
@@ -97,7 +97,7 @@ The first version of the full-screen interface is done. Left for later:
 - An option in `igor-eval` to unload the server's models before a run, for comparing profiles fairly
 - Eval tasks for schedules, the inbox and notes, which no task set covers
 - Checks in the eval on what a run left in the workspace, not only on its answer: that a plugin was written, or what a file contains
-- ~~Switching chats from inside a running session~~ done: the full-screen interface. See "The screen" in the README
+- ~~Switching chats from inside a running session~~ done: the full-screen interface. See [The screen](docs/screen.md)
 - ~~Line editing and history~~ done, on the screen. The line-by-line chat has neither
 - ~~Streaming replies~~ done, on the screen: the answer as it is written, the current step and, with Ctrl-R, the model's thinking. The line-by-line chat streams only the thinking, with `-thinking`. Still open: naming the plugin while it is being written on servers that send a tool call only when it is complete, as Ollama does
 - Hashing and signing functions for plugins. HMAC is needed to verify messages from Discord and Slack; plain hashes belong in mechanical-basic

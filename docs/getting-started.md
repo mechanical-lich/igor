@@ -1,11 +1,14 @@
-# Getting started with igor
+---
+title: Getting started
+nav_order: 2
+description: From a fresh checkout to a working assistant.
+---
+
+# Getting started
 
 This guide takes you from a fresh checkout to a working assistant in about
 fifteen minutes: build igor, point it at a model, ask it about a file, have it
 remember something, and set up a job that runs by itself.
-
-The [README](README.md) is the reference for everything here. This guide only
-covers the path through it that you need first.
 
 ## What you need
 
@@ -23,7 +26,17 @@ reliably than small ones.
 
 ## 1. Build it
 
-From the root of this repository:
+Get the code and go into its folder:
+
+```bash
+git clone https://github.com/mechanical-lich/igor.git
+```
+
+```bash
+cd igor
+```
+
+Then build:
 
 ```bash
 make build
@@ -65,12 +78,12 @@ this, because any setting you leave out takes its default:
 `igor.json` is ignored by git, so your settings stay local.
 
 **More than one model?** Give each a profile, and press Ctrl-P in a chat to
-switch. See "Model profiles" in the README.
+switch. See [Model profiles](model-profiles.md).
 
 **Using a hosted service?** Set `base_url` to the service's address and
 `api_key_env` to the *name* of the environment variable that holds your key,
 then export that variable in your shell. The key itself never goes in the
-file. Read "Using OpenRouter" in the README first: with a hosted model your
+file. Read [Using OpenRouter](openrouter.md) first: with a hosted model your
 conversation and file contents leave your machine, and you pay per request.
 
 ## 3. Check it starts
@@ -100,7 +113,7 @@ anything outside `workspace/`, whatever the model asks for.
 
 ## 4. Have a first conversation
 
-Give igor something to work with. This repository includes a file of 500
+Give igor something to work with. The repository includes a file of 500
 made-up users; copy it into the workspace:
 
 ```bash
@@ -245,35 +258,13 @@ ask igor to cancel it.
 If `igor-server` is not running, nothing is lost: jobs wait, and anything that
 came due runs once when the server next starts.
 
-## When something goes wrong
-
-| What you see | Likely cause | What to do |
-|---|---|---|
-| An error about the model as soon as you send a message | `base_url` or `name` in `igor.json` is wrong, or the server is not running | Check both; with Ollama, `ollama list` shows the exact model names |
-| igor answers but never uses a tool | The model does not support tool calling | Choose one that does |
-| Answers are wrong or igor goes round in circles | The model is too small for the job | Try a larger model |
-| A long pause with "waiting for the model" | The model is writing a plugin, or reading a long conversation | Wait; Esc stops the turn if you would rather not |
-| "No such file" for a file you can see | The file is outside the workspace | Put it under `igor-home/workspace/` |
-| A schedule never runs | `igor-server` is not running, or the schedule is paused | Start the server; the Schedules view says why a schedule is paused |
-| A scheduled script is late, and `bin/igor -tasks` says "held back" | A background prompt is changing that script | Wait for it to end. If the script is then different, the schedule is paused until you approve it |
-| A schedule is paused because its script changed | A chat, a background prompt or you edited the script | Select it in the Schedules view: Enter shows what changed, and `r` lets you approve that or put the old version back |
-| igor refuses to start, naming a setting | A setting in `igor.json` is misspelt or not allowed with your `api` | The message says which one |
-
-Every session is recorded in full in `igor-home/logs/`, including each tool
-call and its result. When igor does something you did not expect, that is
-where to look.
-
 ## Where to go next
 
-All in the [README](README.md):
-
-- **Configuration** lists every setting. "Tuning a local model" covers the
-  ones that affect speed.
-- **The sandbox** explains exactly what plugins can and cannot reach, on disk
-  and over the network.
-- **Plugins** describes the plugin format and the functions available, if you
-  want to write or edit one yourself.
-- **Background tasks and schedules** covers timing rules, what happens when a
-  run fails, and pausing and resuming.
-- **Measuring reliability** describes `igor-eval`, which runs a set of tasks
-  repeatedly so you can compare models or settings with numbers.
+- Something not working? See [Troubleshooting](troubleshooting.md).
+- [Configuration](configuration.md) lists every setting, and
+  [Tuning a local model](tuning.md) covers the ones that affect speed.
+- [The sandbox](sandbox.md) explains exactly what plugins can and cannot reach.
+- [Plugins](plugins.md) describes the plugin format, if you want to write or edit
+  one yourself.
+- [Background work](background-work.md) covers timing, failures, and pausing and
+  resuming.

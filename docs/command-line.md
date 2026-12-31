@@ -1,0 +1,55 @@
+---
+title: The command line
+parent: Using igor
+nav_order: 1
+description: Every flag of igor and igor-server.
+---
+
+# The command line
+
+## igor
+
+| Command | What it does |
+|---|---|
+| `bin/igor` | Open igor on a new chat, using the whole terminal. See [The screen](screen.md). |
+| `bin/igor -plain` | Chat line by line instead. Ctrl-C stops the current turn, Ctrl-D quits. |
+| `bin/igor -p "..."` | Run one prompt, print the answer and exit. |
+| `bin/igor -profile <name>` | Use another model profile. Works with the other flags. See [Model profiles](model-profiles.md). |
+| `bin/igor -task <id> -set-profile <name>` | Have a prompt run on another model profile from now on. |
+| `bin/igor -profiles` | List the model profiles in the config. |
+| `bin/igor -tools` | List the loaded tools and any plugins that failed to load. |
+| `bin/igor -resume` | Continue the most recent saved chat. |
+| `bin/igor -chats` | List saved chats with their ids. |
+| `bin/igor -chat <id>` | Continue a specific saved chat. |
+| `bin/igor -delete-chat <id>` | Delete a saved chat and its session logs, without asking first. |
+| `bin/igor -tasks` | List schedules and recent background tasks. |
+| `bin/igor -task <id>` | Show one task or schedule in full, with its result or error. |
+| `bin/igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
+| `bin/igor -cancel <id>` | Cancel a task, or remove a schedule. |
+| `bin/igor -unpause <id>` | Resume a paused schedule. |
+| `bin/igor -approve <plugin>` | Look at a plugin that uses a secret, and decide whether it may. See [Secrets](secrets.md). |
+| `bin/igor -plugin-log <plugin>` | Show what a plugin has logged. |
+| `bin/igor -thinking` | Show the model's thinking as well. Goes with any kind of chat and with `-p`. |
+| `bin/igor -config path` | Use a config file other than `./igor.json`. |
+
+While a turn runs, each step igor takes is shown in words, such as
+`-> Writing plugin haiku_writer`, with its result on a `<-` line below. Writing a
+plugin again is `Changing plugin haiku_writer`, or `Fixing plugin haiku_writer`
+if it had failed to load or run earlier in the turn. Every chat is saved after each turn and can be continued later; see [Chats and notes](chats-and-notes.md).
+
+`-resume` and `-chat` work with the screen, with `-plain` and with `-p`. The
+line-by-line chat is also what you get when input or output is not a terminal,
+so piping into igor works, and when `TERM` is `dumb`. It writes the answers to
+standard output and everything else to standard error: the steps, what the model
+says alongside them and, with `-thinking`, its thinking on lines that start with a
+vertical bar. An answer is printed once, when it is complete.
+
+## igor-server
+
+`bin/igor-server` runs [background tasks and schedules](background-work.md). It takes two
+flags, `-config path` and `-profile <name>`, which mean the same as for `igor`.
+
+## igor-eval
+
+`bin/igor-eval` measures how reliably a model works with igor. Its flags are in
+[Measuring reliability](evaluating.md).

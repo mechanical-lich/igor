@@ -1,0 +1,138 @@
+---
+title: Secrets
+nav_order: 8
+description: Let plugins use keys and tokens without showing them to the model.
+---
+
+# Secrets
+
+A plugin that talks to a service often needs a key or a token. Keep these in
+`secrets.json` in igor's home folder, where no plugin and no tool of the model can
+read them. Do not put them in the workspace, and do not type them in a chat.
+
+```bash
+cp secrets.example.json igor-home/secrets.json
+```
+
+```bash
+chmod 600 igor-home/secrets.json
+```
+
+```json
+{
+  "github": {
+    "description": "GitHub token that can read issues",
+    "env": "GITHUB_TOKEN",
+    "hosts": ["api.github.com"]
+  }
+}
+```
+
+## Settings
+
+The name may have letters, digits and `_`. For each secret:
+
+| Setting | Meaning |
+|---|---|
+| `description` | What it is for. You and the model see this. |
+| `value` | The secret itself, at least 8 characters. |
+| `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
+| `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
+| `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. It needs `hosts` as well. |
+| `send` | Set to `false` for a key that should never leave this computer, such as one for decoding a file. A plugin can still get it with `secret()`, but igor refuses any request that contains it, to any host. Not together with `hosts` or `query`. |
+
+igor does not start if there is a mistake in the file, or if the file is inside the
+workspace. It warns you if other users of the computer can read it. A change to the
+file counts at once, for `igor-server` too, but a chat that is open tells its model
+about new secrets only once you open it again. Without the file there are no secrets,
+and nothing is different.
+
+## Using a secret in a plugin
+
+Usually you just ask igor for the plugin. The model is
+told the names, descriptions and hosts of your secrets, never the values, and writes:
+
+```basic
+function run(args)
+    let headers = {"Authorization": "Bearer " + secret("github")}
+    let reply = http_request("GET", "https://api.github.com/issues", "", headers)
+    return len(json_parse(reply["body"]))
+endfunction
+```
+
+For a secret with `query`, the plugin gives its name as the fifth argument, and igor
+adds it to the address. The script never holds the value:
+
+```basic
+let reply = http_request("GET", "https://api.weather.example/now?city=Oslo", "", {}, "weather")
+```
+
+The name has to be written out in quotes, in the plugin or in a script it imports, so
+that igor can tell which secrets a plugin uses by reading it. Any other name is
+refused when the plugin runs. A secret can only be used while `run` is running, not in
+`manifest()` or outside the functions.
+
+## What protects a secret
+
+The value of a secret is handed to code that the model wrote, so there
+are four things around it:
+
+1. **You approve the plugin.** Before a plugin that uses a secret runs for the first
+   time, igor asks you. It names the secrets and their hosts. Answer `yes` to approve,
+   `show` to see the code first, and anything else to refuse. The answer counts for
+   exactly this code: if the plugin, or a script it imports, is changed, you are asked
+   again, and `show` begins with what is different.
+2. **It goes only to its hosts,** if you list them. A request with the value in its
+   address, headers or body is not sent to a host or port that is not on the list,
+   nor is a redirect to one followed. Without a list it may go to any host, the
+   question to you says so, and your approval is all that decides where it goes. With
+   or without a list, the address has to be `https`, except for a private address if
+   `http.allow_private` is on.
+3. **A check of the code.** When a plugin is written, igor looks for places where the
+   value, or something worked out from it such as its length, could be read: a
+   `print` or a `return`, for example. The model is told, and the question to you has a
+   warning.
+4. **Blanking.** Wherever text leaves a plugin, the value is replaced with
+   `[secret github]`: in its result, what it prints, its errors and its log. Chats,
+   session logs and the records of tasks are made from that. The summary of a scheduled
+   plugin is made from the same, and is itself blanked too. `file_write` and
+   `file_append` refuse text with a secret in it.
+
+## When there is nobody to ask
+
+With `-p`, in a background task or in a scheduled
+run, the plugin does not run. The error says why, and the plugin is in your inbox until
+you decide. Press Enter on it in the Inbox view, or use:
+
+```bash
+bin/igor -approve <plugin>
+```
+
+This runs nothing. If you schedule a plugin that uses a secret, igor asks about the
+secret then, and the question about the schedule names it as well.
+
+With `"secret_use"` in `tasks.auto_approve`, plugins may use secrets without asking
+you, and the inbox tells you which did. That gives up the first protection. A plugin
+with a warning from the check is never approved in this way.
+
+Approvals are kept in `tasks/secret-uses.json` in the home folder. To take one back,
+delete its entry there.
+
+## What this does not do
+
+- A secret with no `hosts` can be sent anywhere by a plugin you approved, and a
+  redirect can take it to another host. List the hosts wherever you know them, and
+  give a key that is never meant to be sent `"send": false`.
+- Plugins have no functions for decrypting or hashing yet, so a key for decoding is
+  only of use to a script that does the decoding itself.
+- A plugin you approved can still misuse a key on the key's own hosts, for example to
+  delete something. Give igor keys that can do no more than they need to.
+- Blanking and the host check look for the exact text, and for it in base64,
+  URL-encoded and as written in JSON. A script that reverses the value or takes it
+  apart gets past both, and may get past the check of the code. Your approval is what
+  guards against that, so look at the code.
+- Only the secret itself is protected, not what a service answers. What a plugin
+  fetches or decrypts with a key can be read by the model like anything else. With a
+  summary on a schedule, it is sent to the model on every run, on the server of the
+  profile you chose for it.
+- A secret that you type in a chat yourself is sent to the model and saved.
