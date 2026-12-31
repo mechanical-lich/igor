@@ -104,9 +104,10 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			"With summarize, a model then words a report on what the plugin returned. "+
 			"Test the plugin with run_plugin first. Give exactly one of once, at and every.",
 		t.withNotify(t.withSummaryProfile(scheduleParams(map[string]any{
-			"plugin":    map[string]any{"type": "string", "description": "The plugin's tool name"},
-			"args":      map[string]any{"type": "object", "description": "The arguments to pass on every run"},
-			"summarize": map[string]any{"type": "string", "description": `Only if the user wants the output put into words: what to say, such as "Say in three lines what changed in disk use since last time". The model gets this, the plugin's output and its previous summary, and no tools`},
+			"plugin":     map[string]any{"type": "string", "description": "The plugin's tool name"},
+			"args":       map[string]any{"type": "object", "description": "The arguments to pass on every run"},
+			"summarize":  map[string]any{"type": "string", "description": `Only if the user wants the output put into words: what to say, such as "Say in three lines what changed in disk use since last time". The model gets this, the plugin's output and its previous summary, and no tools`},
+			"time_limit": timeLimitParam(t.Limits),
 		}, "plugin"))), t.schedulePlugin)
 
 	a.AddTool("schedule_prompt",
@@ -259,6 +260,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		Summarize string          `json:"summarize"`
 		Profile   string          `json:"profile"`
 		Notify    string          `json:"notify"`
+		TimeLimit string          `json:"time_limit"`
 		timingArgs
 	}
 	if err := decodeArgs(raw, &req); err != nil {
@@ -275,6 +277,11 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	p, err := t.plan(req.timingArgs, least, what)
 	if err != nil {
 		return "", err
+	}
+
+	limit, err := chooseTimeLimit(t.Limits, req.TimeLimit)
+	if err != nil {
+		return "", fmt.Errorf("the schedule was not created: %w", err)
 	}
 
 	tool, ok := t.plugins.Lookup(req.Plugin)
@@ -295,7 +302,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	if tool.Notifier && strings.TrimSpace(req.Notify) == "" {
 		req.Notify = config.NoNotify // it sends something itself
 	}
-	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args, Summarize: summarize, Notify: req.Notify}
+	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args, Summarize: summarize, Notify: req.Notify, TimeLimit: limit}
 	moves, err := t.summaryProfile(ctx, &work, req.Profile)
 	if err != nil {
 		return "", err
@@ -423,7 +430,7 @@ func pluginQuestion(intro, name, file string, work *tasks.Work, when, afterwards
   Arguments:  %s
 %s
   Purpose:    %s
-%s`, intro, name, source, work.ArgsText(), when+summaryLines(work), work.Title, afterwards)
+%s`, intro, name, source, work.ArgsText(), when+timeLimitLine(work)+summaryLines(work), work.Title, afterwards)
 }
 
 // promptQuestion asks about giving the model a prompt. Unlike a plugin, what

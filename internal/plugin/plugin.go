@@ -103,9 +103,11 @@ func (t *Tool) Schema() map[string]any {
 type Registry struct {
 	sb     *sandbox.Sandbox
 	limits config.Limits
-	// jobSeconds is the time limit of a plugin that is run as a job. Without one it
-	// is that of a tool.
-	jobSeconds int
+	// job is the time limit of a plugin that is run as a job. Without one it is that
+	// of a tool.
+	job JobLimit
+	// jobsLonger is set if a job can be given more time than a tool.
+	jobsLonger bool
 
 	builtin map[string]*Tool // by tool name; loaded once
 	user    map[string]*Tool // by file name; reloaded when the file changes
@@ -165,7 +167,7 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.jobSeconds = cfg.Tasks.PluginTimeoutSeconds
+	r.jobsLonger = cfg.Tasks.MaxPluginTimeoutSeconds > cfg.Limits.ToolTimeoutSeconds
 	if len(cfg.Commands.List()) > 0 {
 		r.Reserve(config.RunCommandTool)
 	}
@@ -547,6 +549,17 @@ func (r *Registry) asText(printed string, value any) string {
 	return r.sb.Secrets().Blank(printed + toText(value))
 }
 
+// JobLimit is how long a plugin may run as a job.
+type JobLimit struct {
+	For time.Duration
+	// Says is that in words, with where it comes from and how to change it, for the
+	// error of a plugin that was stopped. It begins with the time.
+	Says string
+}
+
+// LimitJobs sets the time limit for CallReport and Collect.
+func (r *Registry) LimitJobs(limit JobLimit) { r.job = limit }
+
 // callAs is what a plugin is called for.
 type callAs int
 
@@ -590,11 +603,12 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 		return "", nil, "", r.blankError(err)
 	}
 
-	seconds := r.limits.ToolTimeoutSeconds
-	if as == asJob && r.jobSeconds > 0 {
-		seconds = r.jobSeconds
+	most := time.Duration(r.limits.ToolTimeoutSeconds) * time.Second
+	job := as == asJob && r.job.For > 0
+	if job {
+		most = r.job.For
 	}
-	limit := startLimit(ctx, time.Duration(seconds)*time.Second)
+	limit := startLimit(ctx, most)
 	defer limit.stop()
 	ctx = sandbox.ForPlugin(limit, sandbox.Caller{Plugin: tool.Name, Secrets: tool.secrets.Names, Commands: tool.commands, Pause: limit.pause})
 	r.callCtx = ctx
@@ -612,14 +626,18 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 		var stopped *basic.LimitError
 		between := errors.As(err, &stopped) && errors.Is(err, context.DeadlineExceeded)
 		switch {
-		case as == asJob && r.jobSeconds > 0 && errors.Is(limit.Err(), context.DeadlineExceeded):
-			why := fmt.Sprintf("the plugin was stopped after %d seconds, the limit set by tasks.plugin_timeout_seconds in the config. If the job needs longer, raise that and restart igor-server", seconds)
+		case job && errors.Is(limit.Err(), context.DeadlineExceeded):
+			why := "the plugin was stopped after " + r.job.Says
 			if !between { // in the middle of a request or a command
 				why += ". When it was stopped: " + err.Error()
 			}
 			err = errors.New(why)
 		case between:
-			err = fmt.Errorf("tool timed out after %d seconds", seconds)
+			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
+		}
+		if as == asTool && !tool.Builtin && r.jobsLonger && errors.Is(limit.Err(), context.DeadlineExceeded) {
+			// Or a model that tries out a long job looks for a mistake in it.
+			err = fmt.Errorf("%w. A plugin that runs as a scheduled or background job is allowed longer than this, so for a long job this need not be a mistake in it", err)
 		}
 		return blank.Blank(printed), nil, note, r.blankError(err)
 	}

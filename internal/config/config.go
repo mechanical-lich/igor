@@ -143,7 +143,7 @@ func (c *Config) CommandWarnings() []string {
 			stopped = append(stopped, fmt.Sprintf("after %s when a model called it, the limit set by limits.tool_timeout_seconds", tool))
 		}
 		if job := time.Duration(c.Tasks.PluginTimeoutSeconds) * time.Second; cmd.Timeout > job {
-			stopped = append(stopped, fmt.Sprintf("after %s when igor-server runs it as a job, the limit set by tasks.plugin_timeout_seconds", job))
+			stopped = append(stopped, fmt.Sprintf("after %s when igor-server runs it as a job, the limit set by tasks.plugin_timeout_seconds, unless its schedule has another", job))
 		}
 		if len(stopped) > 0 {
 			out = append(out, fmt.Sprintf("the command %q may run for %s, but a plugin that calls it is stopped %s", cmd.Name, cmd.Timeout, strings.Join(stopped, ", and ")))
@@ -220,6 +220,9 @@ type Tasks struct {
 	// holds up every other plugin job. Left out of the config, it is the default or
 	// the limit for tools, whichever is longer.
 	PluginTimeoutSeconds int `json:"plugin_timeout_seconds"`
+	// MaxPluginTimeoutSeconds is the most that a schedule may ask for in place of
+	// that. Left out, it is the default or PluginTimeoutSeconds, whichever is longer.
+	MaxPluginTimeoutSeconds int `json:"max_plugin_timeout_seconds"`
 	// ChatIdleSeconds holds prompt tasks back until no chat has been used for
 	// this long. On a local model a task's requests make the server forget the
 	// chat it has read, so the chat's next turn has to wait while it is read
@@ -276,6 +279,7 @@ func (t *Tasks) validate() error {
 		{"max_failures", t.MaxFailures, 1},
 		{"keep_finished", t.KeepFinished, 0},
 		{"prompt_timeout_seconds", t.PromptTimeoutSeconds, 1},
+		{"max_plugin_timeout_seconds", t.MaxPluginTimeoutSeconds, 1},
 		{"plugin_timeout_seconds", t.PluginTimeoutSeconds, 1},
 		{"chat_idle_seconds", t.ChatIdleSeconds, 0},
 		{"max_progress_messages", t.MaxProgressMessages, 0},
@@ -286,6 +290,12 @@ func (t *Tasks) validate() error {
 	}
 	if t.PluginTimeoutSeconds > maxPluginTimeout {
 		return fmt.Errorf("tasks.plugin_timeout_seconds must be at most %d, which is a day, got %d", maxPluginTimeout, t.PluginTimeoutSeconds)
+	}
+	if t.MaxPluginTimeoutSeconds > maxPluginTimeout {
+		return fmt.Errorf("tasks.max_plugin_timeout_seconds must be at most %d, which is a day, got %d", maxPluginTimeout, t.MaxPluginTimeoutSeconds)
+	}
+	if t.PluginTimeoutSeconds > t.MaxPluginTimeoutSeconds {
+		return fmt.Errorf("tasks.plugin_timeout_seconds is %d, which is more than tasks.max_plugin_timeout_seconds, %d", t.PluginTimeoutSeconds, t.MaxPluginTimeoutSeconds)
 	}
 	if t.Notify != "" && !toolNameRE.MatchString(t.Notify) {
 		return fmt.Errorf("tasks.notify must be the name of a notification plugin, got %q", t.Notify)
@@ -463,6 +473,8 @@ func Default() Config {
 			PromptTimeoutSeconds: 7200,
 			PluginTimeoutSeconds: 600,
 
+			MaxPluginTimeoutSeconds: 7200,
+
 			MaxProgressMessages: 10,
 		},
 	}
@@ -505,9 +517,16 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 
 	var given map[string]json.RawMessage
 	_ = json.Unmarshal(present["tasks"], &given)
+	_, maxSet := given["max_plugin_timeout_seconds"]
 	if _, set := given["plugin_timeout_seconds"]; !set {
 		// Before there was this setting, the other was the one to raise for a long job.
 		cfg.Tasks.PluginTimeoutSeconds = max(cfg.Tasks.PluginTimeoutSeconds, min(cfg.Limits.ToolTimeoutSeconds, maxPluginTimeout))
+		if maxSet {
+			cfg.Tasks.PluginTimeoutSeconds = min(cfg.Tasks.PluginTimeoutSeconds, cfg.Tasks.MaxPluginTimeoutSeconds)
+		}
+	}
+	if !maxSet {
+		cfg.Tasks.MaxPluginTimeoutSeconds = max(cfg.Tasks.MaxPluginTimeoutSeconds, min(cfg.Tasks.PluginTimeoutSeconds, maxPluginTimeout))
 	}
 
 	if err := cfg.resolve(filepath.Dir(path), logDirSet); err != nil {

@@ -189,6 +189,31 @@ func (s *Server) Run(ctx context.Context) {
 	s.prompts.wait()
 }
 
+// jobLimit is how long the plugin of a task may run: what its schedule says, or the
+// config if that says nothing. A file written by hand, or from before the maximum was
+// lowered, can ask for more than is allowed, and gets the maximum.
+func (s *Server) jobLimit(t *tasks.Task) plugin.JobLimit {
+	limits := s.cfg.Tasks
+	change := "To give it longer, ask igor to schedule it again with a longer time limit"
+	if t.ScheduleID != "" {
+		change = "To give it longer: igor -task " + t.ScheduleID + " -set-time-limit <time>, such as 1h"
+	}
+	own, err := tasks.ParseTimeLimit(t.TimeLimit)
+	if t.TimeLimit == "" || err != nil {
+		return plugin.JobLimit{For: time.Duration(limits.PluginTimeoutSeconds) * time.Second,
+			Says: fmt.Sprintf("%d seconds, the limit set by tasks.plugin_timeout_seconds in the config. %s. Or raise that setting for all jobs and restart igor-server", limits.PluginTimeoutSeconds, change)}
+	}
+	if most := time.Duration(limits.MaxPluginTimeoutSeconds) * time.Second; own > most {
+		return plugin.JobLimit{For: most,
+			Says: fmt.Sprintf("%s, the longest that tasks.max_plugin_timeout_seconds in the config allows, although this job has a time limit of %s. To give it longer, raise that setting and restart igor-server", tasks.TimeText(most), tasks.TimeText(own))}
+	}
+	whose := "the time limit of this job"
+	if t.ScheduleID != "" {
+		whose = "the time limit of schedule " + t.ScheduleID
+	}
+	return plugin.JobLimit{For: own, Says: tasks.TimeText(own) + ", " + whose + ". " + change}
+}
+
 // sayWaiting tells the user why the server does not stop at once, and for how long,
 // if a plugin is running.
 func (s *Server) sayWaiting() {
@@ -199,11 +224,11 @@ func (s *Server) sayWaiting() {
 		if t.Status != tasks.Running || laneOf(t) != tasks.KindPlugin {
 			continue
 		}
-		limit := time.Duration(s.cfg.Tasks.PluginTimeoutSeconds) * time.Second
+		limit := s.jobLimit(t).For
 		ran := s.store.Now().Sub(t.Started)
 		s.sayf("waiting for %s to finish. It has run for %s and is stopped after %s, not counting the time its messages take to send. "+
 			"Ctrl-C again quits without waiting: the plugin then ends where it is, and is marked as failed when igor-server next starts",
-			called(t), ran.Round(time.Second), limit)
+			called(t), ran.Round(time.Second), tasks.TimeText(limit))
 	}
 }
 
@@ -736,6 +761,7 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	agent.ReserveTaskTools(b.plugins)
 	agent.GuardSecrets(b.plugins, agent.TaskOptions{Store: s.store, Limits: s.cfg.Tasks}, t.ID)
 	b.progress = s.sendProgress(t, b)
+	b.plugins.LimitJobs(s.jobLimit(t))
 	if t.Kind == tasks.KindPlugin {
 		s.loadPlugin(t, b)
 	} else {

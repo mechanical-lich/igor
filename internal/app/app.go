@@ -369,6 +369,12 @@ func (a *App) SetTaskNotify(ctx context.Context, id, plugin string) (string, err
 	return agent.SetNotify(ctx, a.taskOptions(a.cfg), w.plugins, id, plugin)
 }
 
+// SetTaskTimeLimit changes how long the runs of a schedule may take, or that of a task
+// that has not started, and says what that means.
+func (a *App) SetTaskTimeLimit(id, limit string) (string, error) {
+	return agent.SetTimeLimit(a.taskOptions(a.cfg), id, limit)
+}
+
 // TestNotify sends a test message through a notification plugin and returns what the
 // plugin answered. The user is asked first if it uses a secret that they have not
 // approved.

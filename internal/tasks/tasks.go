@@ -83,6 +83,9 @@ type Work struct {
 	// Notify names the notification plugin that the outcome is sent through. Empty
 	// means the default in the config, and "none" that it is not sent.
 	Notify string `json:"notify,omitempty"`
+	// TimeLimit is, for KindPlugin, how long a run may take, such as "30m". Empty
+	// means what the config says.
+	TimeLimit string `json:"time_limit,omitempty"`
 }
 
 // Validate checks that the work is complete enough to run.
@@ -98,12 +101,20 @@ func (w *Work) Validate() error {
 				return errors.New("the arguments of a plugin task must be a JSON object")
 			}
 		}
+		if w.TimeLimit != "" {
+			if _, err := ParseTimeLimit(w.TimeLimit); err != nil {
+				return err
+			}
+		}
 	case KindPrompt:
 		if strings.TrimSpace(w.Prompt) == "" {
 			return errors.New("a prompt task needs a prompt")
 		}
 		if strings.TrimSpace(w.Summarize) != "" {
 			return errors.New("only a plugin task can have a summary")
+		}
+		if w.TimeLimit != "" {
+			return errors.New("only a plugin task can have a time limit")
 		}
 	default:
 		return fmt.Errorf("unknown kind of task %q", w.Kind)

@@ -53,9 +53,24 @@ all the missed ones.
 ## How long a run may take
 
 A scheduled plugin is stopped after ten minutes, or after what
-`tasks.plugin_timeout_seconds` says. That is a failed run, and the error names the
-setting. Plugin jobs run one at a time, so a long one holds up the others; see
-[Configuration](configuration.md#task-settings).
+`tasks.plugin_timeout_seconds` says. That is a failed run, and the error says which limit
+it was and how to change it.
+
+A schedule can have a time limit of its own, longer or shorter. Say so when you ask for it:
+"back up the photos every night at 2, it may take an hour". The question about the schedule
+shows the limit. It goes for each run, for a single run too, and if there is a summary, for
+the plugin that collects. Later you can change it yourself; igor cannot do so for a schedule
+there is:
+
+```bash
+bin/igor -task <id> -set-time-limit 1h30m
+```
+
+A time is written like an interval, such as `90s`, `30m` or `2h`, and `default` goes back
+to the config. No schedule may have more than two hours, unless you raise
+`tasks.max_plugin_timeout_seconds`.
+
+Plugin jobs run one at a time, so while a long one runs, all other scheduled plugins wait.
 
 In a chat, a plugin has `limits.tool_timeout_seconds`, one minute by default. When igor
 tries out a plugin for a long job before scheduling it, have it do so on a small part of
@@ -95,6 +110,6 @@ Leave out `days` to run every day. For an interval, replace `at` and `days` with
 with `at` waits for that time, and one with `every` runs straight away. For a
 prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
 `args`. To have a plugin's output summarized, add `"summarize": "..."` with the
-instruction. `"notify"` names the [notification plugin](notifications.md) to send results
+instruction. `"time_limit": "30m"` gives a plugin a time limit of its own. `"notify"` names the [notification plugin](notifications.md) to send results
 through, or is `"none"`; left out, the default in the config counts. Without a `fingerprint`, the server records the plugin as it is on the
 first run, with the commands it uses, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.

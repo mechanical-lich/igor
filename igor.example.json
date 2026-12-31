@@ -41,6 +41,7 @@
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
     "plugin_timeout_seconds": 600,
+    "max_plugin_timeout_seconds": 7200,
     "chat_idle_seconds": 0
   },
   "approved_servers": [],

@@ -45,6 +45,7 @@ func run() error {
 	listProfiles := flag.Bool("profiles", false, "list the model profiles in the config and exit")
 	setProfile := flag.String("set-profile", "", "with -task: have that task or schedule run on this model profile from now on")
 	setNotify := flag.String("set-notify", "", "with -task: send what comes of that task or schedule through this notification plugin from now on, or \"none\" or \"default\"")
+	setTimeLimit := flag.String("set-time-limit", "", "with -task: stop each run of that scheduled plugin after this long from now on, such as 30m, or \"default\"")
 	notifyTest := flag.String("notify-test", "", "send a test message through the notification plugin with this name and exit")
 	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
 	flag.Parse()
@@ -55,8 +56,17 @@ func run() error {
 	if *setNotify != "" && *taskID == "" {
 		return errors.New("-set-notify needs -task with the id of the task or schedule to change")
 	}
-	if *setNotify != "" && *setProfile != "" {
-		return errors.New("give -set-notify and -set-profile one at a time")
+	if *setTimeLimit != "" && *taskID == "" {
+		return errors.New("-set-time-limit needs -task with the id of the task or schedule to change")
+	}
+	changes := 0
+	for _, given := range []string{*setProfile, *setNotify, *setTimeLimit} {
+		if given != "" {
+			changes++
+		}
+	}
+	if changes > 1 {
+		return errors.New("give -set-profile, -set-notify and -set-time-limit one at a time")
 	}
 
 	a, err := app.OpenProfile(*configPath, *profile)
@@ -70,6 +80,8 @@ func run() error {
 		return setTaskProfile(a, *taskID, *setProfile)
 	case *setNotify != "":
 		return setTaskNotify(a, *taskID, *setNotify)
+	case *setTimeLimit != "":
+		return say(a.SetTaskTimeLimit(*taskID, *setTimeLimit))
 	case *notifyTest != "":
 		return testNotify(a, *notifyTest)
 	case *taskID != "":

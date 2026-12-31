@@ -71,3 +71,22 @@ endfunction
 		t.Errorf("exit %d, %q", code, stderr)
 	}
 }
+
+func TestTimeLimitFromTheCommandLine(t *testing.T) {
+	c := newCommand(t)
+	store := tasks.Open(c.path("home/tasks"))
+	task, _ := store.Enqueue(tasks.Work{Kind: tasks.KindPlugin, Plugin: "x"}, "")
+	if stdout, stderr, code := c.run("", "-task", task.ID, "-set-time-limit", "1h"); code != 0 || !strings.Contains(stdout, "is stopped after 1h from now on") {
+		t.Errorf("exit %d, %q, %q", code, stdout, stderr)
+	}
+	if now, _ := store.Task(task.ID); now.TimeLimit != "1h" {
+		t.Errorf("saved %q", now.TimeLimit)
+	}
+	for want, args := range map[string][]string{
+		"over the longest one allowed": {"-task", task.ID, "-set-time-limit", "5h"}, "needs -task": {"-set-time-limit", "1h"}, "one at a time": {"-task", task.ID, "-set-time-limit", "1h", "-set-notify", "none"},
+	} {
+		if _, stderr, code := c.run("", args...); code != 1 || !strings.Contains(stderr, want) {
+			t.Errorf("%v: exit %d, %q", args, code, stderr)
+		}
+	}
+}

@@ -137,7 +137,7 @@ func TestTaskSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200, PluginTimeoutSeconds: 600, MaxProgressMessages: 10}
+	want := Tasks{MaxSchedules: 20, MaxQueued: 10, MinIntervalSeconds: 300, MinPromptIntervalSeconds: 900, MaxFailures: 5, ConfirmSchedules: false, KeepFinished: 200, PromptTimeoutSeconds: 7200, PluginTimeoutSeconds: 600, MaxPluginTimeoutSeconds: 7200, MaxProgressMessages: 10}
 	if !reflect.DeepEqual(cfg.Tasks, want) {
 		t.Errorf("got %+v, want %+v", cfg.Tasks, want)
 	}
@@ -319,6 +319,28 @@ func TestPluginTimeout(t *testing.T) {
 			}
 		} else if err != nil || cfg.Tasks.PluginTimeoutSeconds != want {
 			t.Errorf("%s: %d, %v", text, cfg.Tasks.PluginTimeoutSeconds, err)
+		}
+	}
+}
+
+func TestMaxPluginTimeout(t *testing.T) {
+	for text, want := range map[string][2]int{ // the usual limit and the longest, or a zero for an error
+		`{}`: {600, 7200},
+		`{"tasks": {"plugin_timeout_seconds": 9000}}`:                                   {9000, 9000},
+		`{"limits": {"tool_timeout_seconds": 9000}}`:                                    {9000, 9000},
+		`{"tasks": {"max_plugin_timeout_seconds": 300}}`:                                {300, 300},
+		`{"tasks": {"max_plugin_timeout_seconds": 20000}}`:                              {600, 20000},
+		`{"tasks": {"plugin_timeout_seconds": 900, "max_plugin_timeout_seconds": 300}}`: {},
+		`{"tasks": {"max_plugin_timeout_seconds": 0}}`:                                  {},
+		`{"tasks": {"max_plugin_timeout_seconds": 90000}}`:                              {},
+	} {
+		cfg, _, err := Load(write(t, text))
+		if want[0] == 0 {
+			if err == nil || !strings.Contains(err.Error(), "tasks.max_plugin_timeout_seconds") {
+				t.Errorf("%s: %v", text, err)
+			}
+		} else if got := [2]int{cfg.Tasks.PluginTimeoutSeconds, cfg.Tasks.MaxPluginTimeoutSeconds}; err != nil || got != want {
+			t.Errorf("%s: %v, %v", text, got, err)
 		}
 	}
 }

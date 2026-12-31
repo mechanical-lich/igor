@@ -160,3 +160,59 @@ return "finished"`))
 		t.Errorf("events: %q", r.events)
 	}
 }
+
+func (r *rig) limit(id, limit string) {
+	r.t.Helper()
+	if _, err := r.store.SetTimeLimit(id, limit); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+func TestAJobWithATimeLimitOfItsOwn(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, timed(1, 1))
+	// Longer than the usual one, for each kind of job.
+	r.write("plugins/job.bas", busy("job", "3", `return "finished"`))
+	scheduled := r.schedule("job", `{}`, "1h")
+	summed := r.summarized("job2", busy("job2", "3", `return "raw"`), "1h")
+	r.listen("In words.")
+	r.limit(scheduled, "20s")
+	r.limit(summed, "20s")
+	work := pluginWork("job", `{}`)
+	work.TimeLimit = "20s"
+	once := r.enqueue(work)
+	r.advance(time.Hour)
+	for what, task := range map[string]*tasks.Task{"scheduled": r.last(scheduled), "with a summary": r.last(summed), "one-off": r.task(once)} {
+		if task.Status != tasks.Done {
+			t.Errorf("%s: %s", what, task.Error)
+		}
+	}
+}
+
+func TestWhatATimedOutJobSays(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, func(cfg *config.Config) { timed(20, 20)(cfg); cfg.Tasks.MaxPluginTimeoutSeconds = 30 })
+	r.write("plugins/job.bas", busy("job", "9", `return 1`))
+	id := r.schedule("job", `{}`, "1h")
+	r.limit(id, "1s")
+	work := pluginWork("job", `{}`)
+	work.TimeLimit = "1s"
+	once := r.enqueue(work)
+	r.advance(time.Hour)
+	if got, want := r.last(id).Error, "the plugin was stopped after 1s, the time limit of schedule "+id+". To give it longer: igor -task "+id+" -set-time-limit <time>, such as 1h"; got != want {
+		t.Errorf("got %q", got)
+	}
+	if got := r.task(once).Error; !strings.HasPrefix(got, "the plugin was stopped after 1s, the time limit of this job. To give it longer, ask igor to schedule it again") {
+		t.Errorf("got %q", got)
+	}
+	// By the config, the schedule can still be given its own.
+	usual := r.jobLimit(&tasks.Task{ScheduleID: id})
+	if usual.For != 20*time.Second || !strings.Contains(usual.Says, "20 seconds, the limit set by tasks.plugin_timeout_seconds") || !strings.Contains(usual.Says, "-set-time-limit") {
+		t.Errorf("got %+v", usual)
+	}
+	// One over the maximum, which only a file can hold, is cut to that.
+	over := r.jobLimit(&tasks.Task{ScheduleID: id, Work: tasks.Work{TimeLimit: "2h"}})
+	if over.For != 30*time.Second || !strings.HasPrefix(over.Says, "30s, the longest that tasks.max_plugin_timeout_seconds") || !strings.Contains(over.Says, "a time limit of 2h") {
+		t.Errorf("got %+v", over)
+	}
+}

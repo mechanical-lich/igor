@@ -15,8 +15,8 @@ bin/igor-server
 
 It prints a line for each thing it does. Ctrl-C stops it: a plugin that is
 running finishes first, and a prompt task is interrupted and marked as failed. A plugin
-can take up to ten minutes, or what `tasks.plugin_timeout_seconds` says; the server prints
-which one it waits for. A second Ctrl-C quits at once: the plugin ends where it is, and is
+can take up to ten minutes, or [longer](schedules.md#how-long-a-run-may-take) if you allowed
+that; the server prints which one it waits for, and for how long at most. A second Ctrl-C quits at once: the plugin ends where it is, and is
 marked as failed when the server next starts. Only one server can run per home folder.
 
 There are two kinds of task, and a plugin can have a summary added:

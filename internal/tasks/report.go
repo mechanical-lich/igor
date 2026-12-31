@@ -203,6 +203,9 @@ func (w *Work) details(b *strings.Builder) {
 	if w.UsesModel() && w.Profile != nil {
 		line(b, "Profile", "%s", OneLine(w.Profile.Describe(), 300))
 	}
+	if w.TimeLimit != "" {
+		line(b, "Limit", "stopped after %s", OneLine(w.TimeLimit, 40))
+	}
 	if w.Notify != "" {
 		line(b, "Notify", "%s", OneLine(w.Notify, 64))
 	}
