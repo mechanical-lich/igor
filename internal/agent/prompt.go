@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/safetext"
 )
 
 // taskPrompt is added to the instructions of an interactive chat by UseTasks.
@@ -73,7 +74,44 @@ func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 	} else {
 		prompt += callListed
 	}
-	return prompt + promptRest
+	return prompt + promptRest + secretsPrompt(plugins)
+}
+
+// secretsPrompt tells a model that writes plugins which secrets there are, and is
+// empty if there are none. It is read when a chat starts, like the notes.
+func secretsPrompt(plugins *plugin.Registry) string {
+	all := plugins.Sandbox().Secrets().List()
+	if len(all) == 0 {
+		return ""
+	}
+	var b strings.Builder
+	b.WriteString("\n\n# Secrets\n\nThe user keeps these keys for plugins to use. You never see their values.\n")
+	inHeader, inAddress := "", ""
+	for _, s := range all {
+		b.WriteString("- " + s.Name)
+		if about := oneLine(safetext.Clean(s.Description)); about != "" {
+			b.WriteString(": " + about)
+		}
+		b.WriteString(". May be sent to: " + s.SentTo())
+		if s.Query != "" && len(s.Hosts) > 0 {
+			b.WriteString(". Goes in the address")
+			if inAddress == "" {
+				inAddress = s.Name
+			}
+		} else if inHeader == "" {
+			inHeader = s.Name
+		}
+		b.WriteByte('\n')
+	}
+	b.WriteString("\nUse one only inside run, with its name written out in quotes. ")
+	if inHeader != "" {
+		b.WriteString(`In a header: http_request("GET", url, "", {"Authorization": "Bearer " + secret("` + inHeader + `")}). `)
+	}
+	if inAddress != "" {
+		b.WriteString(`For one that goes in the address, give its name as the fifth argument and igor adds it: http_request("GET", url, "", {}, "` + inAddress + `"). `)
+	}
+	b.WriteString("Use https addresses. Never print, return, log or write a secret, or put it in an error. The user has to approve each version of a plugin that uses one, so finish writing it before you run it. Never dismiss a warning about a secret as a false alarm; tell the user about it.")
+	return b.String()
 }
 
 // How to call a workspace plugin when they are in the tool list, and when they
@@ -193,4 +231,4 @@ Built-in functions:
 - Files: file_read(path) file_write(path, text) file_append(path, text) file_exists(path) file_list(path) file_delete(path) dir_create(path)
 - Network: http_get(url) returns the body and fails on a non-2xx status; http_request(method, url, body, headers) returns {"status", "body", "headers"}
 
-print adds a line to the tool's output.`
+print adds a line to the tool's output. log_write(text) adds one to the plugin's log instead, which only the user can read.`

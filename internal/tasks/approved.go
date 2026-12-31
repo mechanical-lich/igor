@@ -103,6 +103,9 @@ func (s *Store) dropCopies() {
 		return
 	}
 	needed := map[string]bool{}
+	for _, fingerprint := range s.latestSecretUses() {
+		needed[fingerprint] = true
+	}
 	for _, id := range s.ids("schedules") {
 		sch, err := s.Schedule(id)
 		if err != nil && !errors.Is(err, ErrNotFound) {

@@ -50,7 +50,8 @@ func (r *lineReader) confirm(ctx context.Context, out io.Writer, question string
 	return r.answer(ctx, out, question, "Approve? Type yes to approve, anything else to refuse: ") == app.Approve
 }
 
-// ask puts a question that may have a third answer.
+// ask puts a question that may have a third answer. One that the question does not
+// offer is a no.
 func (r *lineReader) ask(ctx context.Context, out io.Writer, q app.Question) app.Decision {
 	prompt := "Overwrite? Type yes to overwrite, anything else to change nothing: "
 	switch q.Kind {
@@ -58,11 +59,18 @@ func (r *lineReader) ask(ctx context.Context, out io.Writer, q app.Question) app
 		prompt = "Type yes to send it there, anything else to change nothing: "
 	case app.AskChanged:
 		prompt = "Type yes to approve the new version, restore to put back the one you approved before, anything else to leave it as it is: "
+	case app.AskSecret:
+		prompt = "Type yes to approve, show to see the code first, anything else to refuse: "
+	case app.AskSecretCode:
+		prompt = "Type yes to approve, anything else to refuse: "
 	case app.AskBroken:
 		prompt = "Type restore to put back the version you approved before, anything else to leave it as it is: "
 	}
 	answer := r.answer(ctx, out, q.Text, prompt)
 	if answer == app.Approve && q.Kind == app.AskBroken || answer == app.Restore && q.Kind != app.AskChanged && q.Kind != app.AskBroken {
+		return app.Refuse
+	}
+	if answer == app.Show && q.Kind != app.AskSecret {
 		return app.Refuse
 	}
 	return answer
@@ -83,6 +91,8 @@ func (r *lineReader) answer(ctx context.Context, out io.Writer, question, prompt
 		return app.Approve
 	case "restore":
 		return app.Restore
+	case "show":
+		return app.Show
 	}
 	return app.Refuse
 }

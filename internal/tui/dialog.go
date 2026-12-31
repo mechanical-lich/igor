@@ -20,6 +20,7 @@ type dialog struct {
 	approval bool
 	kind     app.QuestionKind
 	restore  func()   // for an approval that has this third answer, else nil
+	show     func()   // the same, for one about code that can be looked at first
 	prompts  []string // what to ask for, the longest first
 	typed    string
 	ctx      context.Context // for an approval: whether the answer is still wanted
@@ -119,6 +120,8 @@ func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error
 		title = "Overwrite these files?"
 	case app.AskServer:
 		title = "Send this to another server?"
+	case app.AskSecret, app.AskSecretCode:
+		title = "Let this plugin use a secret?"
 	}
 	return a.put(question{ctx: ctx, title: title, q: q}), nil
 }
@@ -161,6 +164,9 @@ func (m *model) ask(q question) {
 	case d.kind == app.AskBroken:
 		d.yes, d.restore = nil, restore
 		d.prompts = []string{"Type restore and press Enter to do so. Esc leaves it: ", "restore + Enter, or Esc: ", "Answer: "}
+	case d.kind == app.AskSecret:
+		d.show = func() { q.answer <- app.Show }
+		d.prompts = []string{"yes approves, show shows the code first, Esc refuses: ", "yes, show or Esc: ", "Answer: "}
 	case d.kind == app.AskServer:
 		d.prompts = []string{"Type yes and press Enter to send it. Esc changes nothing: ", "yes + Enter sends it, Esc does not: ", "Send it? "}
 	case d.kind == app.AskOverwrite:
@@ -256,6 +262,14 @@ func (m *model) dialogKey(msg tea.KeyPressMsg) tea.Cmd {
 				}
 				m.dialog = nil
 				d.restore()
+				m.nextDialog()
+				return nil
+			case "show":
+				if d.show == nil {
+					break
+				}
+				m.dialog = nil
+				d.show()
 				m.nextDialog()
 				return nil
 			case "y", "yes":

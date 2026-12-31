@@ -18,8 +18,10 @@ import (
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/pluginlog"
 	"github.com/mechanical-lich/igor/internal/review"
 	"github.com/mechanical-lich/igor/internal/sandbox"
+	"github.com/mechanical-lich/igor/internal/secrets"
 	"github.com/mechanical-lich/igor/internal/server"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
@@ -45,11 +47,15 @@ const (
 	Refuse  = agent.Refuse
 	Approve = agent.Approve
 	Restore = agent.Restore
+	Show    = agent.Show
 
 	AskChanged   = agent.AskChanged
 	AskBroken    = agent.AskBroken
 	AskOverwrite = agent.AskOverwrite
 	AskServer    = agent.AskServer
+
+	AskSecret     = agent.AskSecret
+	AskSecretCode = agent.AskSecretCode
 )
 
 // App is igor for one config file and home folder.
@@ -71,8 +77,13 @@ type App struct {
 	// before the one a saved chat remembers.
 	asked bool
 	// home is the address of the model server that the config itself names.
-	home string
+	home    string
+	secrets *secrets.Store
 }
+
+// Warnings are things about the setup that the user should know when igor
+// starts.
+func (a *App) Warnings() []string { return a.secrets.Warnings() }
 
 // Open reads the config. Nothing is created until something needs it.
 func Open(configPath string) (*App, error) { return OpenProfile(configPath, "") }
@@ -90,9 +101,14 @@ func OpenProfile(configPath, profile string) (*App, error) {
 			home = plain.Model.BaseURL
 		}
 	}
+	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
+	if err := kept.Err(); err != nil {
+		return nil, err
+	}
 	store := tasks.Open(cfg.TaskDir())
 	return &App{
-		asked: profile != "", home: home,
+		secrets: kept,
+		asked:   profile != "", home: home,
 		cfg: cfg, configFound: found,
 		chats: chat.Open(cfg.ChatDir()),
 		tasks: store,
@@ -161,6 +177,7 @@ func (a *App) openTools(cfg config.Config) (*workbench, error) {
 		sb.Close()
 		return nil, err
 	}
+	agent.GuardSecrets(plugins, a.taskOptions(cfg), "")
 	return &workbench{sb, plugins}, nil
 }
 
@@ -303,6 +320,26 @@ func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
 	}
 	defer w.sandbox.Close()
 	return agent.ResumeSchedule(ctx, a.taskOptions(a.cfg), w.plugins, id)
+}
+
+// ApproveSecrets shows the user a plugin that uses secrets and asks whether it may.
+// It runs nothing. ErrDeclined is returned if they refuse.
+func (a *App) ApproveSecrets(ctx context.Context, plugin string) (string, error) {
+	w, err := a.openTools(a.cfg)
+	if err != nil {
+		return "", err
+	}
+	defer w.sandbox.Close()
+	return agent.ApproveSecrets(ctx, a.taskOptions(a.cfg), w.plugins, plugin)
+}
+
+// PluginLog returns what a plugin has logged, or "" if that is nothing.
+func (a *App) PluginLog(plugin string) (string, error) {
+	dir := a.cfg.PluginLogDir()
+	if dir == "" {
+		return "", errors.New("logging is turned off by log_dir in the config, so plugins keep no logs")
+	}
+	return pluginlog.Read(dir, plugin)
 }
 
 // Inbox is what has happened since the user was last told, as things stood when

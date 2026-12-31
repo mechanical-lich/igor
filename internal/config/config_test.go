@@ -266,3 +266,23 @@ func TestAutoApprove(t *testing.T) {
 		t.Errorf("through a link: %v", err)
 	}
 }
+
+func TestSecretUseCanBeAutoApproved(t *testing.T) {
+	cfg, _, err := Load(write(t, `{"tasks": {"auto_approve": ["secret_use"]}}`))
+	if err != nil || !cfg.Tasks.AutoApproves(SecretUse) || cfg.Tasks.AutoApproves(PluginChanges) {
+		t.Errorf("%v, %v", cfg.Tasks.AutoApprove, err)
+	}
+}
+
+func TestFilesForSecretsAndPluginLogs(t *testing.T) {
+	cfg, _, err := Load(write(t, `{"home": "h"}`))
+	if err != nil || cfg.SecretsPath() != filepath.Join(cfg.Home, "secrets.json") || cfg.PluginLogDir() != filepath.Join(cfg.Home, "logs", "plugins") {
+		t.Errorf("%s, %s, %v", cfg.SecretsPath(), cfg.PluginLogDir(), err)
+	}
+	if cfg, _, _ := Load(write(t, `{"log_dir": ""}`)); cfg.PluginLogDir() != "" {
+		t.Errorf("with logging off: %q", cfg.PluginLogDir())
+	}
+	if _, _, err := Load(write(t, `{"home": "h", "workspace": "h/logs/plugins"}`)); err == nil {
+		t.Error("plugins could read each other's logs there")
+	}
+}

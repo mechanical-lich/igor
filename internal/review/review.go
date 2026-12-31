@@ -214,6 +214,22 @@ func (r *Review) Text(lines int) string {
 	return b.String() + r.rest(hidden)
 }
 
+// Code shows a whole plugin, for somebody who is to decide about it. It is safe to
+// draw.
+func Code(v plugin.Version) string {
+	var b strings.Builder
+	for i, s := range v.Scripts {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(tasks.OneLine(s.Path, 200) + "\n")
+		for n, line := range splitLines(s.Text) {
+			fmt.Fprintf(&b, "  %3d  %s\n", n+1, codeLine(line))
+		}
+	}
+	return b.String()
+}
+
 // rest says how much was left out and where it is.
 func (r *Review) rest(hidden int) string {
 	if hidden == 0 {
