@@ -297,7 +297,11 @@ const PluginChanges Change = "plugin_changes"
 // model than when it was approved. Target says what counts.
 const ProfileChanges Change = "profile_changes"
 
-var changes = []Change{PluginChanges, ProfileChanges}
+// SecretUse is a plugin, or a new version of one, using a secret for the first
+// time. It never covers a plugin with a warning that the value could be read.
+const SecretUse Change = "secret_use"
+
+var changes = []Change{PluginChanges, ProfileChanges, SecretUse}
 
 // AutoApproves reports whether a kind of change is accepted without asking.
 func (t *Tasks) AutoApproves(kind Change) bool { return slices.Contains(t.AutoApprove, kind) }
@@ -410,6 +414,18 @@ func (c *Config) ChatDir() string { return filepath.Join(c.Home, "chats") }
 // NotesPath is the file holding what the user has asked igor to remember.
 func (c *Config) NotesPath() string { return filepath.Join(c.Home, "notes.md") }
 
+// SecretsPath is the file in which the user keeps keys that plugins may use.
+func (c *Config) SecretsPath() string { return filepath.Join(c.Home, "secrets.json") }
+
+// PluginLogDir is where the lines that plugins log are kept. It is empty if
+// logging is turned off.
+func (c *Config) PluginLogDir() string {
+	if c.LogDir == "" {
+		return ""
+	}
+	return filepath.Join(c.LogDir, "plugins")
+}
+
 // inside reports whether path is dir itself or somewhere beneath it.
 func inside(dir, path string) bool {
 	rel, err := filepath.Rel(dir, path)
@@ -477,6 +493,9 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	}
 	if inside(c.Workspace, c.LogDir) {
 		return fmt.Errorf("log_dir %s is inside the workspace; plugins could read and change the logs there", c.LogDir)
+	}
+	if inside(c.PluginLogDir(), c.Workspace) {
+		return fmt.Errorf("the workspace %s is inside the folder for plugin logs, %s; plugins could read and change them there", c.Workspace, c.PluginLogDir())
 	}
 	return nil
 }

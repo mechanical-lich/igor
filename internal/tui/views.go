@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -9,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -259,7 +261,13 @@ func (m *model) listKey(msg tea.KeyPressMsg) tea.Cmd {
 	}
 	id := rows[at].id
 	if m.view == viewInbox {
-		id = m.overview.Inbox.Entries[at].About
+		entry := m.overview.Inbox.Entries[at]
+		if id = entry.About; key == "enter" && entry.Approve != "" {
+			return m.approveSecrets(entry.Approve)
+		}
+		if id == "" {
+			return nil // all there is to know is in the entry
+		}
 	}
 	switch key {
 	case "enter":
@@ -388,6 +396,19 @@ func (m *model) resume(id string) tea.Cmd {
 	a, ctx := m.app, m.ctx
 	return func() tea.Msg {
 		said, err := a.ResumeSchedule(ctx, id)
+		return doneMsg{said, err}
+	}
+}
+
+// approveSecrets has the user decide about a plugin that uses a secret.
+func (m *model) approveSecrets(plugin string) tea.Cmd {
+	m.tell("Reading the plugin…")
+	a, ctx := m.app, m.ctx
+	return func() tea.Msg {
+		said, err := a.ApproveSecrets(ctx, plugin)
+		if errors.Is(err, app.ErrDeclined) {
+			said, err = "Not approved, so the plugin "+oneLine(plugin)+" does not run.", nil
+		}
 		return doneMsg{said, err}
 	}
 }

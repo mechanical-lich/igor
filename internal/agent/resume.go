@@ -20,6 +20,7 @@ const (
 	Refuse Answer = iota
 	Approve
 	Restore // put back the version approved before
+	Show    // show the code, and ask again
 )
 
 // QuestionKind says which answers a Question has besides refusing.
@@ -34,10 +35,15 @@ const (
 	AskOverwrite
 	// AskServer: approve sending something to another model server.
 	AskServer
+	// AskSecret: approve that a plugin uses a secret, or see its code first.
+	AskSecret
+	// AskSecretCode: the same with the code there to read.
+	AskSecretCode
 )
 
 // Question is one that needs more than Confirm: about a schedule whose plugin is
-// not the approved version, or about another model server.
+// not the approved version, about another model server, or about a plugin that
+// uses a secret.
 type Question struct {
 	Kind QuestionKind
 	Text string
@@ -220,6 +226,10 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 	if err := t.tryLoading(sch, now); err != nil {
 		return "", fmt.Errorf("the schedule was not resumed: %w", err)
 	}
+	// Its runs could not ask.
+	if err := t.plugins.CheckSecrets(ctx, t.loaded(sch, now)); err != nil {
+		return "", fmt.Errorf("%s%w", notResumed, err)
+	}
 	return t.resume(sch.ID, now, asked || !different)
 }
 
@@ -300,7 +310,11 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string) string {
 	if err == nil {
 		when = t.Store.Show(next)
 	}
-	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, whenLines(sch.Timing, "Next run", when), keepsRunning)
+	secrets := ""
+	if v, ok := plugin.Read(t.plugins.Sandbox(), sch.Plugin, file); ok && file != "" {
+		secrets = secretLines(t.plugins, t.plugins.ReadSecretUse(v))
+	}
+	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, secrets+whenLines(sch.Timing, "Next run", when), keepsRunning)
 }
 
 // askChanged shows the user what changed. It returns Approve or Restore, or an

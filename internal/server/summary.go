@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/agent"
-	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/secrets"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -44,13 +44,9 @@ func notDone(t *tasks.Task) string {
 
 // collect runs the plugin of a task with a summary.
 func (s *Server) collect(ctx context.Context, t *tasks.Task, b *bench) (outcome, error) {
-	printed, value, err := b.plugins.CallValue(ctx, t.Plugin, string(t.Args))
+	text, report, err := b.plugins.Collect(ctx, t.Plugin, string(t.Args))
 	if err != nil {
-		return outcome{result: printed}, err
-	}
-	text, report, err := plugin.ToSummarize(printed, value)
-	if err != nil {
-		return outcome{}, err
+		return outcome{result: text}, err
 	}
 	return outcome{quiet: !report, collected: &tasks.Collected{At: s.store.Now(), Text: clip(text, maxResult)}}, nil
 }
@@ -98,6 +94,9 @@ func (s *Server) summarize(ctx context.Context, t *tasks.Task, b *bench) (string
 	req := agent.Summary{
 		Instruction: strings.TrimSpace(t.Summarize), Collected: t.Collected.Text, CollectedAt: s.store.Show(t.Collected.At),
 		ContextTokens: b.cfg.Model.ContextTokens,
+		// What was collected has been through this already. That may have been
+		// before a secret was added to the file, and the rest has not.
+		Blank: secrets.Open(s.cfg.SecretsPath(), s.cfg.Workspace).Blank,
 	}
 	if t.ScheduleID != "" {
 		previous, at := s.store.Previous(t.ScheduleID)

@@ -67,6 +67,7 @@ type Tool struct {
 	hash    [32]byte // of the source and everything it imports
 	version Version
 	output  *strings.Builder // collects PRINT output during a call
+	secrets SecretUse
 }
 
 // Schema returns the tool's parameters as a JSON schema object.
@@ -109,6 +110,7 @@ type Registry struct {
 	disabled map[string]bool // built-in tools hidden by Disable
 
 	callCtx context.Context // context of the call in progress
+	allow   AllowSecrets
 }
 
 // NewRegistry loads the built-in plugins. A broken built-in is a bug in igor,
@@ -196,7 +198,7 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 			tool, err = r.load(strings.TrimSuffix(file, ".bas"), src.Scripts[0].Text, src.libs)
 			if err != nil {
 				delete(r.user, file)
-				r.errs[file] = err.Error()
+				r.errs[file] = r.blankError(err).Error()
 				continue
 			}
 			tool.hash, tool.version = src.hash, src.Version
@@ -336,8 +338,8 @@ func (r *Registry) find(name string) *Tool {
 }
 
 // newInterpreter builds an interpreter wired to the sandbox. It can import only
-// the scripts in libs.
-func (r *Registry) newInterpreter(output *strings.Builder, libs map[string]library) *basic.MechBasic {
+// the scripts in libs. src is the plugin it is for.
+func (r *Registry) newInterpreter(output *strings.Builder, src string, libs map[string]library) *basic.MechBasic {
 	mb := basic.NewMechanicalBasic()
 	mb.SetMaxIterations(r.limits.MaxIterations)
 	mb.SetMaxCallDepth(500)
@@ -354,8 +356,11 @@ func (r *Registry) newInterpreter(output *strings.Builder, libs map[string]libra
 		}
 		return lib.source, lib.err
 	})
-	r.sb.Register(mb, func() context.Context { return r.callCtx })
+	r.sb.Register(unlessOwn{mb, src, libs}, func() context.Context { return r.callCtx })
 	registerDataLib(mb, func() context.Context { return r.callCtx })
+	if !definesOwn(sandbox.SecretFunc, src, libs) {
+		mb.SetSensitiveValues(sensitive)
+	}
 	return mb
 }
 
@@ -366,7 +371,7 @@ func (r *Registry) timeout(ctx context.Context) (context.Context, context.Cancel
 // load compiles a plugin and reads its manifest.
 func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool, error) {
 	tool := &Tool{output: &strings.Builder{}}
-	tool.mb = r.newInterpreter(tool.output, libs)
+	tool.mb = r.newInterpreter(tool.output, src, libs)
 
 	ctx, cancel := r.timeout(context.Background())
 	defer cancel()
@@ -376,10 +381,10 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 	if err := tool.mb.LoadContext(ctx, src); err != nil {
 		return nil, withSourceLine(err, src)
 	}
-	if warnings, err := tool.mb.Lint(src); err == nil {
-		for _, w := range warnings {
-			tool.Warnings = append(tool.Warnings, quoteSource(w.String(), src, w.Line, w.Column))
-		}
+	var warnings []basic.Warning
+	warnings, tool.secrets = r.lint(tool.mb, src, libs)
+	for _, w := range warnings {
+		tool.Warnings = append(tool.Warnings, r.sb.Secrets().Blank(quoteSource(w.String(), src, w.Line, w.Column)))
 	}
 	if !tool.mb.HasFunction("manifest") {
 		return nil, errors.New("plugin must define a manifest() function")
@@ -392,7 +397,8 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 	if err != nil {
 		return nil, fmt.Errorf("manifest(): %w", err)
 	}
-	manifest, ok := raw.(map[string]any)
+	// manifest() may have read a file, and what it returns goes to the model.
+	manifest, ok := r.sb.Secrets().BlankAll(raw).(map[string]any)
 	if !ok {
 		return nil, errors.New("manifest() must return a map")
 	}
@@ -489,16 +495,29 @@ func quoteSource(msg, src string, lineNo, col int) string {
 
 // Call runs a tool with the JSON arguments the model supplied and returns
 // its result as text. Anything the plugin PRINTs comes before the return value.
+//
+// Secrets are blanked in what comes out of it; see CallValue.
 func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, error) {
 	printed, value, err := r.CallValue(ctx, name, argsJSON)
 	if err != nil {
 		return printed, err
 	}
-	return printed + toText(value), nil
+	return r.asText(printed, value), nil
+}
+
+// asText joins what a plugin printed and a value from it. Secrets are blanked once
+// more, because turning a value into JSON can change how it is written.
+func (r *Registry) asText(printed string, value any) string {
+	return r.sb.Secrets().Blank(printed + toText(value))
 }
 
 // CallValue is Call with what the plugin printed apart from the value it
 // returned.
+//
+// This is where text leaves a plugin, so secrets are blanked here, in both and in
+// the error. What is kept in chats, logs and records comes from here. Whoever
+// makes text of the value uses asText. A plugin that uses secrets is run only if
+// the user has approved that.
 func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printed string, value any, err error) {
 	tool := r.find(name)
 	if tool == nil {
@@ -517,11 +536,17 @@ func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printe
 		return "", nil, err
 	}
 
-	ctx, cancel := r.timeout(ctx)
+	// Before the time limit starts, as the user may take a while to answer.
+	if err := r.CheckSecrets(ctx, tool); err != nil {
+		return "", nil, r.blankError(err)
+	}
+
+	ctx, cancel := r.timeout(sandbox.ForPlugin(ctx, tool.Name, tool.secrets.Names))
 	defer cancel()
 	r.callCtx = ctx
 	defer func() { r.callCtx = context.Background() }()
 
+	blank := r.sb.Secrets()
 	tool.output.Reset()
 	value, err = tool.mb.CallContext(ctx, "run", normalize(args))
 	printed = tool.output.String()
@@ -532,9 +557,9 @@ func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printe
 		if errors.As(err, &limit) && errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
 		}
-		return printed, nil, err
+		return blank.Blank(printed), nil, r.blankError(err)
 	}
-	return printed, value, nil
+	return blank.Blank(printed), blank.BlankAll(value), nil
 }
 
 // checkRequired names every required argument that is missing. A null counts as

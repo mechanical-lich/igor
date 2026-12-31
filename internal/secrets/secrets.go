@@ -1,0 +1,367 @@
+// Package secrets keeps the keys that the user lets plugins use, and finds them
+// in text so that they do not end up where they could be read.
+//
+// They are in one file in igor's home folder, which only the user writes. No
+// value leaves this package except through Value, which is for handing it to a
+// plugin that the user has approved, or to a request.
+package secrets
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode/utf8"
+)
+
+// minLength is the shortest value allowed. Something shorter would turn up in
+// ordinary text by chance, and be blanked there.
+const minLength = 8
+
+// Secret is what may be known about one: everything but its value.
+type Secret struct {
+	Name, Description string
+	// Hosts are where the value may be sent: host names in lower case, with a port
+	// if it is not the usual one. With none it may be sent to any host, and the
+	// user's approval of the plugin is what guards it.
+	Hosts []string
+	// Query is the query parameter that igor puts the value in, for a service
+	// that takes its key in the address. It is empty for the others.
+	Query string
+}
+
+// Allows reports whether the value may be sent to the host and port of an
+// address. A host listed without a port allows only the usual one.
+func (s *Secret) Allows(u *url.URL) bool {
+	port := u.Port()
+	if port == "" {
+		port = usualPorts[u.Scheme]
+	}
+	return len(s.Hosts) == 0 || slices.Contains(s.Hosts, Place(u)) || slices.Contains(s.Hosts, place(u.Hostname(), port))
+}
+
+// SentTo says in words where the value may go.
+func (s *Secret) SentTo() string {
+	if len(s.Hosts) == 0 {
+		return "any host"
+	}
+	return strings.Join(s.Hosts, ", ")
+}
+
+type entry struct {
+	Secret
+	value string
+	// problem is why the value cannot be used, if it cannot.
+	problem error
+}
+
+// known is a value that igor has read at some time.
+type known struct{ name, value string }
+
+// Store reads the secrets file, again whenever it has changed. It is safe to
+// use from several goroutines.
+type Store struct {
+	path, workspace string
+
+	mu      sync.Mutex
+	read    fs.FileInfo // the file as it was read; nil if there was none
+	started bool
+	entries map[string]entry
+	err     error
+	// known also holds values that have since been changed or removed: a plugin
+	// may still have one in a variable.
+	known    []known
+	forms    []form
+	replacer *strings.Replacer
+}
+
+// Open returns the secrets in a file, which need not exist. If the file cannot
+// be used, Err says why and there are no secrets until that is put right.
+func Open(path, workspace string) *Store {
+	s := &Store{path: path, workspace: workspace}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	return s
+}
+
+// Err is what is wrong with the file. Programs refuse to start with one.
+func (s *Store) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	return s.err
+}
+
+// Warnings are things the user should know that do not stop igor.
+func (s *Store) Warnings() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	var out []string
+	if s.read != nil && runtime.GOOS != "windows" && s.read.Mode().Perm()&0o044 != 0 {
+		out = append(out, fmt.Sprintf("other users of this computer can read your secrets. To stop that, run: chmod 600 %q", s.path))
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.entries)) {
+		e := s.entries[name]
+		if e.problem != nil {
+			out = append(out, e.problem.Error())
+		}
+		if e.Query != "" && len(e.Hosts) == 0 {
+			out = append(out, fmt.Sprintf(`igor does not add the secret %q to an address until it has a list of hosts in secrets.json, although it has "query"`, name))
+		}
+	}
+	return out
+}
+
+// List describes the secrets there are, sorted by name.
+func (s *Store) List() []Secret {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.refresh()
+	var out []Secret
+	for _, name := range slices.Sorted(maps.Keys(s.entries)) {
+		out = append(out, s.entries[name].Secret)
+	}
+	return out
+}
+
+// Get describes one secret, or returns an error that names those there are.
+func (s *Store) Get(name string) (Secret, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, err := s.get(name)
+	return e.Secret, err
+}
+
+// Value returns the value of a secret.
+func (s *Store) Value(name string) (string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e, err := s.get(name)
+	if err != nil {
+		return "", err
+	}
+	return e.value, e.problem
+}
+
+func (s *Store) get(name string) (entry, error) {
+	s.refresh()
+	if s.err != nil {
+		// Not what the mistake is: this goes to the model, and that names folders.
+		return entry{}, errors.New("no secret can be used, because there is a mistake in the user's secrets.json. igor says what it is when it is started")
+	}
+	if e, ok := s.entries[name]; ok {
+		return e, nil
+	}
+	if len(s.entries) == 0 {
+		return entry{}, fmt.Errorf("there is no secret named %q, nor any other. Only the user can add one, in the file secrets.json in igor's home folder", name)
+	}
+	return entry{}, fmt.Errorf("there is no secret named %q. The ones there are: %s", name, strings.Join(slices.Sorted(maps.Keys(s.entries)), ", "))
+}
+
+// refresh reads the file if it is not as it was. Call it with the lock held.
+func (s *Store) refresh() {
+	now, err := os.Stat(s.path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		s.read, s.entries, s.err, s.started = nil, nil, nil, true
+		return
+	case err != nil:
+		s.read, s.entries, s.started = nil, nil, true
+		s.err = fmt.Errorf("the secrets file cannot be read: %w", err)
+		return
+	}
+	if s.started && s.read != nil && os.SameFile(s.read, now) && s.read.Size() == now.Size() &&
+		s.read.ModTime().Equal(now.ModTime()) && s.read.Mode() == now.Mode() {
+		return
+	}
+	s.read, s.started = now, true
+	s.entries, s.err = load(s.path, s.workspace)
+	if s.err != nil {
+		s.entries = nil
+		return
+	}
+	for _, name := range slices.Sorted(maps.Keys(s.entries)) {
+		if k := (known{name, s.entries[name].value}); k.value != "" && !slices.Contains(s.known, k) {
+			s.known = append(s.known, k)
+		}
+	}
+	s.prepare()
+}
+
+var (
+	nameRE  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)
+	queryRE = regexp.MustCompile(`^[A-Za-z0-9_.\-]{1,100}$`)
+)
+
+func load(path, workspace string) (map[string]entry, error) {
+	if within(workspace, path) {
+		return nil, fmt.Errorf("the secrets file %s is inside the workspace %s, where plugins and the model could read it. Move one of them, or change home or workspace in the config", path, workspace)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the secrets file cannot be read: %w", err)
+	}
+	type written struct {
+		Description string   `json:"description"`
+		Value       *string  `json:"value"`
+		Env         *string  `json:"env"`
+		Hosts       []string `json:"hosts"`
+		Query       string   `json:"query"`
+	}
+	var all map[string]written
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&all); err != nil {
+		// The error can quote a few characters of the file, but only where a
+		// value is not even a string.
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	if dec.More() {
+		return nil, fmt.Errorf("%s: there is something after the end of the list of secrets", path)
+	}
+
+	entries := map[string]entry{}
+	for _, name := range slices.Sorted(maps.Keys(all)) {
+		w := all[name]
+		wrong := func(format string, args ...any) error {
+			return fmt.Errorf("%s: the secret %q %s", path, name, fmt.Sprintf(format, args...))
+		}
+		if !nameRE.MatchString(name) {
+			return nil, wrong("needs a simpler name: letters, digits and _ only, not starting with a digit, and 64 at most")
+		}
+		e := entry{Secret: Secret{Name: name, Description: strings.Join(strings.Fields(w.Description), " "), Query: w.Query}}
+		switch {
+		case (w.Value == nil) == (w.Env == nil):
+			return nil, wrong(`needs either "value" or "env", and not both`)
+		case w.Value != nil:
+			e.value = *w.Value
+			if utf8.RuneCountInString(e.value) < minLength {
+				return nil, wrong("has a value shorter than %d characters. That would be found in ordinary text by chance", minLength)
+			}
+		default:
+			e.value = os.Getenv(*w.Env)
+			if e.value == "" {
+				// The variable may well be set for one program and not another.
+				e.problem = fmt.Errorf("the secret %q cannot be used, because the environment variable %s is not set for this program", name, *w.Env)
+			} else if utf8.RuneCountInString(e.value) < minLength {
+				return nil, wrong("comes from the environment variable %s, which holds fewer than %d characters. That would be found in ordinary text by chance", *w.Env, minLength)
+			}
+		}
+		if w.Query != "" && !queryRE.MatchString(w.Query) {
+			return nil, wrong(`has a "query" that is not the name of a query parameter: %q`, w.Query)
+		}
+		for _, host := range w.Hosts {
+			plain, ok := readPlace(host)
+			if !ok {
+				return nil, wrong("has %q in hosts, which has to be a host name, such as api.example.com, or one with a port, such as api.example.com:8443, with no https://, path or *", host)
+			}
+			if !slices.Contains(e.Hosts, plain) {
+				e.Hosts = append(e.Hosts, plain)
+			}
+		}
+		entries[name] = e
+	}
+	return entries, nil
+}
+
+// usualPorts are the ones that need not be written.
+var usualPorts = map[string]string{"https": "443", "http": "80"}
+
+// Place is the host of an address as it is written in a list of hosts: with its
+// port, unless that is the usual one for the address.
+func Place(u *url.URL) string {
+	port := u.Port()
+	if port == usualPorts[u.Scheme] {
+		port = ""
+	}
+	return place(u.Hostname(), port)
+}
+
+func place(host, port string) string {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		host = ip.String() // an IPv6 address can be written in several ways
+	}
+	if port == "" {
+		return host
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// readPlace reads an entry of a list of hosts: a name or an IP address, which may
+// have a port after it. An IPv6 address has to be in brackets then.
+func readPlace(text string) (string, bool) {
+	text = strings.TrimSpace(text)
+	host, port := text, ""
+	if _, err := netip.ParseAddr(text); err != nil {
+		inner, bracketed := strings.CutPrefix(text, "[")
+		inner, closed := strings.CutSuffix(inner, "]")
+		switch {
+		case bracketed && closed:
+			host = inner
+		case strings.Contains(text, ":"):
+			if host, port, err = net.SplitHostPort(text); err != nil {
+				return "", false
+			}
+			n, err := strconv.ParseUint(port, 10, 16)
+			if err != nil || n == 0 {
+				return "", false
+			}
+			port = strconv.FormatUint(n, 10)
+		}
+		ip, err := netip.ParseAddr(host)
+		if strings.HasPrefix(text, "[") && (err != nil || !ip.Is6()) {
+			return "", false
+		}
+		if err != nil && strings.ContainsAny(host, "/:*?#@[] \t") {
+			return "", false
+		}
+	}
+	if strings.Trim(host, ".") == "" {
+		return "", false
+	}
+	return place(host, port), true
+}
+
+// within reports whether a file is in a folder, by any name either goes by.
+// Asking the file system whether two folders are the same one covers symlinks
+// and systems that do not tell upper case from lower.
+func within(folder, file string) bool {
+	root, err := os.Stat(folder)
+	if err != nil {
+		return false // not made yet, so there is nothing in it
+	}
+	real, err := filepath.EvalSymlinks(file)
+	if err != nil {
+		real = file
+	}
+	for _, at := range []string{file, real} {
+		if full, err := filepath.Abs(at); err == nil {
+			at = full
+		}
+		for dir := filepath.Dir(at); ; dir = filepath.Dir(dir) {
+			if info, err := os.Stat(dir); err == nil && os.SameFile(info, root) {
+				return true
+			}
+			if dir == filepath.Dir(dir) {
+				break
+			}
+		}
+	}
+	return false
+}

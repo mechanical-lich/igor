@@ -427,3 +427,45 @@ func TestProfilesFromTheCommandLine(t *testing.T) {
 		t.Errorf("unknown: exit %d, %q", code, stderr)
 	}
 }
+
+func TestSecretsFromTheCommandLine(t *testing.T) {
+	c := newCommand(t)
+	c.write("home/secrets.json", `{"token": {"description": "Tracker", "value": "s3cr3t-Value", "hosts": ["example.com"]}}`)
+	c.write("home/workspace/plugins/issues.bas", strings.Replace(greetPlugin, `return "hello"`, "log_write(\"ran\")\n    return len(secret(\"token\"))", 1))
+	use := toolCall("run_plugin", `{"name": "greet"}`)
+
+	// Refused with -p, even with a yes waiting, and told in the inbox.
+	c.script(use, text("Could not"))
+	stdout, stderr, _ := c.run("yes\n", "-p", "go")
+	if stdout != "Could not\n" || !strings.Contains(stderr, "FAILED error: the plugin greet was not run: it uses the secret token") {
+		t.Errorf("stdout %q, stderr:\n%s", stdout, stderr)
+	}
+	if stdout, _, _ := c.run("", "-inbox"); !strings.Contains(stdout, "greet: uses token; a run was refused on ") || !strings.Contains(stdout, "igor -approve greet") {
+		t.Errorf("-inbox printed:\n%s", stdout)
+	}
+	if stdout, _, _ := c.run("", "-plugin-log", "greet"); stdout != "The plugin greet has not logged anything.\n" {
+		t.Errorf("-plugin-log printed %q", stdout)
+	}
+
+	stdout, stderr, code := c.run("no\n", "-approve", "greet")
+	if code != 1 || stdout != "" || !strings.Contains(stderr, "Tracker") || !strings.Contains(stderr, "not approved") {
+		t.Errorf("declined: exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+	stdout, stderr, code = c.run("show\nyes\n", "-approve", "greet")
+	if code != 0 || !strings.Contains(stdout, "may now use token") || !strings.Contains(stderr, "All of its code:") {
+		t.Errorf("approved: exit %d, stdout %q, stderr:\n%s", code, stdout, stderr)
+	}
+
+	c.script(use, text("Done"))
+	if _, stderr, _ := c.run("", "-p", "go"); !strings.Contains(stderr, "  <- 12\n") {
+		t.Errorf("after approving:\n%s", stderr)
+	}
+	if stdout, _, _ := c.run("", "-plugin-log", "greet"); !strings.HasSuffix(stdout, "  ran\n") {
+		t.Errorf("-plugin-log printed %q", stdout)
+	}
+
+	c.write("home/secrets.json", `{"token": {"value": "short"}}`)
+	if _, stderr, code := c.run("", "-chats"); code != 1 || !strings.Contains(stderr, "shorter than 8 characters") {
+		t.Errorf("exit %d, stderr %q", code, stderr)
+	}
+}

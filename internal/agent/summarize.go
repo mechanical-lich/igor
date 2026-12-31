@@ -21,6 +21,9 @@ type Summary struct {
 	// ContextTokens is the model's context window, or 0 for no limit on what is
 	// sent.
 	ContextTokens int
+	// Blank takes the user's secrets out of a text. Everything that goes to the
+	// model or comes from it passes through it.
+	Blank func(string) string
 }
 
 const summaryInstructions = `You word a summary of data that a script has collected. You have no tools and cannot look anything up, so go only by what is given here, and do not guess at anything that is missing.
@@ -47,6 +50,9 @@ const (
 // Summarize has the model make a summary, in one request without any tools. given
 // is how many bytes of the collected data it was sent.
 func Summarize(ctx context.Context, model llm.Client, s Summary, recorder Recorder) (text string, given int, err error) {
+	for _, text := range []*string{&s.Instruction, &s.Collected, &s.Previous} {
+		*text = s.Blank(*text)
+	}
 	messages, given, err := s.messages()
 	if err != nil {
 		return "", 0, err
@@ -58,9 +64,13 @@ func Summarize(ctx context.Context, model llm.Client, s Summary, recorder Record
 		err = errors.New("the model gave an empty answer")
 	}
 	if err != nil {
+		if text := s.Blank(err.Error()); text != err.Error() {
+			err = errors.New(text)
+		}
 		a.record("error", map[string]any{"error": err.Error()})
 		return "", given, err
 	}
+	reply.Content = s.Blank(reply.Content)
 	entry := map[string]any{"content": reply.Content}
 	if reply.Usage != nil {
 		entry["prompt_tokens"], entry["completion_tokens"] = reply.Usage.PromptTokens, reply.Usage.CompletionTokens
