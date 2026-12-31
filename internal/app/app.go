@@ -59,6 +59,9 @@ const (
 	AskSecretCode = agent.AskSecretCode
 
 	AskCommand = agent.AskCommand
+
+	AskInstall     = agent.AskInstall
+	AskInstallCode = agent.AskInstallCode
 )
 
 // App is igor for one config file and home folder.

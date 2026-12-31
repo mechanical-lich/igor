@@ -25,6 +25,9 @@ bin/igor -libraries
 Two complete libraries to copy, for Discord and Slack, are in
 [Notifications](notifications.md#a-plugin-for-discord).
 
+igor can also [install](installing.md) libraries that others wrote, on their own or with a
+plugin that needs them. To offer yours, see [Publishing plugins](publishing.md).
+
 ## Using one
 
 ```basic
@@ -195,7 +198,6 @@ have. It does not check your secrets against it.
 
 ## Limits
 
-- Libraries are files in your workspace. igor cannot fetch, install or update them yet.
 - A version is what the manifest says. igor does not notice that the code was changed
   without a new one, although a plugin that uses a secret needs your approval again.
 - The code of a library is not checked for likely mistakes, as a plugin's is, apart from

@@ -28,6 +28,8 @@ endfunction
 - `manifest()` returns the tool's name, a description for the model, and its
   parameters. `type` is a JSON schema type, or an array of them if several are
   accepted, and defaults to `string`.
+- `manifest()` can also have a `"version"`, such as `"1.0"`. It is only of use if you
+  [publish](publishing.md) the plugin.
 - `run(args)` receives the arguments as a map and returns the result. Strings
   are passed to the model as they are; arrays and maps are sent as JSON.
   Anything the plugin `print`s is included before the return value.
@@ -61,10 +63,17 @@ A plugin with `"notifier": true` in its manifest can be used by `igor-server` to
 the results of scheduled work, for example to a chat service. See
 [Notifications](notifications.md) for what it is given, and for two to copy.
 
+## Plugins by others
+
+igor can [install](installing.md) plugins and libraries from the official repository or from
+any other that you name.
+
 ## Next
 
 - [Functions for plugins](plugin-functions.md): what a script can call.
 - [Libraries](libraries.md): code that several plugins share.
+- [Installing plugins](installing.md): getting them from others, updating and removing.
+- [Publishing plugins](publishing.md): making a repository of your own.
 - [Notifications](notifications.md): sending results to Discord, Slack or elsewhere.
 - [Secrets](secrets.md): using a key or token in a plugin.
 - [Commands](commands.md): running a program that you have defined.

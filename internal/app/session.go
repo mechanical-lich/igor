@@ -15,6 +15,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/sessionlog"
+	"github.com/mechanical-lich/igor/internal/shelf"
 )
 
 // EventKind says what an Event is about.
@@ -179,6 +180,7 @@ func (s *Session) equip(cfg config.Config) error {
 	s.agent.SetPluginMode(cfg.PluginMode)
 	s.agent.SetContextTokens(cfg.Model.ContextTokens)
 	s.agent.UseTasks(a.taskOptions(cfg))
+	s.agent.UseShelf(shelf.Open(cfg, a.tasks), a.taskOptions(cfg))
 	// Last, because the instructions say the notes are at the end.
 	s.agent.UseNotes(a.notes)
 	s.mu.Lock()

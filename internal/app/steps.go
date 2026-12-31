@@ -110,6 +110,10 @@ func (s *StepNames) Name(tool, args string) string {
 		return with("Looking up plugin", "name")
 	case agent.DescribeLibraryTool:
 		return with("Looking up library", "name")
+	case agent.SearchPluginsTool:
+		return with("Searching for plugins to install:", "query")
+	case agent.InstallPluginTool:
+		return with("Proposing to install", "name")
 	case config.RunCommandTool:
 		return with("Running command", "name")
 	case "remember":

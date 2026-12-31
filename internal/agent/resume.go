@@ -41,11 +41,16 @@ const (
 	AskSecretCode
 	// AskCommand: approve one run of a command.
 	AskCommand
+	// AskInstall: approve installing something, or read it first.
+	AskInstall
+	// AskInstallCode: the same with it there to read, or a change to what is
+	// installed, where there is nothing more to see.
+	AskInstallCode
 )
 
 // Question is one that needs more than Confirm: about a schedule whose plugin is
 // not the approved version, about another model server, about a plugin that
-// uses a secret, or about a command.
+// uses a secret, about a command, or about something to install.
 type Question struct {
 	Kind QuestionKind
 	Text string

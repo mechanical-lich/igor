@@ -66,6 +66,13 @@ type Config struct {
 	CommandsGiven commands.Definitions `json:"commands"`
 	Commands      *commands.Set        `json:"-"`
 
+	// PluginSources are repositories that plugins and libraries can be installed
+	// from, besides the official one, which OfficialSource turns off.
+	PluginSources  Sources `json:"plugin_sources"`
+	OfficialSource bool    `json:"official_source"`
+
+	baseDir string // the folder of the config file, which relative paths start from
+
 	shared *Config // as it was before a profile was applied; nil without profiles
 }
 
@@ -110,6 +117,7 @@ const RunCommandTool = "run_command"
 var hostTools = []string{
 	RunCommandTool, "run_plugin", "describe_plugin", "previous_runs", "remember", "forget",
 	"schedule_plugin", "schedule_prompt", "start_background_task", "list_tasks", "task_status", "cancel_task", "resume_schedule", "whats_new",
+	"describe_library", "search_plugins", "install_plugin",
 }
 
 // HostTools returns those names, which a command cannot have.
@@ -441,6 +449,8 @@ func Default() Config {
 		PluginMode: PluginsFull,
 
 		WritePlugins: true,
+
+		OfficialSource: true,
 		Model: Model{
 			API:       APIOpenAI,
 			BaseURL:   "http://localhost:11434/v1",
@@ -543,6 +553,10 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	if len(cfg.CommandsGiven) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
 		return cfg, true, fmt.Errorf("commands cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
 	}
+	// And for sources: a plugin could add its own.
+	if len(cfg.PluginSources) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
+		return cfg, true, fmt.Errorf("plugin_sources cannot be used with a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	}
 	return cfg, true, nil
 }
 
@@ -590,6 +604,7 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 		return errors.New("home must not be empty")
 	}
 	var err error
+	c.baseDir = baseDir
 	if c.Home, err = absolute(baseDir, c.Home); err != nil {
 		return err
 	}
@@ -607,6 +622,13 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	// below it: a plugin that could write a schedule could approve itself.
 	if inside(c.Workspace, c.TaskDir()) || inside(c.TaskDir(), c.Workspace) {
 		return fmt.Errorf("the workspace %s overlaps the tasks folder %s; plugins could schedule work there", c.Workspace, c.TaskDir())
+	}
+	// And for the record of what was installed from where.
+	if inside(c.Workspace, c.SourceDir()) || inside(c.SourceDir(), c.Workspace) {
+		return fmt.Errorf("the workspace %s overlaps the folder %s, where igor keeps what it knows of plugin sources; plugins could change that there", c.Workspace, c.SourceDir())
+	}
+	if err := c.checkSources(); err != nil {
+		return err
 	}
 	if err := c.Tasks.validate(); err != nil {
 		return err

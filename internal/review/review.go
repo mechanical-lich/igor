@@ -193,25 +193,84 @@ func (r *Review) Text(lines int) string {
 		if left > 0 {
 			b.WriteString("\n" + tasks.OneLine(c.Path, 200) + "\n")
 		}
-		near := nearChanges(diff)
-		line := 0 // in the file as it is now
-		skipping := true
-		for i, e := range diff {
-			if e.op != '-' {
-				line++
-			}
-			if !near[i] {
-				skipping = true
-				continue
-			}
-			if skipping && left > 0 {
-				fmt.Fprintf(&b, "  (line %d)\n", max(line, 1))
-			}
-			skipping = false
-			show(string(e.op), e.text)
-		}
+		writeDiff(&b, diff, func() bool { return left > 0 }, show)
 	}
 	return b.String() + r.rest(hidden)
+}
+
+// writeDiff writes the changed lines and those around them.
+func writeDiff(b *strings.Builder, diff []edit, room func() bool, show func(mark, text string)) {
+	near := nearChanges(diff)
+	line := 0 // in the file as it is now
+	skipping := true
+	for i, e := range diff {
+		if e.op != '-' {
+			line++
+		}
+		if !near[i] {
+			skipping = true
+			continue
+		}
+		if skipping && room() {
+			fmt.Fprintf(b, "  (line %d)\n", max(line, 1))
+		}
+		skipping = false
+		show(string(e.op), e.text)
+	}
+}
+
+// File is one that is about to be replaced.
+type File struct {
+	Path          string
+	Before, After string
+	New, Gone     bool // there is no Before, or no After
+}
+
+// Files shows what would be different in files, showing at most so many lines. It is
+// safe to draw.
+func Files(files []File, lines int) string {
+	var b strings.Builder
+	left, hidden := lines, 0
+	show := func(mark, text string) {
+		if left == 0 {
+			hidden++
+			return
+		}
+		left--
+		b.WriteString("  " + mark + " " + codeLine(text) + "\n")
+	}
+	for _, f := range files {
+		diff := compare(f.Before, f.After)
+		added, removed := count(diff)
+		switch name := tasks.OneLine(f.Path, 200); {
+		case f.New:
+			fmt.Fprintf(&b, "%s: new, %s\n", name, plural(added))
+			continue // there is nothing to compare it with
+		case f.Gone:
+			fmt.Fprintf(&b, "%s: deleted\n", name)
+			continue
+		case added+removed == 0:
+			fmt.Fprintf(&b, "%s: no difference\n", name)
+			continue
+		default:
+			fmt.Fprintf(&b, "%s: %s added and %d removed\n", name, plural(added), removed)
+		}
+		writeDiff(&b, diff, func() bool { return left > 0 }, show)
+	}
+	if hidden > 0 {
+		fmt.Fprintf(&b, "%s not shown here.\n", plural(hidden))
+	}
+	return b.String()
+}
+
+// Lines shows a text that somebody else wrote, indented so that none of it can pass
+// for igor's own words.
+func Lines(text string) string {
+	var b strings.Builder
+	for _, line := range splitLines(text) {
+		b.WriteString("  | " + codeLine(line) + "\n")
+	}
+	return b.String()
 }
 
 // Code shows a whole plugin, for somebody who is to decide about it. It is safe to

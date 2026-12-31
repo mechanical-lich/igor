@@ -50,7 +50,9 @@ iteration limit, whichever comes first. A script cannot catch either.
 ## What is not sandboxed
 
 igor's own connection to the model is not subject
-to the network rules. Nor is anything that a command does.
+to the network rules. Nor is anything that a command does. What igor fetches when you
+[install a plugin](installing.md) has rules of its own: `https` only, and no private
+addresses unless `http.allow_private` is on.
 
 ## Keys and tokens
 
