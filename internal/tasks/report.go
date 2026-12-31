@@ -2,6 +2,7 @@ package tasks
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -19,7 +20,7 @@ func (s *Store) Listing() string {
 	now := s.now()
 	fmt.Fprintf(&b, "It is now %s.\n\nSchedules:\n", s.Show(now))
 
-	schedules := s.Schedules()
+	schedules := slices.DeleteFunc(s.Schedules(), func(sch *Schedule) bool { return sch.Source != "" })
 	if len(schedules) == 0 {
 		b.WriteString("  none\n")
 	} else {
@@ -47,6 +48,10 @@ func (s *Store) Listing() string {
 				fmt.Fprintf(&b, "  %s: %s\n", sch.ID, OneLine(s.AcceptedText(a), 600))
 			}
 		}
+	}
+
+	if sources := s.Sources(); len(sources) > 0 {
+		s.sourceListing(&b, sources)
 	}
 
 	b.WriteString("\nTasks, newest first:\n")
@@ -187,13 +192,18 @@ func (w *Work) kindText() string {
 	return kind
 }
 
-func (w *Work) details(b *strings.Builder) {
+// details describes the work. args is for in place of the arguments, if they are not to be
+// shown.
+func (w *Work) details(b *strings.Builder, args string) {
 	if w.Title != "" {
 		line(b, "Title", "%s", OneLine(w.Title, 200))
 	}
 	if w.Kind == KindPlugin {
 		line(b, "Plugin", "%s", w.Plugin)
-		line(b, "Arguments", "%s", w.ArgsText())
+		if args == "" {
+			args = w.ArgsText()
+		}
+		line(b, "Arguments", "%s", args)
 	} else {
 		line(b, "Prompt", "%s", w.Prompt)
 	}
@@ -217,7 +227,11 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	var b strings.Builder
 	line(&b, "Task", "%s", t.ID)
 	if work {
-		t.Work.details(&b)
+		args := ""
+		if t.Event != nil && !collected {
+			args = "one event of the source " + t.Event.Source + ", which is not shown to you because it can hold text from outsiders. The user can read it with: igor -task " + t.ID
+		}
+		t.Work.details(&b, args)
 	}
 	status := string(t.Status)
 	if t.CancelRequested && t.Status == Running {
@@ -287,15 +301,18 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	var b strings.Builder
 	line(&b, "Schedule", "%s", sch.ID)
-	sch.Work.details(&b)
+	sch.Work.details(&b, "")
 	line(&b, "Runs", "%s", sch.InWords())
+	if sch.Source != "" {
+		s.sourceDetails(&b, sch)
+	}
 	commandsLine(&b, sch.Commands)
 	if sch.Paused {
 		line(&b, "Paused", "%s", sch.PausedReason)
 		if sch.Notification != nil {
 			line(&b, "Notified", "that it was paused: %s", s.notified(sch.Notification))
 		}
-	} else {
+	} else if sch.Timed() {
 		line(&b, "Next run", "%s", s.NextRunText(sch))
 	}
 	for _, a := range sch.AllAccepted() {
@@ -305,6 +322,9 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	inARow := ""
 	if sch.Failures > 0 {
 		inARow = fmt.Sprintf(" (%d in a row, most recently)", sch.Failures)
+	}
+	if sch.Role == RoleContinuous {
+		return b.String() // it has no runs that end up as tasks
 	}
 	line(&b, "So far", "%d finished, %d failed%s", sch.Runs, sch.FailedRuns, inARow)
 	for _, t := range s.Unfinished() {

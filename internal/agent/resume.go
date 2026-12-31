@@ -46,6 +46,9 @@ const (
 	// AskInstallCode: the same with it there to read, or a change to what is
 	// installed, where there is nothing more to see.
 	AskInstallCode
+	// AskSource: approve a plugin of a source in the config, all of whose code is there to
+	// read.
+	AskSource
 )
 
 // Question is one that needs more than Confirm: about a schedule whose plugin is
@@ -171,6 +174,9 @@ func (t *taskTools) resume(id string, version plugin.Version, seen bool) (string
 	if err != nil {
 		return "", err
 	}
+	if sch.Source != "" {
+		return approvedOfSource(sch), nil
+	}
 	return fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun)), nil
 }
 
@@ -206,6 +212,9 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 	// if a change was accepted automatically since.
 	look := review.Look(t.Store, t.plugins.Sandbox(), sch.ID, sch.Plugin, sch.Yours(), known)
 	now := look.Now()
+	// A plugin of a source is never taken without a look. With the setting off, a model
+	// could otherwise have its own code run without end.
+	confirm := t.Limits.ConfirmSchedules || sch.Source != ""
 	changed := !look.Same(sch.Fingerprint)
 	different := !look.Same(sch.Yours())
 	_, kept := look.Approved()
@@ -223,9 +232,9 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 	// To resume a schedule that runs is to look at what was accepted. That is
 	// for the user alone, so it is a question whatever the config says.
 	looking := different && !changed && !sch.Paused
-	asked := different && (problem != nil || looking || t.Limits.ConfirmSchedules)
-	if !different && commandNews != "" && t.Limits.ConfirmSchedules {
-		if err := t.approve(ctx, t.resumeQuestion(sch, now.File(), true)+"\n\n"+strings.TrimRight(commandNews, "\n"), notResumed); err != nil {
+	asked := different && (problem != nil || looking || confirm)
+	if !different && commandNews != "" && confirm {
+		if err := t.approveFor(ctx, sch, t.resumeQuestion(sch, now.File(), true)+"\n\n"+strings.TrimRight(commandNews, "\n"), notResumed); err != nil {
 			return "", err
 		}
 	}
@@ -270,7 +279,14 @@ func (t *taskTools) resumeBuiltin(ctx context.Context, sch *tasks.Schedule, tool
 const notResumed = "the schedule was not resumed: "
 
 func (t *taskTools) checkArgs(sch *tasks.Schedule, tool *plugin.Tool) error {
-	if err := CheckArgs(tool, sch.Args); err != nil {
+	args := sch.Args
+	if sch.Role == tasks.RoleHandler {
+		args = withEvent(args)
+	}
+	if err := CheckArgs(tool, args); err != nil {
+		if sch.Source != "" {
+			return fmt.Errorf("%w. The arguments are in the config, under sources", err)
+		}
 		return fmt.Errorf("%w. The arguments of a schedule cannot be changed, so cancel it and make a new one", err)
 	}
 	return nil
@@ -288,13 +304,13 @@ func (t *taskTools) loaded(sch *tasks.Schedule, v plugin.Version) *plugin.Tool {
 // loading it to find out.
 func (t *taskTools) problem(sch *tasks.Schedule, v plugin.Version) error {
 	if v.File() == "" {
-		return fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or cancel the schedule", sch.Plugin)
+		return fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or %s", sch.Plugin, orDrop(sch))
 	}
 	if tool := t.loaded(sch, v); tool != nil {
 		return t.checkArgs(sch, tool)
 	}
 	if msg, failed := t.plugins.Errors()[path.Base(v.File())]; failed {
-		return fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or cancel the schedule. %s: %s", sch.Plugin, v.File(), msg)
+		return fmt.Errorf("the plugin %s does not exist or fails to load; put it right first, or %s. %s: %s", sch.Plugin, orDrop(sch), v.File(), msg)
 	}
 	return nil
 }
@@ -328,6 +344,9 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string, same bool) 
 	if same {
 		intro = "igor wants to resume a recurring job. Its plugin is the version you approved, but a command that it uses is not defined as it was then:"
 	}
+	if sch.Source != "" {
+		return t.sourceQuestion(sch, file, same)
+	}
 	next, err := sch.Upcoming(t.Store.Now())
 	when := "unknown"
 	if err == nil {
@@ -341,12 +360,26 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string, same bool) 
 	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, messageLine(t.plugins.Destinations(), &sch.Work)+secrets+commands+whenLines(sch.Timing, "Next run", when)+secretsNote(secrets, &sch.Work)+resumeNotify(t.plugins.Destinations(), t.Limits, &sch.Work), keepsRunning)
 }
 
+// approveFor is approve for the record of a schedule or of a source.
+func (t *taskTools) approveFor(ctx context.Context, sch *tasks.Schedule, text, refused string) error {
+	if sch.Source == "" || t.Ask == nil {
+		return t.approve(ctx, text, refused)
+	}
+	answer, err := t.Ask(ctx, Question{AskSource, text})
+	return refusal(answer == Approve, err, refused)
+}
+
 // askChanged shows the user what changed. It returns Approve or Restore, or an
 // error if they refuse. problem is set if the plugin could not be approved.
 func (t *taskTools) askChanged(ctx context.Context, sch *tasks.Schedule, look *review.Review, commandNews string, problem error) (Answer, error) {
-	text := t.resumeQuestion(sch, look.Now().File(), false) + "\n\n" + strings.TrimRight(commandNews+look.Text(review.QuestionLines), "\n")
+	differs := look.Text(review.QuestionLines)
+	if sch.Source != "" && sch.Fingerprint == "" {
+		// There is nothing to compare it with, so commandNews has nothing to say either.
+		commandNews, differs = "", "This is all of it:\n\n"+review.Code(look.Now())
+	}
+	text := t.resumeQuestion(sch, look.Now().File(), false) + "\n\n" + strings.TrimRight(commandNews+differs, "\n")
 	if _, kept := look.Approved(); !kept || t.Ask == nil {
-		return Approve, t.approve(ctx, text, notResumed)
+		return Approve, t.approveFor(ctx, sch, text, notResumed)
 	}
 	q := Question{AskChanged, text}
 	if problem != nil {
@@ -441,7 +474,11 @@ func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *revi
 	if len(libs) > 0 {
 		text += " Every other plugin that imports " + strings.Join(libs, " or ") + " will get the old version of it too."
 	}
-	text += "\n\nThe schedule then carries on with the version you approved."
+	if sch.Source != "" {
+		text += "\n\nThe source " + sch.Source + " then carries on with the version you approved."
+	} else {
+		text += "\n\nThe schedule then carries on with the version you approved."
+	}
 	if news := CommandChanges(sb, sch.Commands, approved); news != "" {
 		text += "\n\n" + strings.TrimRight(news, "\n")
 	}

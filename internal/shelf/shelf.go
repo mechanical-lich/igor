@@ -794,6 +794,11 @@ func (s *Shelf) usesOf(rec *Record) []string {
 			check("the task", t.ID, t.Name(), t.Work)
 		}
 	}
+	for _, src := range s.cfg.EventSources {
+		if src.Rule.To != "" && s.cfg.Destinations.PluginOf(src.Rule.To) == rec.Name {
+			out = append(out, "the source "+src.Name+" in the config sends its events through it")
+		}
+	}
 	for _, d := range s.cfg.Destinations {
 		if d.Plugin == rec.Name {
 			out = append(out, "the destination "+d.Name+" in the config names it")

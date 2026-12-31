@@ -69,6 +69,7 @@ bin/igor
 | Switch between models | [Model profiles](model-profiles.md) |
 | Have something run every morning | [Background work](background-work.md) |
 | Get results in Discord or Slack | [Notifications](notifications.md) |
+| Be told as soon as something happens | [Sources of events](sources.md) |
 | Write a plugin myself | [Plugins](plugins.md) |
 | Share code between plugins | [Libraries](libraries.md) |
 | Install a plugin somebody else wrote | [Installing plugins](installing.md) |

@@ -58,6 +58,14 @@ func (m *model) rows(w int) []row {
 			rows = append(rows, row{id: c.ID, lines: []string{fit(title, max(8, w-len(facts))) + facts}})
 		}
 	case viewTasks:
+		for i, src := range o.Sources {
+			r := row{id: src.Main.ID, lines: []string{fmt.Sprintf("%-9s  %s", "source", oneLine(src.Main.Name()))}}
+			r.lines = append(r.lines, indent(wrap(src.How+" · "+src.Counts+sourceRestarts(src), w-11), strings.Repeat(" ", 11), strings.Repeat(" ", 11))...)
+			if i == len(o.Sources)-1 && len(o.Tasks) > 0 {
+				r.lines = append(r.lines, "")
+			}
+			rows = append(rows, r)
+		}
 		for _, t := range o.Tasks {
 			status := string(t.Status)
 			if t.CancelRequested && t.Status == tasks.Running {
@@ -139,6 +147,13 @@ func (m *model) rows(w int) []row {
 		}
 	}
 	return rows
+}
+
+func sourceRestarts(src app.Source) string {
+	if n := src.State.Restarts; n > 0 {
+		return " · " + plural(n, "restart", "restarts")
+	}
+	return ""
 }
 
 // asks says which model a prompt goes to.
@@ -352,6 +367,12 @@ func (m *model) pagerHeight() int { return max(1, m.bodyHeight()-2) }
 
 // cancel asks before cancelling a task or removing a schedule.
 func (m *model) cancel(id string) {
+	for _, src := range m.overview.Sources {
+		if src.Main.ID == id || src.Handler != nil && src.Handler.ID == id {
+			m.stopSource(src.Name)
+			return
+		}
+	}
 	d := &dialog{yes: func() tea.Cmd {
 		said, err := m.app.Cancel(id)
 		if err != nil {
@@ -386,6 +407,24 @@ func (m *model) cancel(id string) {
 			m.dialog = d
 			return
 		}
+	}
+}
+
+// stopSource asks before stopping a source, which is not deleted: only the config does
+// that.
+func (m *model) stopSource(name string) {
+	m.dialog = &dialog{
+		title: "Stop this source?",
+		body:  name + "\n\nIt reports no more events until you start it again, with r. That stays so when igor-server starts again.",
+		yes: func() tea.Cmd {
+			said, err := m.app.StopSource(name)
+			if err != nil {
+				m.complain(err)
+			} else {
+				m.tell(said)
+			}
+			return m.refresh(false)
+		},
 	}
 }
 
@@ -545,9 +584,9 @@ func (m *model) count(v view) string {
 			}
 		}
 		if unfinished > 0 {
-			return fmt.Sprintf("%d of %d", unfinished, len(o.Tasks))
+			return fmt.Sprintf("%d of %d", unfinished, len(o.Tasks)+len(o.Sources))
 		}
-		return strconv.Itoa(len(o.Tasks))
+		return strconv.Itoa(len(o.Tasks) + len(o.Sources))
 	case viewSchedules:
 		return strconv.Itoa(len(o.Schedules) + len(m.oneOffs()))
 	case viewInbox:
@@ -731,6 +770,8 @@ func (m *model) hints() string {
 		hint = "Up/Down scroll  Esc back  Tab views  F1 keys"
 	case m.view == viewInbox:
 		hint = "Enter shows all of it  Tab views  F1 keys"
+	case m.view == viewTasks && len(m.overview.Sources) > 0:
+		hint = "Enter shows it  r starts a source  x cancels or stops  Tab views  F1 keys"
 	case m.view == viewTasks:
 		hint = "Enter shows it  p model  x cancels  Tab views  F1 keys"
 	case m.view == viewSchedules:
@@ -795,7 +836,7 @@ func (m *model) drawHelp(w int) []string {
 		{"Up, Down, Enter", "choose and open"},
 		{"x", "delete, cancel or remove"},
 		{"Ctrl-X", "the same; in Chats, x is for finding"},
-		{"r", "resume a schedule"},
+		{"r", "resume a schedule, or start a source"},
 		{"p", "change the model profile of a prompt or summary"},
 	}
 	var lines []string

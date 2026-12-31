@@ -44,6 +44,9 @@ func (s *Store) SetTimeLimit(id, limit string) (note string, err error) {
 		return "", err
 	}
 	_, err = s.UpdateSchedule(id, func(sch *Schedule) error {
+		if sch.Role == RoleContinuous {
+			return fmt.Errorf("the source %s runs until it is stopped, so its plugin has no time limit", sch.Source)
+		}
 		if err := set(&sch.Work); err != nil {
 			return err
 		}

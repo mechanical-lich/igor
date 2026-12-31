@@ -86,6 +86,9 @@ func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 	if len(plugins.Notifiers()) > 0 {
 		prompt += promptNotify
 	}
+	if len(plugins.EventSources()) > 0 {
+		prompt += promptSources
+	}
 	return prompt + promptPrint + secretsPrompt(plugins) + commandsPrompt(plugins, true)
 }
 
@@ -279,6 +282,10 @@ const promptCommand = `
 // promptNotify is only there if the user has a notification plugin.
 const promptNotify = `
 - Progress: notify(text), inside run, sends the user a message at once, for a long scheduled job. The result is still sent at the end; if nothing is left to say, return {"notify": false}`
+
+// promptSources is only there if the user's config has sources.
+const promptSources = `
+- Events: a plugin that the user's config names as a source reports events with emit(text) or emit({"text": ..., "id": ..., "data": ...}), inside run; one with an id seen before is skipped. It returns {"accepted", "reason"}. wait(seconds) pauses, only in a source that runs without end; run_plugin stops there. Editing a source's plugin stops the source until the user approves it`
 
 const promptPrint = `
 

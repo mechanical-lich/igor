@@ -7,7 +7,9 @@ description: Times, intervals, single runs and approval.
 
 # Schedules and timing
 
-A schedule runs a plugin or a prompt again and again, or once at a later time.
+A schedule runs a plugin or a prompt again and again, or once at a later time. For a plugin
+that keeps watch without end, or reports events for igor to act on, see
+[Sources of events](sources.md).
 
 ## Approving a schedule
 

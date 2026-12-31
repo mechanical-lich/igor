@@ -50,6 +50,9 @@ func (s *Server) outcomeNotification(t *tasks.Task, out outcome) *tasks.Notifica
 	if t.Status != tasks.Failed && (t.Status != tasks.Done || out.quiet || out.silent || strings.TrimSpace(t.Result) == "") {
 		return nil
 	}
+	if t.Status == tasks.Done && s.timedSource(t) != nil {
+		return nil // what it has to say it says with events
+	}
 	return s.notification(&t.Work)
 }
 
@@ -57,6 +60,9 @@ func (s *Server) outcomeNotification(t *tasks.Task, out outcome) *tasks.Notifica
 // paused, so that the user is told once.
 func (s *Server) setPaused(sch *tasks.Schedule, reason string) {
 	sch.Paused, sch.PausedReason = true, reason
+	if sch.Source != "" {
+		sch.PausedAt = s.store.Now()
+	}
 	sch.Notification = s.notification(&sch.Work)
 }
 
@@ -215,7 +221,7 @@ func (s *Server) callNotifier(ctx context.Context, b *bench, n *notice) (err err
 	switch n.Status {
 	case plugin.NoticeFailed, plugin.NoticePaused:
 		most = maxNoticeError
-	case plugin.NoticeProgress:
+	case plugin.NoticeProgress, plugin.NoticeEvent, plugin.NoticeMessage:
 		full = "" // it is kept nowhere
 	}
 	blank := b.sandbox.Secrets().Blank
@@ -226,7 +232,11 @@ func (s *Server) callNotifier(ctx context.Context, b *bench, n *notice) (err err
 	out.Title, out.Job = tasks.OneLine(safe(out.Title), 200), tasks.OneLine(safe(out.Job), 200)
 	out.Text = plugin.CutNotice(strings.TrimSpace(safe(out.Text)), most, full)
 	if n.Status == plugin.NoticePaused {
-		out.Text += "\n\nIt will not run until you resume it. Once this is dealt with, ask igor to, or run: igor -unpause " + n.ID
+		if sch, err := s.store.Schedule(n.ID); err == nil && sch.Source != "" {
+			out.Text += "\n\nThe source " + sch.Source + " will not run until you start it. Once this is dealt with, run: " + sch.ToResume()
+		} else {
+			out.Text += "\n\nIt will not run until you resume it. Once this is dealt with, ask igor to, or run: igor -unpause " + n.ID
+		}
 	}
 	out.Time = out.Time.In(s.store.Now().Location())
 	_, err = b.plugins.Notify(ctx, n.sending.To, out)

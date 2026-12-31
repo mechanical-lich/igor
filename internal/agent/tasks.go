@@ -191,8 +191,10 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 				return "", err
 			}
 			id = strings.TrimSpace(id)
-			if _, err := t.Store.Schedule(id); err != nil {
+			if sch, err := t.Store.Schedule(id); err != nil {
 				return "", hintID(err)
+			} else if sch.Source != "" {
+				return "", fmt.Errorf("%s belongs to the source %s in the user's config, and only they can start or approve it. They look at it and decide with: %s", id, sch.Source, sch.ToResume())
 			}
 			said, err := ResumeSchedule(ctx, t.TaskOptions, t.plugins, id)
 			if err != nil {

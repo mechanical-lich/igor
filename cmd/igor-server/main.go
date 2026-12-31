@@ -43,6 +43,9 @@ func run() error {
 	if err := cfg.OpenCommands(); err != nil {
 		return err
 	}
+	if err := tasks.CheckSources(cfg.EventSources); err != nil {
+		return err
+	}
 	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace, cfg.HTTP.AllowPrivate)
 	if err := kept.Err(); err != nil {
 		return err
@@ -80,8 +83,20 @@ func run() error {
 			say("warning: " + tasks.OneLine(warning, 1000))
 		}
 	}
+	if len(cfg.EventSources) > 0 {
+		say("sources in the config: " + strings.Join(cfg.EventSources.Names(), ", ") + ". Restart igor-server when you change them")
+		for _, warning := range agent.SourceWarnings(cfg, store) {
+			say("warning: " + tasks.OneLine(warning, 1000))
+		}
+	}
+	schedules := 0
+	for _, sch := range store.Schedules() {
+		if sch.Source == "" {
+			schedules++
+		}
+	}
 	say(fmt.Sprintf("igor-server started: home %s, %d schedules, %d tasks waiting. Ctrl-C stops it.",
-		cfg.Home, len(store.Schedules()), len(store.Unfinished())))
+		cfg.Home, schedules, len(store.Unfinished())))
 
 	if cfg.Profile == "" {
 		say("prompt tasks use " + cfg.Using())

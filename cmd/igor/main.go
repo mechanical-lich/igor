@@ -34,7 +34,7 @@ func run() error {
 	resume := flag.Bool("resume", false, "continue the most recent saved chat")
 	chatID := flag.String("chat", "", "continue the saved chat with this id (see -chats)")
 	listTasks := flag.Bool("tasks", false, "list schedules and recent background tasks and exit")
-	taskID := flag.String("task", "", "show the task or schedule with this id in full and exit")
+	taskID := flag.String("task", "", "show the task or schedule with this id, or the source with this name, in full and exit")
 	cancelID := flag.String("cancel", "", "cancel the task, or remove the schedule, with this id and exit")
 	showInbox := flag.Bool("inbox", false, "show what happened since the last chat, and paused schedules, and exit")
 	unpauseID := flag.String("unpause", "", "resume the paused schedule with this id and exit")
@@ -49,6 +49,8 @@ func run() error {
 	setTimeLimit := flag.String("set-time-limit", "", "with -task: stop each run of that scheduled plugin after this long from now on, such as 30m, or \"default\"")
 	notifyTest := flag.String("notify-test", "", "send a test message to the destination, or through the notification plugin, with this name and exit")
 	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
+	startSource := flag.String("start-source", "", "start the source with this name in the config, after showing you its plugin if that is new or was changed, and exit")
+	stopSource := flag.String("stop-source", "", "stop the source with this name until you start it again, and exit")
 	listLibraries := flag.Bool("libraries", false, "list the libraries in the workspace, with what uses them and any problems, and exit")
 	others := defineShelfFlags()
 	flag.Parse()
@@ -118,6 +120,10 @@ func run() error {
 		return printLibraries(a)
 	case *listTools:
 		return printTools(a)
+	case *startSource != "":
+		return beginSource(a, *startSource)
+	case *stopSource != "":
+		return say(a.StopSource(*stopSource))
 	case *unpauseID != "":
 		return unpause(a, *unpauseID)
 	case *approveName != "":
@@ -405,6 +411,22 @@ func unpause(a *app.App, id string) error {
 	said, err := a.ResumeSchedule(ctx, id)
 	if errors.Is(err, app.ErrDeclined) {
 		return errors.New("not approved, so the schedule stays as it was")
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Println(said + "\n\n" + a.ServerState())
+	return nil
+}
+
+// beginSource carries out -start-source.
+func beginSource(a *app.App, name string) error {
+	a.SetApprover(&askOnTerminal{readLines(os.Stdin), os.Stderr})
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	said, err := a.StartSource(ctx, name)
+	if errors.Is(err, app.ErrDeclined) {
+		return errors.New("not approved, so the source does not run")
 	}
 	if err != nil {
 		return err

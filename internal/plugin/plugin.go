@@ -143,6 +143,11 @@ type Registry struct {
 	running  *running // the call in progress; nil while there is none
 	calls    int      // so far
 	onNotify func(ctx context.Context, p Progress) error
+
+	// The rest is for plugins that report events; see events.go.
+	sources config.EventSources
+	onEmit  func(ctx context.Context, e Event) (Verdict, error)
+	life    *Life // of a plugin that runs without end, while it does
 }
 
 // NewRegistry loads the built-in plugins. A broken built-in is a bug in igor,
@@ -185,7 +190,7 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.destinations = cfg.Destinations
+	r.destinations, r.sources = cfg.Destinations, cfg.EventSources
 	r.jobsLonger = cfg.Tasks.MaxPluginTimeoutSeconds > cfg.Limits.ToolTimeoutSeconds
 	if len(cfg.Commands.List()) > 0 {
 		r.Reserve(config.RunCommandTool)
@@ -412,6 +417,11 @@ func (r *Registry) newInterpreter(output *strings.Builder, src string, libs map[
 	mb.SetMaxIterations(r.limits.MaxIterations)
 	mb.SetMaxCallDepth(500)
 	mb.SetPrintFunc(func(v any) {
+		if r.running != nil && r.life != nil {
+			// It would add up for as long as the plugin runs, and nobody would read it.
+			_, _ = r.sb.Log(r.callCtx, toText(v))
+			return
+		}
 		fmt.Fprintln(output, toText(v))
 	})
 	mb.SetImportResolver(func(name string) (string, error) {
@@ -426,6 +436,7 @@ func (r *Registry) newInterpreter(output *strings.Builder, src string, libs map[
 	})
 	r.sb.Register(unlessOwn{mb, src, libs}, func() context.Context { return r.callCtx })
 	r.registerNotify(unlessOwn{mb, src, libs})
+	r.registerEvents(unlessOwn{mb, src, libs})
 	registerDataLib(mb, func() context.Context { return r.callCtx })
 	if !definesOwn(sandbox.SecretFunc, src, libs) {
 		mb.SetSensitiveValues(sensitive)
@@ -644,6 +655,8 @@ const (
 	asTool   callAs = iota // a model called it
 	asJob                  // it is a job of igor-server's, which may take longer
 	asNotice               // it is a notification plugin, and igor gives it its arguments
+
+	asContinuous // it runs until it is stopped
 )
 
 // callValue is Call with what the plugin printed apart from the value it returned,
@@ -687,6 +700,11 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 	if job {
 		most = r.job.For
 	}
+	if as == asContinuous {
+		most = forever
+		tool.mb.SetMaxIterations(math.MaxInt)
+		defer tool.mb.SetMaxIterations(r.limits.MaxIterations)
+	}
 	limit := startLimit(ctx, most)
 	defer limit.stop()
 	ctx = sandbox.ForPlugin(limit, sandbox.Caller{Plugin: tool.Name, Secrets: tool.secrets.Names, Commands: tool.commands, Pause: limit.pause})
@@ -698,7 +716,7 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 	blank := r.sb.Secrets()
 	tool.output.Reset()
 	value, err = tool.mb.CallContext(ctx, "run", normalize(args))
-	printed, note = tool.output.String(), unsentNote(r.running)
+	printed, note = tool.output.String(), unsentNote(r.running)+unheardNote(r.running)
 	tool.output.Reset()
 
 	if err != nil {

@@ -233,6 +233,11 @@ type Task struct {
 	Notification *Notification `json:"notification,omitempty"`
 	// Progress is about the messages that were sent during the run, if any.
 	Progress *Progress `json:"progress,omitempty"`
+	// Event is set if the task is to deal with an event of a source.
+	Event *TaskEvent `json:"event,omitempty"`
+	// NotRun is set for such a task if its plugin was not run, as it was not the approved
+	// version. The event then waits for the version that the user approves.
+	NotRun bool `json:"not_run,omitempty"`
 }
 
 // Schedule creates a task every time it comes due.
@@ -242,6 +247,16 @@ type Schedule struct {
 	Timing
 	NextRun time.Time `json:"next_run"`
 	Created time.Time `json:"created"`
+
+	// Source is the name of the source in the config that this belongs to, if it does,
+	// and Role what it is there; see sources.go.
+	Source string `json:"source,omitempty"`
+	Role   Role   `json:"role,omitempty"`
+	// Stopped is set for a source that the user has stopped, which is then paused as
+	// well.
+	Stopped bool `json:"stopped,omitempty"`
+	// PausedAt is when that was, for a source.
+	PausedAt time.Time `json:"paused_at,omitzero"`
 
 	// Paused schedules do not run. PausedReason says why, when the server
 	// paused it rather than a person.
@@ -285,6 +300,9 @@ type Schedule struct {
 // NextRun, unless that has passed while the schedule was paused, or was left
 // out of a file written by hand.
 func (s *Schedule) Upcoming(now time.Time) (time.Time, error) {
+	if !s.Timed() {
+		return time.Time{}, nil
+	}
 	next, err := s.Timing.Next(s.NextRun, now)
 	// A time of day has only one possible next run, so a NextRun saying
 	// otherwise dates from before the file was edited.
@@ -328,6 +346,8 @@ type Store struct {
 	// of them.
 	mu      sync.Mutex
 	settled map[string]bool
+
+	serverRuns func() bool // nil for the usual way to find out
 }
 
 // Open returns a store for dir. Folders are created on first write.
@@ -504,9 +524,15 @@ func (s *Store) AddOnce(work Work, at time.Time, approved plugin.Version, max in
 }
 
 // Pending is how many schedules there are, plus one-offs waiting for their
-// moment. Schedules are counted by file, so a damaged one still takes a place.
+// moment. Schedules are counted by file, so a damaged one still takes a place. The
+// records of sources do not: how many there are is for the user to say, in the config.
 func (s *Store) Pending() int {
 	n := len(s.ids("schedules"))
+	for _, sch := range s.Schedules() {
+		if sch.Source != "" {
+			n--
+		}
+	}
 	for _, t := range s.Unfinished() {
 		if t.Waiting() {
 			n++
@@ -743,6 +769,7 @@ func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule
 			return err
 		}
 		sch.Paused, sch.PausedReason, sch.Changes, sch.Failures = false, "", nil, 0
+		sch.Stopped, sch.PausedAt = false, time.Time{}
 		sch.Notification = nil // the user knows
 		if seen || sch.Kind == KindPlugin && approved.Fingerprint == sch.Yours() {
 			sch.Accepted = nil
@@ -881,6 +908,9 @@ func (s *Store) Cancel(id string) (string, error) {
 		// an error here.
 		name := ""
 		if sch, err := s.Schedule(id); err == nil {
+			if sch.Source != "" {
+				return "", fmt.Errorf("%s belongs to the source %s in the user's config, and only they can remove that, there. To stop it until they start it again, they run: igor -stop-source %s", id, sch.Source, sch.Source)
+			}
 			name = " (" + sch.Name() + ")"
 		} else if errors.Is(err, ErrNotFound) {
 			return "", err

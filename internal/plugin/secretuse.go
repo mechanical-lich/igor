@@ -153,6 +153,9 @@ func (r *Registry) blankError(err error) error {
 	return err
 }
 
+// mayBeOwn are the functions of igor's that came after there were plugins.
+var mayBeOwn = []string{sandbox.SecretFunc, sandbox.LogFunc, sandbox.CommandFunc, NotifyFunc, EmitFunc, WaitFunc}
+
 // unlessOwn passes functions on to an interpreter, apart from those that the
 // plugin has one of its own for.
 type unlessOwn struct {
@@ -162,7 +165,7 @@ type unlessOwn struct {
 }
 
 func (u unlessOwn) RegisterFunc(name string, f func(args ...any) (any, error)) {
-	if (name == sandbox.SecretFunc || name == sandbox.LogFunc || name == sandbox.CommandFunc || name == NotifyFunc) && definesOwn(name, u.src, u.libs) {
+	if slices.Contains(mayBeOwn, name) && definesOwn(name, u.src, u.libs) {
 		return
 	}
 	u.Registrar.RegisterFunc(name, f)

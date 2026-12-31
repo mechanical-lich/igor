@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/agent"
@@ -62,6 +63,8 @@ const (
 
 	AskInstall     = agent.AskInstall
 	AskInstallCode = agent.AskInstallCode
+
+	AskSource = agent.AskSource
 )
 
 // App is igor for one config file and home folder.
@@ -91,7 +94,7 @@ type App struct {
 // starts.
 func (a *App) Warnings() []string {
 	out := append(a.secrets.Warnings(), a.cfg.CommandWarnings()...)
-	for _, warning := range agent.DestinationWarnings(a.cfg, a.tasks) {
+	for _, warning := range append(agent.DestinationWarnings(a.cfg, a.tasks), agent.SourceWarnings(a.cfg, a.tasks)...) {
 		out = append(out, tasks.OneLine(warning, 1000))
 	}
 	return out
@@ -108,6 +111,9 @@ func OpenProfile(configPath, profile string) (*App, error) {
 		return nil, err
 	}
 	if err := cfg.OpenCommands(); err != nil {
+		return nil, err
+	}
+	if err := tasks.CheckSources(cfg.EventSources); err != nil {
 		return nil, err
 	}
 	home := cfg.Model.BaseURL
@@ -278,7 +284,12 @@ func (a *App) TaskListing() string { return a.tasks.Listing() }
 
 // TaskDetails describes one task or schedule in full, by id. If its plugin is
 // not the version that was approved, that includes what is different.
+//
+// The name of a source stands for the record of its plugin.
 func (a *App) TaskDetails(id string) (string, error) {
+	if src, ok := a.tasks.Source(id); ok {
+		id = src.Main.ID
+	}
 	text, err := a.tasks.Details(id)
 	if err != nil {
 		return "", err
@@ -357,7 +368,12 @@ func (a *App) Cancel(id string) (string, error) { return a.tasks.Cancel(id) }
 // If its plugin is not the version that was approved, the approver is asked
 // first and ErrDeclined is returned if they refuse. It may be called while a
 // chat is in the middle of a turn.
+//
+// For a record of a source, it starts the source.
 func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
+	if sch, err := a.tasks.Schedule(id); err == nil && sch.Source != "" {
+		return a.StartSource(ctx, sch.Source)
+	}
 	w, err := a.openTools(a.cfg)
 	if err != nil {
 		return "", err
@@ -365,6 +381,33 @@ func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
 	defer w.sandbox.Close()
 	return agent.ResumeSchedule(ctx, a.taskOptions(a.cfg), w.plugins, id)
 }
+
+// StartSource has a source in the config run from now on, and says what that means. The
+// approver is asked about a plugin of it that is new or was changed. ErrDeclined is
+// returned if they refuse. It may be called while a chat is in the middle of a turn.
+func (a *App) StartSource(ctx context.Context, name string) (string, error) {
+	conf, ok := a.cfg.EventSources.Find(name)
+	if !ok {
+		names := "there are none in it"
+		if len(a.cfg.EventSources) > 0 {
+			names = "those in it are: " + strings.Join(a.cfg.EventSources.Names(), ", ")
+		}
+		return "", fmt.Errorf("the config has no source named %q; %s", tasks.OneLine(name, 64), names)
+	}
+	// igor-server need not have seen it yet.
+	if _, err := a.tasks.SyncSource(conf); err != nil {
+		return "", err
+	}
+	w, err := a.openTools(a.cfg)
+	if err != nil {
+		return "", err
+	}
+	defer w.sandbox.Close()
+	return agent.StartSource(ctx, a.taskOptions(a.cfg), w.plugins, name)
+}
+
+// StopSource stops a source until the user starts it again.
+func (a *App) StopSource(name string) (string, error) { return a.tasks.StopSource(name) }
 
 // ApproveSecrets shows the user a plugin that uses secrets and asks whether it may.
 // It runs nothing. ErrDeclined is returned if they refuse.
@@ -464,11 +507,18 @@ type Schedule struct {
 	Next string // "paused" if it will not run
 }
 
+// Source is a source of the config with how it is doing in words.
+type Source struct {
+	*tasks.Source
+	How, Counts string
+}
+
 // Overview is how everything stands at one moment.
 type Overview struct {
 	Chats     []chat.Summary
 	Tasks     []*tasks.Task // newest first
 	Schedules []Schedule    // oldest first
+	Sources   []Source      // by name
 	// Inbox is what happened since before this program started. Unseen is how
 	// much of that the user has not been shown yet.
 	Inbox         *tasks.Inbox
@@ -490,7 +540,13 @@ func (a *App) Overview() Overview {
 	o.Chats, chatErr = a.chats.Summaries()
 	o.Tasks = a.tasks.Tasks()
 	slices.Reverse(o.Tasks)
+	for _, src := range a.tasks.Sources() {
+		o.Sources = append(o.Sources, Source{src, a.tasks.How(src, true), a.tasks.Counts(src)})
+	}
 	for _, sch := range a.tasks.Schedules() {
+		if sch.Source != "" {
+			continue
+		}
 		next := "paused"
 		if !sch.Paused {
 			next = a.tasks.NextRunText(sch)

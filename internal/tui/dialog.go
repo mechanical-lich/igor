@@ -126,6 +126,8 @@ func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error
 		title = "Run this command?"
 	case app.AskInstall, app.AskInstallCode:
 		title = "Install this?"
+	case app.AskSource:
+		title = "Approve this source?"
 	}
 	return a.put(question{ctx: ctx, title: title, q: q}), nil
 }

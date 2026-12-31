@@ -43,6 +43,9 @@ type running struct {
 	pause  func() (resume func())
 	unsent []unsent
 	more   int // messages not sent beyond those in unsent
+
+	unheard     []Event // that nothing took
+	moreUnheard int
 }
 
 type unsent struct{ text, why string }

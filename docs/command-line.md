@@ -23,7 +23,7 @@ description: Every flag of igor and igor-server.
 | `bin/igor -installed` | List what was installed, from where, and what has been changed since. |
 | `bin/igor -update` | List what there is a newer version of. With a name after it, show what is different and update that. |
 | `bin/igor -uninstall <name>` | Remove something that was installed. With `-with-libraries`, also the libraries nothing else needs. |
-| `bin/igor -sources` | Read the lists of all sources and show what they have. |
+| `bin/igor -sources` | Read the lists of all sources that plugins are installed from, and show what they have. This and the next two have nothing to do with [sources of events](sources.md). |
 | `bin/igor -add-source <name> <address>` | Add a source to the config. |
 | `bin/igor -remove-source <name>` | Take one out again. |
 | `bin/igor -index [folder]` | Write the `index.json` of a repository of plugins. With `-check`, only see whether it fits. See [Publishing plugins](publishing.md). |
@@ -32,8 +32,10 @@ description: Every flag of igor and igor-server.
 | `bin/igor -chats` | List saved chats with their ids. |
 | `bin/igor -chat <id>` | Continue a specific saved chat. |
 | `bin/igor -delete-chat <id>` | Delete a saved chat and its session logs, without asking first. |
-| `bin/igor -tasks` | List schedules and recent background tasks. |
-| `bin/igor -task <id>` | Show one task or schedule in full, with its result or error. |
+| `bin/igor -tasks` | List schedules, [sources](sources.md) and recent background tasks. |
+| `bin/igor -task <id>` | Show one task or schedule in full, with its result or error. For a source, give its name. |
+| `bin/igor -start-source <name>` | Start a source in the config, after showing you its plugin if that is new or was changed. See [Sources of events](sources.md). |
+| `bin/igor -stop-source <name>` | Stop one until you start it again. |
 | `bin/igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
 | `bin/igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `bin/igor -unpause <id>` | Resume a paused schedule. |

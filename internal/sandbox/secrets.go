@@ -134,16 +134,26 @@ func (s *Sandbox) registerSecrets(r Registrar, ctx func() context.Context) {
 		if err != nil {
 			return nil, err
 		}
-		c, ok := callerOf(ctx())
-		if !ok {
-			return nil, errors.New("log_write can only be used while run is running, not in manifest() or outside the functions")
+		logged, err := s.Log(ctx(), text)
+		if err != nil {
+			return nil, err
 		}
-		if s.pluginLogs == "" {
-			return false, nil // the user has turned logging off
-		}
-		if err := pluginlog.Append(s.pluginLogs, c.Plugin, s.secrets.Blank(text), time.Now()); err != nil {
-			return nil, fmt.Errorf("log_write: %w", err)
-		}
-		return true, nil
+		return logged, nil
 	})
+}
+
+// Log adds to the log of the plugin that is running. It returns false if the user has
+// turned logging off.
+func (s *Sandbox) Log(ctx context.Context, text string) (bool, error) {
+	c, ok := callerOf(ctx)
+	if !ok {
+		return false, errors.New("log_write can only be used while run is running, not in manifest() or outside the functions")
+	}
+	if s.pluginLogs == "" {
+		return false, nil
+	}
+	if err := pluginlog.Append(s.pluginLogs, c.Plugin, s.secrets.Blank(text), time.Now()); err != nil {
+		return false, fmt.Errorf("log_write: %w", err)
+	}
+	return true, nil
 }

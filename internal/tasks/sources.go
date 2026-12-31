@@ -1,0 +1,726 @@
+package tasks
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"text/tabwriter"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/filelock"
+)
+
+// A source in the user's config has a record like that of a schedule, and so has the
+// plugin that its rule runs. What applies to a schedule's plugin then applies to theirs:
+// which version is approved, what happens when it is changed, how the user is shown that
+// and told of it. They are marked with the name of the source and with their Role, and
+// come and go with the config, never through a tool of the model's.
+//
+// What happens while a source runs is in a file of its own, SourceState, as it changes
+// with every event. Only igor-server writes that.
+
+// Role is what the record of a schedule is for, if it belongs to a source. It is empty for
+// an ordinary schedule.
+type Role string
+
+const (
+	// RoleContinuous is the plugin of a source that runs until it is stopped.
+	RoleContinuous Role = "continuous"
+	// RoleTimer is that of a source that runs again and again. It is an ordinary
+	// schedule but for where it comes from, and that its plugin may emit events.
+	RoleTimer Role = "timer"
+	// RoleHandler is the plugin that gets the events. A run of it is a task like that of
+	// a schedule, but it is an event that brings it about and not the time.
+	RoleHandler Role = "handler"
+)
+
+// Timed reports whether the schedule runs at set times.
+func (s *Schedule) Timed() bool { return s.Role == "" || s.Role == RoleTimer }
+
+// InWords says when it runs.
+func (s *Schedule) InWords() string {
+	switch s.Role {
+	case RoleContinuous:
+		return "continuously"
+	case RoleHandler:
+		return "for each event of the source " + s.Source
+	}
+	return s.Timing.InWords()
+}
+
+// ToResume is the command with which the user sets it going again.
+func (s *Schedule) ToResume() string {
+	if s.Source != "" {
+		return "igor -start-source " + s.Source
+	}
+	return "igor -unpause " + s.ID
+}
+
+// TaskEvent says which event a task is about.
+type TaskEvent struct {
+	Source string `json:"source"`
+	Number int64  `json:"number"` // counted by igor, for each source
+}
+
+// SourceTiming returns when the plugin of a source that is on a timer runs.
+func SourceTiming(run config.SourceRun) (Timing, error) {
+	if run.Text == "" {
+		t := Timing{Every: run.Every, At: run.At}
+		if len(run.Days) > 0 {
+			if err := json.Unmarshal(run.Days, &t.Days); err != nil {
+				return t, err
+			}
+		}
+		return t.Normal()
+	}
+	r := readRepeat(run.Text)
+	switch {
+	case r.gap > 0:
+		return Timing{Every: r.text}.Normal()
+	case r.clock():
+		return Timing{At: r.text}.Normal()
+	}
+	return Timing{}, fmt.Errorf(`%q is neither "continuous" nor a time that igor understands: give a gap such as "5m", a time of day such as "08:00", or {"at": "08:00", "days": ["mon", "thu"]}`, OneLine(run.Text, 60))
+}
+
+// CheckSources returns what is wrong with when the sources in a config run, which package
+// config cannot tell.
+func CheckSources(all config.EventSources) error {
+	for _, src := range all {
+		if src.Run.Continuous {
+			continue
+		}
+		if _, err := SourceTiming(src.Run); err != nil {
+			return fmt.Errorf(`sources: %q: "run": %w`, src.Name, err)
+		}
+	}
+	return nil
+}
+
+// -----------------------------------------------------------------------------
+// Records
+// -----------------------------------------------------------------------------
+
+// Source is what there is about one source.
+type Source struct {
+	Name string
+	// Main is the record of its plugin, and Handler that of the plugin its rule runs, or
+	// nil.
+	Main, Handler *Schedule
+	State         *SourceState
+}
+
+// Sources returns those that have records, by name. That is what the config said when
+// igor-server last started or the user last started one.
+func (s *Store) Sources() []*Source {
+	var out []*Source
+	for _, src := range s.SourceRecords() {
+		src.State = s.SourceState(src.Name)
+		out = append(out, src)
+	}
+	slices.SortFunc(out, func(a, b *Source) int { return strings.Compare(a.Name, b.Name) })
+	return out
+}
+
+// SourceRecords is Sources by name and without their State.
+func (s *Store) SourceRecords() map[string]*Source {
+	byName := map[string]*Source{}
+	for _, sch := range s.Schedules() {
+		if sch.Source == "" {
+			continue
+		}
+		src := byName[sch.Source]
+		if src == nil {
+			src = &Source{Name: sch.Source}
+			byName[sch.Source] = src
+		}
+		if sch.Role == RoleHandler {
+			src.Handler = sch
+		} else {
+			src.Main = sch
+		}
+	}
+	maps.DeleteFunc(byName, func(_ string, src *Source) bool { return src.Main == nil })
+	return byName
+}
+
+// Source returns one of them.
+func (s *Store) Source(name string) (*Source, bool) {
+	for _, src := range s.Sources() {
+		if src.Name == name {
+			return src, true
+		}
+	}
+	return nil, false
+}
+
+// Waits returns the first of its records that keeps the source from running, or nil.
+func (src *Source) Waits() *Schedule {
+	if src.Main.Paused {
+		return src.Main
+	}
+	if src.Handler != nil && src.Handler.Paused {
+		return src.Handler
+	}
+	return nil
+}
+
+// notYetApproved is why a new source does not run.
+func notYetApproved(plugin string) string {
+	return "its plugin " + plugin + " has not been approved yet"
+}
+
+// SyncSource makes the records of a source fit the config. Those that are new, or name
+// another plugin than before, wait for the user to approve that. An approval given
+// before stays. It returns the records.
+func (s *Store) SyncSource(src config.EventSource) (*Source, error) {
+	main := Schedule{Role: RoleContinuous, Work: Work{Kind: KindPlugin, Title: src.Name, Plugin: src.Plugin, Args: src.Args}}
+	if src.Description != "" {
+		main.Title = OneLine(src.Name+": "+src.Description, 80)
+	}
+	if !src.Run.Continuous {
+		timing, err := SourceTiming(src.Run)
+		if err != nil {
+			return nil, err
+		}
+		main.Role, main.Timing = RoleTimer, timing
+	}
+	wanted := []Schedule{main}
+	if src.Rule.Do == config.DoRun {
+		wanted = append(wanted, Schedule{Role: RoleHandler, Work: Work{Kind: KindPlugin, Title: src.Name + ": " + src.Rule.Plugin, Plugin: src.Rule.Plugin, Args: src.Rule.Args}})
+	}
+
+	release, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	there := map[bool]*Schedule{} // by whether it is the handler
+	for _, sch := range s.Schedules() {
+		if sch.Source == src.Name {
+			there[sch.Role == RoleHandler] = sch
+		}
+	}
+	for _, want := range wanted {
+		sch := there[want.Role == RoleHandler]
+		delete(there, want.Role == RoleHandler)
+		before, _ := json.Marshal(sch)
+		if sch == nil {
+			sch = &Schedule{ID: s.unusedID("s"), Source: src.Name, Created: s.now(), Paused: true, PausedAt: s.now(), PausedReason: notYetApproved(want.Plugin)}
+		} else if sch.Plugin != want.Plugin {
+			sch.Paused, sch.PausedAt, sch.PausedReason = true, s.now(), notYetApproved(want.Plugin)+". Before, the config named "+OneLine(sch.Plugin, 64)
+			sch.Fingerprint, sch.Commands, sch.Changes, sch.Accepted, sch.Failures = "", nil, nil, nil, 0
+		}
+		if sch.Role != want.Role || sch.Every != want.Every || sch.At != want.At || !slices.Equal(sch.Days, want.Days) {
+			sch.Role, sch.Timing, sch.NextRun = want.Role, want.Timing, time.Time{}
+		}
+		sch.Kind, sch.Title, sch.Plugin, sch.Args = want.Kind, want.Title, want.Plugin, want.Args
+		var after bytes.Buffer
+		if data, err := json.Marshal(sch); err != nil {
+			return nil, err
+		} else if after.Write(data); bytes.Equal(before, after.Bytes()) {
+			continue
+		}
+		if err := s.write(sch.ID, sch); err != nil {
+			return nil, err
+		}
+	}
+	for _, sch := range there { // a handler that is not wanted any more
+		if err := s.drop(sch); err != nil {
+			return nil, err
+		}
+	}
+	out, ok := s.Source(src.Name)
+	if !ok {
+		return nil, errors.New("its record could not be read back")
+	}
+	return out, nil
+}
+
+// drop deletes the record of a schedule, and cancels its runs that have not started. Call
+// it with the store locked.
+func (s *Store) drop(sch *Schedule) error {
+	path, err := s.path(sch.ID)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, t := range s.Tasks() {
+		if t.ScheduleID == sch.ID && t.Status == Queued {
+			t.Status, t.Finished, t.Error = Cancelled, s.now(), "its source was taken out of the config"
+			if err := s.write(t.ID, t); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// KeepSources deletes all that is known of sources with other names than these, and
+// returns the names of those. If one comes back, it is new.
+func (s *Store) KeepSources(names []string) (gone []string, err error) {
+	var out []*Schedule
+	for _, sch := range s.Schedules() {
+		if sch.Source != "" && !slices.Contains(names, sch.Source) {
+			out = append(out, sch)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	release, err := s.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	defer s.dropCopies() // before the release
+	for _, sch := range out {
+		if err := s.drop(sch); err != nil {
+			return gone, err
+		}
+		if slices.Contains(gone, sch.Source) {
+			continue
+		}
+		gone = append(gone, sch.Source)
+		if config.ValidSourceName(sch.Source) {
+			if err := os.Remove(s.statePath(sch.Source)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return gone, err
+			}
+		}
+	}
+	return gone, nil
+}
+
+// StopSource has a source not run until the user starts it. igor-server sees that within
+// a moment.
+func (s *Store) StopSource(name string) (string, error) {
+	src, ok := s.Source(name)
+	if !ok {
+		return "", fmt.Errorf("%w: there is no source named %q", ErrNotFound, OneLine(name, 64))
+	}
+	already := false
+	_, err := s.UpdateSchedule(src.Main.ID, func(sch *Schedule) error {
+		if already = sch.Stopped; already {
+			return nil
+		}
+		if !sch.Paused {
+			sch.Paused, sch.PausedReason, sch.PausedAt = true, "you stopped it", s.now()
+		}
+		sch.Stopped = true
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	if already {
+		return fmt.Sprintf("The source %s is stopped already. To start it: %s", name, src.Main.ToResume()), nil
+	}
+	return fmt.Sprintf("Stopped the source %s. It stays stopped, also when igor-server starts again, until you start it: %s", name, src.Main.ToResume()), nil
+}
+
+// -----------------------------------------------------------------------------
+// Events
+// -----------------------------------------------------------------------------
+
+const (
+	// maxPending is how many events of a source may wait to be dealt with.
+	maxPending = 100
+	// maxSeen is how many ids of each source are remembered, the latest used last.
+	maxSeen = 5000
+	// maxSendFailures is how many of the messages that could not be sent are kept.
+	maxSendFailures = 20
+)
+
+// Event is one that was accepted and has not been dealt with.
+type Event struct {
+	Number int64           `json:"number,omitempty"`
+	ID     string          `json:"id,omitempty"` // that the plugin gave it
+	Text   string          `json:"text"`
+	Data   json.RawMessage `json:"data,omitempty"`
+	At     time.Time       `json:"at"`
+	// TaskID is the task that deals with it, if there is one.
+	TaskID string `json:"task_id,omitempty"`
+	// Notice is set for one of igor's own: that events were dropped.
+	Notice bool `json:"notice,omitempty"`
+	// Sending is set just before it is sent. If a server finds that when it starts,
+	// nobody can say whether it arrived.
+	Sending bool `json:"sending,omitempty"`
+}
+
+// Arg is the argument in which a plugin gets the event.
+func (e *Event) Arg(source string) map[string]any {
+	arg := map[string]any{"text": e.Text, "id": e.ID, "source": source, "time": e.At.Format(time.RFC3339)}
+	if len(e.Data) > 0 {
+		arg["data"] = e.Data
+	} else {
+		arg["data"] = nil
+	}
+	return arg
+}
+
+// Life is how far the plugin of a continuous source is.
+type Life string
+
+const (
+	NotRunning Life = ""
+	IsRunning  Life = "running"
+	Restarting Life = "restarting" // it has ended, and is started again at Again
+)
+
+// EventCount is what one source reported in one minute.
+type EventCount struct {
+	Minute   time.Time `json:"minute"`
+	Accepted int       `json:"accepted,omitempty"`
+	Dropped  int       `json:"dropped,omitempty"`
+}
+
+// SendFailure is one event whose text could not be sent.
+type SendFailure struct {
+	At     time.Time `json:"at"`
+	To     string    `json:"to"`
+	Plugin string    `json:"plugin,omitempty"` // as in a Notification
+	Error  string    `json:"error"`
+}
+
+// SourceState is what happens with a source, for the user to see and for the next server
+// to go on from.
+type SourceState struct {
+	Name string `json:"name"`
+
+	// These are about a continuous plugin.
+	Life     Life      `json:"life,omitempty"`
+	Since    time.Time `json:"since,omitzero"` // of Life
+	Again    time.Time `json:"again,omitzero"`
+	Restarts int       `json:"restarts,omitempty"` // since it was started
+	// LastEnd is why it ended the last time that it did so by itself.
+	LastEnd   string    `json:"last_end,omitempty"`
+	LastEndAt time.Time `json:"last_end_at,omitzero"`
+	// BusySince is set if it has not called wait() for long.
+	BusySince time.Time `json:"busy_since,omitzero"`
+
+	LastEvent time.Time    `json:"last_event,omitzero"`
+	Events    int64        `json:"events,omitempty"` // accepted so far
+	Hour      []EventCount `json:"hour,omitempty"`   // the minutes of the last one
+	// Dropped is how many were dropped in a row of drops that are no more than an hour
+	// apart, and LastDrop when the latest was. The user is told once for each such row.
+	Dropped  int       `json:"dropped,omitempty"`
+	LastDrop time.Time `json:"last_drop,omitzero"`
+
+	Pending  []Event       `json:"pending,omitempty"`
+	Failures []SendFailure `json:"failures,omitempty"`
+	Seen     []string      `json:"seen,omitempty"` // of the ids, a hash
+}
+
+func (s *Store) statePath(name string) string {
+	return filepath.Join(s.dir, "sources", name+".json")
+}
+
+// SourceState reads the state of a source. It is a new one if there is none, or it is
+// damaged.
+func (s *Store) SourceState(name string) *SourceState {
+	state := &SourceState{}
+	if config.ValidSourceName(name) {
+		if data, err := os.ReadFile(s.statePath(name)); err != nil || json.Unmarshal(data, state) != nil {
+			state = &SourceState{}
+		}
+	}
+	state.Name = name
+	return state
+}
+
+// SaveSourceState writes it. Only one program may do so: the server.
+func (s *Store) SaveSourceState(state *SourceState) error {
+	if !config.ValidSourceName(state.Name) {
+		return fmt.Errorf("%q is not the name of a source", state.Name)
+	}
+	return writeFile(s.statePath(state.Name), state)
+}
+
+// Verdict is what becomes of an event.
+type Verdict int
+
+const (
+	EventTaken Verdict = iota
+	EventSeen          // before, going by its id
+	EventOver          // the limit
+)
+
+func hashID(id string) string {
+	sum := sha256.Sum256([]byte(id))
+	return hex.EncodeToString(sum[:8])
+}
+
+// Take adds an event, unless its id was seen before, or there have been perHour in the
+// last hour, or too many are waiting. first is set for the first that is dropped in a row
+// of them.
+func (s *SourceState) Take(e Event, now time.Time, perHour int) (v Verdict, first bool) {
+	hash := ""
+	if e.ID != "" {
+		hash = hashID(e.ID)
+		if i := slices.Index(s.Seen, hash); i >= 0 {
+			// To the end, so that one which is reported again and again is not forgotten.
+			s.Seen = append(slices.Delete(s.Seen, i, i+1), hash)
+			return EventSeen, false
+		}
+	}
+	accepted, _ := s.LastHour(now)
+	count := s.minute(now)
+	if accepted >= perHour || len(s.Pending) >= maxPending {
+		if first = now.Sub(s.LastDrop) > time.Hour; first {
+			s.Dropped = 0
+		}
+		s.Dropped++
+		s.LastDrop = now
+		count.Dropped++
+		// Its id is not kept: the plugin may try again.
+		return EventOver, first
+	}
+	if hash != "" {
+		s.Seen = append(s.Seen, hash)
+		s.Seen = s.Seen[max(0, len(s.Seen)-maxSeen):]
+	}
+	count.Accepted++
+	s.Events++
+	s.LastEvent = now
+	e.Number, e.At = s.Events, now
+	s.Pending = append(s.Pending, e)
+	return EventTaken, false
+}
+
+// minute returns the count for this minute, and forgets those that are too old.
+func (s *SourceState) minute(now time.Time) *EventCount {
+	s.Hour = slices.DeleteFunc(s.Hour, func(c EventCount) bool { return !c.within(now) })
+	at := now.Truncate(time.Minute)
+	if n := len(s.Hour); n == 0 || !s.Hour[n-1].Minute.Equal(at) {
+		s.Hour = append(s.Hour, EventCount{Minute: at})
+	}
+	return &s.Hour[len(s.Hour)-1]
+}
+
+// within reports whether any of the minute is in the last hour. One from later than now
+// is not, as the clock was put back since.
+func (c EventCount) within(now time.Time) bool {
+	return c.Minute.Add(time.Minute).After(now.Add(-time.Hour)) && !c.Minute.After(now)
+}
+
+// LastHour counts the events of the last hour.
+func (s *SourceState) LastHour(now time.Time) (accepted, dropped int) {
+	for _, c := range s.Hour {
+		if c.within(now) {
+			accepted += c.Accepted
+			dropped += c.Dropped
+		}
+	}
+	return accepted, dropped
+}
+
+// Clone is a copy that shares nothing which changes.
+func (s *SourceState) Clone() *SourceState {
+	c := *s
+	c.Hour, c.Pending, c.Failures, c.Seen = slices.Clone(s.Hour), slices.Clone(s.Pending), slices.Clone(s.Failures), slices.Clone(s.Seen)
+	return &c
+}
+
+// NotSent records that an event could not be sent.
+func (s *SourceState) NotSent(f SendFailure) {
+	s.Failures = append(s.Failures, f)
+	s.Failures = s.Failures[max(0, len(s.Failures)-maxSendFailures):]
+}
+
+// EnqueueEvent queues a run of the plugin that gets the events of a source.
+func (s *Store) EnqueueEvent(handler *Schedule, e Event) (*Task, error) {
+	args := map[string]any{}
+	if len(handler.Args) > 0 {
+		dec := json.NewDecoder(bytes.NewReader(handler.Args))
+		dec.UseNumber() // which keeps a long number exact
+		if err := dec.Decode(&args); err != nil {
+			return nil, err
+		}
+	}
+	args[config.EventArg] = e.Arg(handler.Source)
+	work := handler.Work
+	var err error
+	if work.Args, err = json.Marshal(args); err != nil {
+		return nil, err
+	}
+	return s.enqueue(work, handler.ID, func(t *Task) error {
+		t.Event = &TaskEvent{Source: handler.Source, Number: e.Number}
+		return nil
+	})
+}
+
+// EventTask returns the task about an event of a source, if there is one.
+func (s *Store) EventTask(source string, number int64) *Task {
+	for _, t := range s.Tasks() {
+		if t.Event != nil && t.Event.Source == source && t.Event.Number == number && !t.NotRun {
+			return t
+		}
+	}
+	return nil
+}
+
+// -----------------------------------------------------------------------------
+// For the user
+// -----------------------------------------------------------------------------
+
+// SetServerCheck replaces how the store finds out whether igor-server is running, for
+// tests.
+func (s *Store) SetServerCheck(running func() bool) { s.serverRuns = running }
+
+func (s *Store) serverRunning() bool {
+	if s.serverRuns != nil {
+		return s.serverRuns()
+	}
+	// The tasks folder is in the home folder, and the lock beside it.
+	home := config.Config{Home: filepath.Dir(s.dir)}
+	return filelock.Held(home.ServerLockPath())
+}
+
+// How says in a few words whether a source runs, and if not, why. long adds the reason.
+func (s *Store) How(src *Source, long bool) string {
+	reason := func(text string) string {
+		if !long || text == "" {
+			return ""
+		}
+		return ": " + OneLine(text, 600)
+	}
+	state := src.State
+	switch waits := src.Waits(); {
+	case src.Main.Stopped:
+		return "stopped by you"
+	case waits != nil && waits.Fingerprint == "":
+		return "waits for your approval" + reason(waits.PausedReason)
+	case waits != nil:
+		return "stopped, needs you" + reason(waits.PausedReason)
+	case src.Main.Role == RoleTimer:
+		return src.Main.InWords() + ", next " + s.NextRunText(src.Main)
+	case !s.serverRunning():
+		return "not running, as igor-server is not"
+	case state.Life == IsRunning && !state.BusySince.IsZero():
+		return "running since " + s.Show(state.Since) + ", but has not called wait() since " + s.Show(state.BusySince)
+	case state.Life == IsRunning:
+		return "running since " + s.Show(state.Since)
+	case state.Life == Restarting:
+		return "ended, starts again at " + s.when(state.Again) + reason(state.LastEnd)
+	}
+	return "not started yet; if it stays so, look at what igor-server says"
+}
+
+// Counts says how many events there were.
+func (s *Store) Counts(src *Source) string {
+	accepted, dropped := src.State.LastHour(s.now())
+	text := fmt.Sprintf("%d accepted and %d dropped in the last hour", accepted, dropped)
+	if n := len(src.State.Pending); n > 0 {
+		text += fmt.Sprintf(", %d waiting", n)
+	}
+	if at := src.State.LastEvent; !at.IsZero() {
+		return text + ", the last on " + s.when(at)
+	}
+	return text + ", none ever"
+}
+
+func (s *Store) sourceListing(b *strings.Builder, all []*Source) {
+	b.WriteString("\nSources:\n")
+	w := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "  NAME\tID\tPLUGIN\tSTATE\tLAST EVENT\tLAST HOUR\tRESTARTS")
+	for _, src := range all {
+		last, restarts := "never", "-"
+		if at := src.State.LastEvent; !at.IsZero() {
+			last = s.when(at)
+		}
+		if src.Main.Role == RoleContinuous {
+			restarts = fmt.Sprint(src.State.Restarts)
+		}
+		accepted, dropped := src.State.LastHour(s.now())
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d accepted, %d dropped\t%s\n", src.Name, src.Main.ID, OneLine(src.Main.Plugin, 64), s.How(src, false), last, accepted, dropped, restarts)
+	}
+	w.Flush()
+	for _, src := range all {
+		if waits := src.Waits(); waits != nil && !src.Main.Stopped {
+			fmt.Fprintf(b, "  %s: %s\n    To look at it and decide: %s\n", src.Name, OneLine(waits.PausedReason, 600), waits.ToResume())
+		} else if src.State.LastEnd != "" && waits == nil {
+			fmt.Fprintf(b, "  %s last ended by itself on %s: %s\n", src.Name, s.when(src.State.LastEndAt), OneLine(src.State.LastEnd, 300))
+		}
+	}
+}
+
+// sourceDetails is the part of the details of a record that is about its source.
+func (s *Store) sourceDetails(b *strings.Builder, sch *Schedule) {
+	src, ok := s.Source(sch.Source)
+	if !ok {
+		return
+	}
+	line(b, "Source", "%s", src.Name)
+	line(b, "State", "%s", s.How(src, true))
+	line(b, "Events", "%s", s.Counts(src))
+	if src.Main.Role == RoleContinuous {
+		line(b, "Restarts", "%d", src.State.Restarts)
+		if src.State.LastEnd != "" {
+			line(b, "Ended", "%s: %s", s.when(src.State.LastEndAt), OneLine(src.State.LastEnd, 600))
+		}
+	}
+	if n := len(src.State.Failures); n > 0 {
+		f := src.State.Failures[n-1]
+		line(b, "Not sent", "the latest failure, on %s, %s: %s", s.when(f.At), Through(f.To, f.Plugin), OneLine(f.Error, 600))
+	}
+	if src.Handler != nil && src.Handler.ID != sch.ID {
+		line(b, "Handler", "%s gets each event; see igor -task %s", OneLine(src.Handler.Plugin, 64), src.Handler.ID)
+	}
+	line(b, "Log", "igor -plugin-log %s", OneLine(sch.Plugin, 64))
+}
+
+// sourceNews is the part of the inbox about sources.
+func (s *Store) sourceNews(since Seen, in *Inbox) (out []Entry) {
+	var waiting, dropped, unsent []Entry
+	for _, src := range s.Sources() {
+		for _, sch := range []*Schedule{src.Main, src.Handler} {
+			if sch == nil || !sch.Paused || src.Main.Stopped {
+				continue
+			}
+			in.WaitingSources++
+			if sch.PausedAt.After(since.At) {
+				in.News++
+				in.NewWaitingSources++
+			}
+			waiting = append(waiting, Entry{Heading: "Sources in your config that need you, and do not run until then:", ID: "source " + sch.ID, About: sch.ID,
+				Text: fmt.Sprintf("%s (%s): %s\n  To look at it and decide: %s", src.Name, sch.ID, OneLine(sch.PausedReason, 600), sch.ToResume())})
+		}
+		if state := src.State; state.LastDrop.After(since.At) {
+			in.News++
+			dropped = append(dropped, Entry{Heading: "Sources that reported more than they may:", ID: "dropped " + src.Name, About: src.Main.ID,
+				Text: fmt.Sprintf("%s (%s): %d of its events were dropped, the latest on %s. Its limit is max_per_hour in the config", src.Name, src.Main.ID, state.Dropped, s.Show(state.LastDrop))})
+		}
+		count := 0
+		for _, f := range src.State.Failures {
+			if f.At.After(since.At) {
+				count++
+			}
+		}
+		if count > 0 {
+			in.News++
+			f := src.State.Failures[len(src.State.Failures)-1]
+			text := "1 event"
+			if count > 1 {
+				text = fmt.Sprintf("%d events, or more; the latest", count)
+				if count < maxSendFailures {
+					text = fmt.Sprintf("%d events; the latest", count)
+				}
+			}
+			unsent = append(unsent, Entry{Heading: "Events that could not be sent:", ID: "unsent " + src.Name, About: src.Main.ID,
+				Text: fmt.Sprintf("%s (%s): %s could not be sent %s on %s: %s\n  It is not sent again. To try sending: igor -notify-test %s", src.Name, src.Main.ID, text, Through(f.To, f.Plugin), s.Show(f.At), OneLine(f.Error, 600), OneLine(f.To, 64))})
+		}
+	}
+	return slices.Concat(unsent, dropped, waiting)
+}

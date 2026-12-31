@@ -31,6 +31,7 @@ func (r *Registry) ownFunctions() map[string]bool {
 	none := func() context.Context { return context.Background() }
 	r.sb.Register(names, none)
 	r.registerNotify(names)
+	r.registerEvents(names)
 	registerDataLib(names, none)
 	return names
 }

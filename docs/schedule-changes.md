@@ -25,6 +25,9 @@ description: Paused schedules, resuming, and approving a changed plugin.
 - A prompt task or summary is stopped after `tasks.prompt_timeout_seconds`, two hours by
   default, in case the model server has hung.
 
+The plugins of [sources](sources.md#approval) are held to the version you approved in the same
+way.
+
 ## Plugins that are being changed
 
 A prompt task may write a plugin, try it and
