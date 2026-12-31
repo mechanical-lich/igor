@@ -49,6 +49,42 @@ Deliberately left for later:
 - Decided: the config limits the number of schedules and the minimum interval, and igor asks the user before creating a schedule unless told not to.
 - One model server: background prompts can be made to wait for a quiet chat (off by default). Still open: pausing one between steps when a chat starts.
 
+## Libraries and the plugin repository
+
+Design agreed on 2026-12-31. To be built in three pieces, in this order.
+
+Two kinds of thing can be shared:
+
+- A library is reusable functions that plugins load with `import`. It extends what igor can use when it writes a script
+- A plugin is something igor runs: a tool in a chat, a job, a notifier, later a trigger
+
+**1. Libraries as things in their own right** (in igor, needs no repository)
+
+- A library has a manifest in a file of its own, not a `manifest()` function, which would clash with the plugin's. It gives the name, a version, what the library is for, its functions with their arguments, and what it needs
+- A plugin lists the libraries it needs in its manifest, as `"requires": {"discord": "1.2"}`: at least that version, and the same major version. A plugin whose needs are not met does not load, and the error says what to install
+- One version of each library in a workspace. Something that needs another major version is refused, with the plugins that hold it back
+- Libraries that you or the model write in `plugins/lib/` have no version and can be required by name alone
+- Imported functions share one set of names, so a library's functions start with its name: `discord_send`, not `send`
+- The model sees one line for each library in its instructions and reads the functions with a tool, as with the plugin index. Measure what that costs
+- A library cannot know the name of your secret, so the plugin passes it: `discord_send("discord_alerts", title, text)`. The library's manifest marks which argument is a secret's name, igor requires a written-out name there, and lists it for approval as it does now
+- First use: Discord and Slack become a library each and a notifier of a few lines, in place of the complete plugins in the docs
+
+**2. Installing and updating**
+
+- The official repository is built in: `mechanical-lich/igors-bookshelf`. Others are added in the config, by a short name, or with a command. Only the user adds one
+- `igor -install name` looks in the official one first, then the others in order. `source/name` picks one. An address installs from a repository that is not in the config, once: a repository, a plugin's folder in one, or a folder on this computer
+- A repository has a folder for each item, under `plugins/` and `libs/`, with the code, its manifest and a README. An `index.json` at the top lists them with versions, needs and a fingerprint of each file. `igor -index` writes it
+- igor reads the index and the files over HTTPS and refuses a file that does not match its fingerprint. It does not need `git`. Private repositories are left for later: clone one yourself and install from the folder
+- Before anything is copied, igor shows where it comes from, what it needs, and the README and code if asked. Afterwards it says what to add to `secrets.json`. A name that is already taken is refused unless you ask to replace it
+- A record in the home folder, outside the workspace, of what was installed from where, at which version and with which fingerprint, so that igor can tell an edited copy from an untouched one
+- Updates are never automatic. `igor -update` lists them, shows what is different first, and approval for a secret is asked again because the code has changed
+- The model may search the sources in the config and propose an install, which the user approves as they do a schedule. It cannot add a source, install from one that is not in the config, or install when there is nobody to ask
+
+**3. The official repository**
+
+- `igors-bookshelf`, empty so far. To start with: the Discord and Slack libraries and their notifiers, and whichever of the eval plugins are worth publishing
+- A check there that the index matches the files
+
 ## Plugin index
 
 Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out of the model's tool list and gives it one line about each instead. See [How the model sees plugins](docs/plugin-modes.md). `disabled_tools` drops built-in tools you never use.
