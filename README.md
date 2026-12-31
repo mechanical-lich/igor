@@ -37,6 +37,17 @@ Edit `igor.json` to point at your model, then run `./igor`. `igor-server` is
 only needed for scheduled and background work; see Background tasks and
 schedules.
 
+The `Makefile` has shortcuts for working on igor. `make` lists them all:
+
+| Command | What it does |
+|---|---|
+| `make run`, `make server` | Run igor or igor-server from source. Add flags with `ARGS`, as in `make run ARGS="-resume"`. |
+| `make build` | Build igor, igor-server and igor-eval for this computer into `bin/` |
+| `make dist` | Build igor and igor-server for macOS and Linux into `dist/`, a folder for each platform. `make dist-linux-arm64` builds just one. |
+| `make check` | Check formatting, run `go vet` and run the tests |
+| `make eval` | Measure reliability. See Measuring reliability. |
+| `make clean` | Remove `bin/` and `dist/` |
+
 To work on igor and Mechanical Basic together, uncomment the `replace` line
 in `go.mod`, which points at a checkout of that repository beside this one.
 
@@ -1169,6 +1180,24 @@ go build -o igor-eval ./cmd/igor-eval
 | `-out path` | Where results go (default `eval-results/<time>`) |
 | `-profile name` | Model profile to measure, in place of the one the config names |
 | `-config path` | Config file; the model, http, limits, `plugin_mode` and `disabled_tools` settings are used. Point it at different files to compare settings. |
+
+The `Makefile` runs the shipped sets of tasks from source, without building first:
+
+| Command | Tasks |
+|---|---|
+| `make eval` | The ten standard tasks |
+| `make eval-writing` | Tasks that need a plugin written |
+| `make eval-plugins` | Tasks about existing plugins, in full mode and then index mode, or only in `MODE` |
+| `make eval-profiles PROFILES="a b"` | One set for each model profile in turn: `SUITE=standard` (the default), `writing` or `plugins` |
+
+`PROFILE`, `RUNS`, `TASK`, `MODE`, `WITHOUT` and `OUT` set the flags of the same
+names, and `ARGS` adds any others:
+
+```bash
+make eval PROFILE=qwen4 RUNS=5 TASK=team_plan_count,top_country
+```
+
+With `eval-profiles`, each profile's results go in a folder of its own inside `OUT`.
 
 Every run gets a fresh workspace, so runs cannot affect each other or your
 own workspace. Ctrl-C stops after the current run and reports what finished.
