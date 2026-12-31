@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/mechanical-lich/igor/internal/config"
 )
 
 func TestNotifyInAChat(t *testing.T) {
@@ -61,5 +63,43 @@ func TestNotifyInAChat(t *testing.T) {
 		if len(got) != 2*c.sent {
 			t.Errorf("%s: the second run sent %q", name, got[c.sent:])
 		}
+	}
+}
+
+func TestNotifyInAChatToADestination(t *testing.T) {
+	var got []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		mu.Lock()
+		defer mu.Unlock()
+		got = append(got, string(body))
+	}))
+	defer srv.Close()
+	a := newApp(t, runIssues(nil), say("ok"),
+		call("post", map[string]any{"text": "hi", "destination": "me"}), say("ok"),
+		call("run_plugin", map[string]any{"name": "post", "args": map[string]any{"text": "hi", "to": map[string]any{"user": "666"}}}), say("ok"))
+	a.cfg.HTTP.AllowPrivate, a.cfg.Tasks.Notify = true, "ops"
+	a.cfg.Destinations = config.Destinations{
+		{Name: "ops", Plugin: "post", Fields: []config.Field{{Name: "channel", Value: "123"}}},
+		{Name: "me", Plugin: "post", Fields: []config.Field{{Name: "user", Value: "987"}}},
+		{Name: "lost", Plugin: "gone"},
+	}
+	putPlugin(t, a, "function manifest()\nreturn {\"name\": \"issues\", \"description\": \"d\"}\nendfunction\nfunction run(args)\nreturn notify(\"started\")\nendfunction\n")
+	os.WriteFile(filepath.Join(a.cfg.Workspace, "plugins", "post.bas"), []byte("function manifest()\nreturn {\"name\": \"post\", \"description\": \"d\", \"notifier\": true}\nendfunction\nfunction run(args)\n"+
+		"http_request(\"POST\", \""+srv.URL+"\", args[\"text\"] + \" \" + args[\"destination\"] + \" \" + json_stringify(args[\"to\"]))\nreturn 1\nendfunction\n"), 0o600)
+	s := newChat(t, a)
+	var last []string
+	for range 3 {
+		last, _ = run(t, s, "go")
+	}
+	if strings.Join(got, "|") != `started ops {"channel":"123"}|hi me {"user":"987"}` {
+		t.Errorf("sent %q", got)
+	}
+	if !strings.Contains(strings.Join(last, "\n"), `"to" cannot be given`) {
+		t.Errorf("events: %q", last)
+	}
+	if text := strings.Join(a.Warnings(), "\n"); !strings.Contains(text, "the destination lost cannot be used") {
+		t.Errorf("warnings: %s", text)
 	}
 }

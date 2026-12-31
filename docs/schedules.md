@@ -20,9 +20,10 @@ asks in the same way about a single run, giving its date and time.
   instead, and you can ask igor to set it up again. If it has a summary, also the
   instruction and the model profile. If it uses [commands](commands.md), also what they
   run; the schedule is paused if one of them is changed.
-- For both, the [notification plugin](notifications.md) its results are sent through, if
-  there is one, with the secrets and commands that one uses. A later change to it does not
-  pause the schedule.
+- For both, where its results are sent, if anywhere: the
+  [notification plugin](notifications.md), with the secrets and commands that it uses, and the
+  [destination](notifications.md#destinations) with its details, if you named one. A later
+  change to either does not pause the schedule or ask you again.
 - For a prompt, the whole prompt, and a reminder that the model will use igor's
   tools with nobody watching. You are approving the request, not each thing the
   model does about it.
@@ -110,6 +111,6 @@ Leave out `days` to run every day. For an interval, replace `at` and `days` with
 with `at` waits for that time, and one with `every` runs straight away. For a
 prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
 `args`. To have a plugin's output summarized, add `"summarize": "..."` with the
-instruction. `"time_limit": "30m"` gives a plugin a time limit of its own. `"notify"` names the [notification plugin](notifications.md) to send results
-through, or is `"none"`; left out, the default in the config counts. Without a `fingerprint`, the server records the plugin as it is on the
+instruction. `"time_limit": "30m"` gives a plugin a time limit of its own. `"notify"` names the [destination](notifications.md#destinations) or
+[notification plugin](notifications.md) to send results to, or is `"none"`; left out, the default in the config counts. Without a `fingerprint`, the server records the plugin as it is on the
 first run, with the commands it uses, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.

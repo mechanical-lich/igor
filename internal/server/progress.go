@@ -56,23 +56,28 @@ func (p *progress) send(ctx context.Context, message plugin.Progress) error {
 	p.tried++
 
 	defer message.Pause()()
-	n := &notice{sending: tasks.Notification{To: to}, taskID: now.ID, about: called(now)}
+	through := s.serves(to)
+	n := &notice{sending: tasks.Notification{To: to, Plugin: through}, taskID: now.ID, about: called(now)}
 	n.Notice = plugin.Notice{Title: now.Name(), Text: message.Text, Status: plugin.NoticeProgress, ID: now.ID, Job: now.Name(), Time: s.store.Now()}
 	failure := s.sendNow(ctx, n)
 	if err := p.record(func(r *tasks.Progress) {
 		if failure != nil {
-			r.Fail(to, s.store.Now(), clip(failure.Error(), maxNoticeError))
+			r.Fail(to, through, s.store.Now(), clip(failure.Error(), maxNoticeError))
 			return
 		}
 		r.Sending = false
 		r.Sent++
+		r.Destination = ""
+		if through != "" {
+			r.Destination = to
+		}
 	}); err != nil {
 		s.sayf("%s: how sending a message went could not be recorded: %v", n.about, err)
 	}
 	if failure != nil {
-		s.sayf("%s: a message could not be sent through %s: %s", n.about, to, tasks.OneLine(failure.Error(), 300))
+		s.sayf("%s: a message could not be sent %s: %s", n.about, tasks.Through(to, through), tasks.OneLine(failure.Error(), 300))
 	} else {
-		s.sayf("%s: a message was sent through %s", n.about, to)
+		s.sayf("%s: a message was sent %s", n.about, tasks.Through(to, through))
 	}
 	return failure
 }
@@ -85,7 +90,7 @@ func (s *Server) sendNow(ctx context.Context, n *notice) error {
 		return err
 	}
 	if b.held != "" {
-		return errors.New("the notification plugin " + n.sending.To + " is being changed at this moment by task " + b.heldBy)
+		return errors.New("the notification plugin " + s.cfg.Destinations.PluginOf(n.sending.To) + " is being changed at this moment by task " + b.heldBy)
 	}
 	return s.callNotifier(ctx, b, n)
 }

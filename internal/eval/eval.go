@@ -215,6 +215,7 @@ func checkSeeds(tasks []Task, opts Options) error {
 		cfg.Workspace = dir
 		cfg.Home = filepath.Join(dir, "home") // no secrets of the user's
 		cfg.Commands = nil                    // nor commands
+		cfg.Destinations = nil
 		if err := seed(cfg, opts.PluginsDir); err != nil {
 			return err
 		}
@@ -282,6 +283,7 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 	// where they would change what is measured.
 	cfg.Home, cfg.LogDir = res.Dir, ""
 	cfg.Commands = nil // for the same reason
+	cfg.Destinations = nil
 	if err := os.MkdirAll(cfg.Workspace, 0o755); err != nil {
 		return fail(err)
 	}

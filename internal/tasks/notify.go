@@ -20,11 +20,13 @@ import (
 //
 // In all it is sent at most once, and never left out without the inbox saying so.
 type Notification struct {
-	To    string            `json:"to"` // the plugin
-	State NotificationState `json:"state"`
-	Due   time.Time         `json:"due"`         // when there was something to send
-	At    time.Time         `json:"at,omitzero"` // when it was sent or had failed
-	Error string            `json:"error,omitempty"`
+	To string `json:"to"` // the destination or plugin that the work named
+	// Plugin is the one that sends to it, if To is a destination.
+	Plugin string            `json:"plugin,omitempty"`
+	State  NotificationState `json:"state"`
+	Due    time.Time         `json:"due"`         // when there was something to send
+	At     time.Time         `json:"at,omitzero"` // when it was sent or had failed
+	Error  string            `json:"error,omitempty"`
 }
 
 // Progress is what became of the messages that the plugins of a run sent with
@@ -37,20 +39,26 @@ type Progress struct {
 	// Sending is set while one is on its way. If it still is when a server starts,
 	// nobody can say whether that arrived.
 	Sending bool `json:"sending,omitempty"`
-	// To, At and Error are about the latest that failed.
-	To    string    `json:"to,omitempty"`
-	At    time.Time `json:"at,omitzero"`
-	Error string    `json:"error,omitempty"`
+	// Destination is where the latest that was sent went, if that was one of the config's.
+	Destination string `json:"destination,omitempty"`
+	// To, Plugin, At and Error are about the latest that failed, as in a Notification.
+	To     string    `json:"to,omitempty"`
+	Plugin string    `json:"plugin,omitempty"`
+	At     time.Time `json:"at,omitzero"`
+	Error  string    `json:"error,omitempty"`
 }
 
 // Fail records that the message being sent did not get through.
-func (p *Progress) Fail(to string, at time.Time, why string) {
-	p.Sending, p.To, p.At, p.Error = false, to, at, why
+func (p *Progress) Fail(to, plugin string, at time.Time, why string) {
+	p.Sending, p.To, p.Plugin, p.At, p.Error = false, to, plugin, at, why
 	p.Failed++
 }
 
 func (p *Progress) text() string {
 	parts := []string{fmt.Sprintf("%d sent", p.Sent)}
+	if p.Destination != "" {
+		parts[0] += " (the latest to " + OneLine(p.Destination, 64) + ")"
+	}
 	if p.Sending {
 		parts = append(parts, "1 being sent")
 	}
@@ -62,7 +70,7 @@ func (p *Progress) text() string {
 	}
 	text := strings.Join(parts, ", ")
 	if p.Failed > 0 {
-		text += ". The latest failure, through " + OneLine(p.To, 64) + ": " + OneLine(p.Error, 600)
+		text += ". The latest failure, " + Through(p.To, p.Plugin) + ": " + OneLine(p.Error, 600)
 	}
 	return text
 }
@@ -71,6 +79,15 @@ func (p *Progress) text() string {
 // not be sent, and the user does not know yet. One they cancelled does not count. They are told once it has ended.
 func (t *Task) progressFailedSince(since time.Time) bool {
 	return t.Progress != nil && t.Progress.Failed > 0 && t.Status != Cancelled && t.Finished.After(since)
+}
+
+// Through says where something is sent: to a destination through a plugin, or, if plugin
+// is empty, through the plugin that is named in to.
+func Through(to, plugin string) string {
+	if plugin == "" {
+		return "through " + OneLine(to, 64)
+	}
+	return "to " + OneLine(to, 64) + " through " + OneLine(plugin, 64)
 }
 
 // NotificationState is how far a Notification is.
@@ -101,7 +118,7 @@ func (s *Store) ToNotify() []*Task {
 
 // notified says how a notification stands.
 func (s *Store) notified(n *Notification) string {
-	through := "through " + OneLine(n.To, 64)
+	through := Through(n.To, n.Plugin)
 	switch n.State {
 	case NotifySent:
 		return "sent " + through + " on " + s.Show(n.At)
@@ -151,7 +168,7 @@ func (s *Store) notifyNews(since Seen, all []*Task, schedules []*Schedule, in *I
 		}
 		if t.progressFailedSince(since.At) {
 			p := t.Progress
-			add(id, t.ID, t.Name(), &Notification{To: p.To, State: NotifyFailed, At: p.At, Error: p.Error}, p.Failed)
+			add(id, t.ID, t.Name(), &Notification{To: p.To, Plugin: p.Plugin, State: NotifyFailed, At: p.At, Error: p.Error}, p.Failed)
 		}
 		if t.Notification.failedSince(since.At) {
 			add(id, t.ID, t.Name(), t.Notification, 1)
@@ -165,14 +182,18 @@ func (s *Store) notifyNews(since Seen, all []*Task, schedules []*Schedule, in *I
 		if f.count > 1 {
 			text += fmt.Sprintf("%d of them; the latest ", f.count)
 		}
-		text += s.notified(f.latest) + "\n  Nothing is wrong with the work itself, and it is not sent again. To try the plugin: igor -notify-test " + OneLine(f.latest.To, 64)
+		it := "the plugin"
+		if f.latest.Plugin != "" {
+			it = "the destination"
+		}
+		text += s.notified(f.latest) + "\n  Nothing is wrong with the work itself, and it is not sent again. To try " + it + ": igor -notify-test " + OneLine(f.latest.To, 64)
 		out = append(out, Entry{Heading: "Notifications that could not be sent:", ID: "notify " + id, About: f.about, Text: text})
 	}
 	return out
 }
 
 // SetNotify changes where the outcome of a schedule or an unfinished task is sent:
-// the name of a notification plugin, "none", or "" for the default. A run that has
+// the name of a destination or a notification plugin, "none", or "" for the default. A run that has
 // not finished follows its schedule.
 func (s *Store) SetNotify(id, notify string) error {
 	if strings.HasPrefix(id, "s-") {

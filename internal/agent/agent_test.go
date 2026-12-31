@@ -61,7 +61,7 @@ func setup(t *testing.T, model llm.Client, edit func(*config.Config)) (*Agent, s
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { sb.Close() })
-	reg, err := plugin.NewRegistry(sb, cfg.Limits)
+	reg, err := plugin.Open(sb, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

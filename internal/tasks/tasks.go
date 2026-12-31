@@ -80,7 +80,7 @@ type Work struct {
 	// Profile is the model profile to use for either, and where it led when it was
 	// chosen. It is nil if the config had no profiles.
 	Profile *config.Target `json:"profile,omitempty"`
-	// Notify names the notification plugin that the outcome is sent through. Empty
+	// Notify names the destination or notification plugin that the outcome is sent to. Empty
 	// means the default in the config, and "none" that it is not sent.
 	Notify string `json:"notify,omitempty"`
 	// TimeLimit is, for KindPlugin, how long a run may take, such as "30m". Empty

@@ -208,6 +208,9 @@ func (s *Shelf) existing(reg *plugin.Registry, it *fetched) (map[string]string, 
 		if reg.Taken(it.name) {
 			return nil, fmt.Errorf("the name %s belongs to a tool of igor's own, so a plugin of that name cannot be used", it.name)
 		}
+		if _, ok := s.cfg.Destinations.Find(it.name); ok {
+			return nil, fmt.Errorf("the name %s is that of a destination in the config, so a plugin of that name cannot be used. Rename the destination first", it.name)
+		}
 		if t, ok := reg.Lookup(it.name); ok && t.File != plugin.FileOf(it.name) {
 			return nil, fmt.Errorf("there is a tool called %s already, in %s. Rename or delete that first", it.name, t.File)
 		}

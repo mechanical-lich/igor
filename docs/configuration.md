@@ -40,6 +40,7 @@ for the workspace.
   "commands": {},
   "official_source": true,
   "plugin_sources": {},
+  "destinations": {},
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
@@ -103,6 +104,7 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `disabled_tools` | Built-in tools you never use, such as `["http_get", "svg_to_png"]`. They are left out of what the model is sent, which makes every request smaller, and cannot be called, by schedules either. Any tool under [Built-in tools](built-in-tools.md) can be named except `read_file` and `write_file`: without them igor could not write a plugin, or look at one before changing it. `run_command` can be named too: then only plugins can run your commands. Unknown names are an error. |
 | `commands` | Programs outside the workspace that plugins and the model may run by name, such as `ssh` with fixed arguments. None by default. Not possible with a config file inside the workspace. See [Commands](commands.md) for the settings of each. |
 | `official_source`, `plugin_sources` | Where plugins can be installed from. See [below](#plugin-sources). |
+| `destinations` | Places that notifications can be sent to, by name. See [below](#destinations). |
 | `profile`, `profiles` | Several models to choose from, and which one to use. See [Model profiles](model-profiles.md). |
 | `approved_servers` | Addresses of model servers that chats and prompts may move to without asking you. See [Model profiles](model-profiles.md). |
 
@@ -125,6 +127,23 @@ the built-in one off. Not possible with a config file inside the workspace.
 
 `igor -add-source` and `igor -remove-source` change this entry for you. See
 [Installing plugins](installing.md).
+
+### Destinations
+
+```json
+{
+  "destinations": {
+    "ops": { "plugin": "team_notify", "description": "The operations team", "channel": "1234567890" },
+    "me": { "plugin": "team_notify", "user": "9876543210" }
+  }
+}
+```
+
+Each has a name, a `plugin` that sends to it, a `description` if you like, and the details
+which that plugin needs. A schedule then says `ops`. None by default. Not possible with a
+config file inside the workspace. `igor-server` reads them when it starts, so restart it
+after a change. See [Notifications](notifications.md#destinations) for the rules, and for what
+not to put here.
 
 ## Model settings
 
@@ -176,5 +195,5 @@ the built-in one off. Not possible with a config file inside the workspace.
 | `tasks.plugin_timeout_seconds` | How long a plugin may run that `igor-server` runs as a job: a scheduled plugin, a single run, and the plugin that collects for a summary. A schedule can have [another limit](schedules.md#how-long-a-run-may-take). 600, ten minutes, by default; if you leave it out and `limits.tool_timeout_seconds` is longer, that counts. 86400, a day, at most. The time that messages with `notify()` take to send is not counted. **Only one plugin job runs at a time, so a long one holds up all other scheduled plugins**, and those whose turn comes meanwhile run late. |
 | `tasks.max_plugin_timeout_seconds` | The longest time limit that a schedule may have. 7200, two hours, by default, as for prompts, or `tasks.plugin_timeout_seconds` if you set that higher. 86400 at most. igor cannot go over it, so it bounds how long one job can hold up the others. If you lower it, schedules that have more are stopped after this. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, and summaries until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
-| `tasks.notify` | The [notification plugin](notifications.md) that the outcome of schedules and background tasks is sent through, unless they name another or `none`. Empty by default: nothing is sent. `igor-server` reads it when it starts. |
+| `tasks.notify` | The [destination](#destinations) or [notification plugin](notifications.md) that the outcome of schedules and background tasks is sent to, unless they name another or `none`. Empty by default: nothing is sent. `igor-server` reads it when it starts. |
 | `tasks.max_progress_messages` | How many messages the plugins of one run may send with `notify()` while it goes on. More are dropped, so that a loop cannot flood a channel. `0` allows none. See [Notifications](notifications.md#messages-during-a-long-job). |

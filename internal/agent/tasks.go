@@ -299,8 +299,13 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		return "", fmt.Errorf("%w; put it in args", err)
 	}
 
-	if tool.Notifier && strings.TrimSpace(req.Notify) == "" {
-		req.Notify = config.NoNotify // it sends something itself
+	if tool.Notifier {
+		if err := t.checkMessage(tool, args); err != nil {
+			return "", fmt.Errorf("the schedule was not created: %w", err)
+		}
+		if strings.TrimSpace(req.Notify) == "" {
+			req.Notify = config.NoNotify // it sends something itself
+		}
 	}
 	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args, Summarize: summarize, Notify: req.Notify, TimeLimit: limit}
 	moves, err := t.summaryProfile(ctx, &work, req.Profile)
@@ -309,7 +314,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	}
 	return t.schedule(ctx, work, p, t.plugins.WithCommands(tool.Version()), func(when string) string {
 		secrets := secretLines(t.plugins, tool.Secrets())
-		when = secrets + commandLines(t.plugins, tool.Commands()) + when + secretsNote(secrets, &work)
+		when = messageLine(t.plugins.Destinations(), &work) + secrets + commandLines(t.plugins, tool.Commands()) + when + secretsNote(secrets, &work)
 		intro := "igor wants to set up a recurring job:"
 		switch {
 		case !p.once.IsZero():
@@ -324,6 +329,19 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		}
 		return pluginQuestion(intro, tool.Name, tool.File, &work, when, p.afterwards())
 	})
+}
+
+// checkMessage returns what is wrong with where the arguments of a notification plugin
+// that is itself scheduled say it is to send. They are checked again on each run.
+func (t *taskTools) checkMessage(tool *plugin.Tool, args json.RawMessage) error {
+	given := map[string]any{}
+	if len(args) > 0 {
+		if err := json.Unmarshal(args, &given); err != nil {
+			return err
+		}
+	}
+	_, err := t.plugins.MessageTo(tool, given)
+	return err
 }
 
 func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, error) {
@@ -594,8 +612,8 @@ func (t *taskTools) startBackgroundTask(ctx context.Context, raw string) (string
 	if profile != nil && name != "" {
 		on = " on the model profile " + profile.Profile
 	}
-	if to != nil {
-		on += "; its outcome will be sent through " + to.Name
+	if to.plugin != nil {
+		on += "; its outcome will be sent " + to.String()
 	}
 	return t.withServerState(fmt.Sprintf("Queued as %s%s. It runs after any other prompts ahead of it; see how it is going with task_status.", task.ID, on)), nil
 }

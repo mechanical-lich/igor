@@ -89,7 +89,13 @@ type App struct {
 
 // Warnings are things about the setup that the user should know when igor
 // starts.
-func (a *App) Warnings() []string { return append(a.secrets.Warnings(), a.cfg.CommandWarnings()...) }
+func (a *App) Warnings() []string {
+	out := append(a.secrets.Warnings(), a.cfg.CommandWarnings()...)
+	for _, warning := range agent.DestinationWarnings(a.cfg, a.tasks) {
+		out = append(out, tasks.OneLine(warning, 1000))
+	}
+	return out
+}
 
 // Open reads the config. Nothing is created until something needs it.
 func Open(configPath string) (*App, error) { return OpenProfile(configPath, "") }
@@ -371,8 +377,11 @@ func (a *App) ApproveSecrets(ctx context.Context, plugin string) (string, error)
 	return agent.ApproveSecrets(ctx, a.taskOptions(a.cfg), w.plugins, plugin)
 }
 
-// SetTaskNotify has the outcome of a schedule or task sent through another
-// notification plugin, or nowhere with "none", and says what that means. The user is
+// ServerKnows tells the user that a running server may have an older config.
+const ServerKnows = agent.ServerKnows
+
+// SetTaskNotify has the outcome of a schedule or task sent to another destination,
+// through another notification plugin, or nowhere with "none", and says what that means. The user is
 // asked if the plugin uses a secret that they have not approved.
 func (a *App) SetTaskNotify(ctx context.Context, id, plugin string) (string, error) {
 	w, err := a.openWorkbench(a.cfg)
@@ -389,7 +398,8 @@ func (a *App) SetTaskTimeLimit(id, limit string) (string, error) {
 	return agent.SetTimeLimit(a.taskOptions(a.cfg), id, limit)
 }
 
-// TestNotify sends a test message through a notification plugin and returns what the
+// TestNotify sends a test message to a destination, or through a notification plugin
+// that is named itself, and returns what the
 // plugin answered. The user is asked first if it uses a secret that they have not
 // approved.
 func (a *App) TestNotify(ctx context.Context, name string) (string, error) {
@@ -398,8 +408,12 @@ func (a *App) TestNotify(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	defer w.sandbox.Close()
+	how := "through"
+	if _, ok := a.cfg.Destinations.Find(name); ok {
+		how = "to"
+	}
 	return w.plugins.Notify(ctx, name, plugin.Notice{
-		Title: "Test from igor", Text: "If you can read this, notifications through " + name + " work.",
+		Title: "Test from igor", Text: "If you can read this, notifications " + how + " " + name + " work.",
 		Status: plugin.NoticeMessage, Time: a.tasks.Now(),
 	})
 }

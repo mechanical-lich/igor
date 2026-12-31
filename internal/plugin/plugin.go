@@ -112,6 +112,10 @@ func (t *Tool) Schema() map[string]any {
 type Registry struct {
 	sb     *sandbox.Sandbox
 	limits config.Limits
+	// destinations are the ones that notification plugins can send to; see notifier.go.
+	destinations config.Destinations
+	// partly is set if the latest ReloadOnly left out a script.
+	partly bool
 	// job is the time limit of a plugin that is run as a job. Without one it is that
 	// of a tool.
 	job JobLimit
@@ -181,6 +185,7 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
+	r.destinations = cfg.Destinations
 	r.jobsLonger = cfg.Tasks.MaxPluginTimeoutSeconds > cfg.Limits.ToolTimeoutSeconds
 	if len(cfg.Commands.List()) > 0 {
 		r.Reserve(config.RunCommandTool)
@@ -218,6 +223,7 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 	r.errs = map[string]string{}
 	r.fresh = map[string][]string{}
 	r.loaded = map[string]*Tool{}
+	r.partly = false
 
 	names, err := r.sb.List(Dir)
 	if err != nil {
@@ -239,6 +245,7 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 			continue
 		}
 		if !want(src) {
+			r.partly = true
 			continue
 		}
 		tool, loaded := r.user[file]
@@ -266,6 +273,13 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 			delete(r.fresh, file)
 			delete(r.loaded, file)
 			r.errs[file] = fmt.Sprintf("tool name %q belongs to a built-in tool; choose another name", tool.Name)
+			continue
+		}
+		if _, clash := r.destinations.Find(tool.Name); clash {
+			delete(r.user, file)
+			delete(r.fresh, file)
+			delete(r.loaded, file)
+			r.errs[file] = fmt.Sprintf("tool name %q is that of a destination in the user's config; choose another name", tool.Name)
 			continue
 		}
 		if other, clash := claimed[tool.Name]; clash {
@@ -518,7 +532,7 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 			tool.Warnings = append(tool.Warnings, `"version" in manifest() is not one such as "1.0" or "1.0.2", in quotes, so the plugin counts as having none`)
 		}
 	}
-	if err := tool.makeNotifier(manifest); err != nil {
+	if err := tool.makeNotifier(manifest, r.destinations); err != nil {
 		return nil, err
 	}
 	if err := r.checkImports(tool, manifest, src, imports); err != nil {
@@ -658,7 +672,9 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 	}
 
 	if tool.Notifier && as != asNotice {
-		asMessage(args, time.Now())
+		if err := r.asMessage(tool, args, time.Now()); err != nil {
+			return "", nil, "", r.blankError(err)
+		}
 	}
 
 	// Before the time limit starts, as the user may take a while to answer.

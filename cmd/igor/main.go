@@ -45,9 +45,9 @@ func run() error {
 	profile := flag.String("profile", "", "chat with this model profile instead of the one the config names (see -profiles)")
 	listProfiles := flag.Bool("profiles", false, "list the model profiles in the config and exit")
 	setProfile := flag.String("set-profile", "", "with -task: have that task or schedule run on this model profile from now on")
-	setNotify := flag.String("set-notify", "", "with -task: send what comes of that task or schedule through this notification plugin from now on, or \"none\" or \"default\"")
+	setNotify := flag.String("set-notify", "", "with -task: send what comes of that task or schedule to this destination or through this notification plugin from now on, or \"none\" or \"default\"")
 	setTimeLimit := flag.String("set-time-limit", "", "with -task: stop each run of that scheduled plugin after this long from now on, such as 30m, or \"default\"")
-	notifyTest := flag.String("notify-test", "", "send a test message through the notification plugin with this name and exit")
+	notifyTest := flag.String("notify-test", "", "send a test message to the destination, or through the notification plugin, with this name and exit")
 	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
 	listLibraries := flag.Bool("libraries", false, "list the libraries in the workspace, with what uses them and any problems, and exit")
 	others := defineShelfFlags()
@@ -372,20 +372,28 @@ func setTaskNotify(a *app.App, id, plugin string) error {
 }
 
 // testNotify carries out -notify-test.
-func testNotify(a *app.App, plugin string) error {
+func testNotify(a *app.App, name string) error {
 	a.SetApprover(&askOnTerminal{readLines(os.Stdin), os.Stderr})
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	answered, err := a.TestNotify(ctx, plugin)
+	answered, err := a.TestNotify(ctx, name)
 	if errors.Is(err, app.ErrDeclined) {
 		return errors.New("not approved, so nothing was sent")
 	}
 	if err != nil {
 		return fmt.Errorf("the test message could not be sent: %s", safetext.Clean(err.Error()))
 	}
-	fmt.Printf("%s ran without an error. Check that the message has arrived.\n", plugin)
+	to, isDestination := a.Config().Destinations.Find(name)
+	if isDestination {
+		fmt.Printf("%s sent a message to %s without an error. Check that it has arrived.\n", to.Plugin, name)
+	} else {
+		fmt.Printf("%s ran without an error. Check that the message has arrived.\n", name)
+	}
 	if answered != "" {
 		fmt.Println("It answered:", safetext.Clean(answered))
+	}
+	if isDestination && a.ServerRunning() {
+		fmt.Println(app.ServerKnows)
 	}
 	return nil
 }

@@ -71,6 +71,9 @@ type Config struct {
 	PluginSources  Sources `json:"plugin_sources"`
 	OfficialSource bool    `json:"official_source"`
 
+	// Destinations are the places that notifications can be sent to by name.
+	Destinations Destinations `json:"destinations"`
+
 	baseDir string // the folder of the config file, which relative paths start from
 
 	shared *Config // as it was before a profile was applied; nil without profiles
@@ -236,8 +239,8 @@ type Tasks struct {
 	// chat it has read, so the chat's next turn has to wait while it is read
 	// again. 0, the default, lets tasks start at any time.
 	ChatIdleSeconds int `json:"chat_idle_seconds"`
-	// Notify names the notification plugin that the outcome of scheduled and
-	// background work is sent through if the work names none. Empty means that
+	// Notify names the destination or notification plugin that the outcome of scheduled
+	// and background work is sent to or through if the work names none. Empty means that
 	// such work is not sent anywhere.
 	Notify string `json:"notify"`
 	// MaxProgressMessages is how many messages the plugins of one run may send with
@@ -249,7 +252,10 @@ type Tasks struct {
 // sent, whatever the default.
 const NoNotify = "none"
 
-// NotifyThrough returns the notification plugin for work that names this one, which
+// DefaultNotify is what the user gives to go back to the default.
+const DefaultNotify = "default"
+
+// NotifyThrough returns the destination or notification plugin for work that names this one, which
 // may be empty, or "" if nothing is to be sent.
 func (t *Tasks) NotifyThrough(named string) string {
 	if named == "" {
@@ -306,7 +312,7 @@ func (t *Tasks) validate() error {
 		return fmt.Errorf("tasks.plugin_timeout_seconds is %d, which is more than tasks.max_plugin_timeout_seconds, %d", t.PluginTimeoutSeconds, t.MaxPluginTimeoutSeconds)
 	}
 	if t.Notify != "" && !toolNameRE.MatchString(t.Notify) {
-		return fmt.Errorf("tasks.notify must be the name of a notification plugin, got %q", t.Notify)
+		return fmt.Errorf("tasks.notify must be the name of a destination or a notification plugin, got %q", t.Notify)
 	}
 	return nil
 }
@@ -557,6 +563,10 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	if len(cfg.PluginSources) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
 		return cfg, true, fmt.Errorf("plugin_sources cannot be used with a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
 	}
+	// And for destinations: a plugin could have results sent to a place of its own.
+	if len(cfg.Destinations) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
+		return cfg, true, fmt.Errorf("destinations cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	}
 	return cfg, true, nil
 }
 
@@ -640,6 +650,9 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 		return err
 	}
 	if err := c.checkTools(); err != nil {
+		return err
+	}
+	if err := c.checkDestinations(); err != nil {
 		return err
 	}
 	if !logDirSet && c.LogDir == "" {

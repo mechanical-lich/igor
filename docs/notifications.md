@@ -67,8 +67,68 @@ that job, or change it:
 bin/igor -task <id> -set-notify none
 ```
 
-In the same way you can give the name of another plugin, or `default`. That works for a
-schedule, and for a task that has not finished.
+In the same way you can give the name of another plugin or of a
+[destination](#destinations), or `default`. That works for a schedule, and for a task that
+has not finished.
+
+## Destinations
+
+The address of a webhook already says where a message goes. A plugin that sends with a bot
+or an account can reach many places, and has to be told which. Define each place in
+`igor.json`, with a name:
+
+```json
+{
+  "destinations": {
+    "ops": {
+      "plugin": "team_notify",
+      "description": "The channel of the operations team",
+      "channel": "1234567890"
+    },
+    "me": {
+      "plugin": "team_notify",
+      "user": "9876543210"
+    }
+  }
+}
+```
+
+Then use the name wherever you would use that of a notification plugin: "check the disks
+every hour, and send it to ops", `tasks.notify`, `-set-notify` and `-notify-test`:
+
+```bash
+bin/igor -notify-test ops
+```
+
+| Setting | Meaning |
+|---|---|
+| The name | Small letters, digits, `-` and `_`, 40 at most. Not `none` or `default`, nor the name of a plugin or a tool of igor's |
+| `plugin` | The notification plugin that sends to it |
+| `description` | Optional. What it is, up to 200 characters. You and the model see this |
+| Anything else | The details for the plugin, whose author says which it needs. Each is text, a number, `true` or `false`, 4,000 bytes together. Put a long id in quotes |
+
+**Only you decide where messages can go.** igor chooses among your destinations by name. It
+is told their names and descriptions and not the details, and cannot give a plugin details
+of its own: such a call is refused, and nothing is sent. The question about a schedule
+shows you the destination with its details.
+
+The details are not secrets. They are shown to you in full, and a plugin can print them or
+have them in an error, which the model then reads. Keep a key or the address of a webhook in
+[`secrets.json`](secrets.md). A destination cannot choose which secret the plugin uses,
+because igor has to be able to read that in the code. For another account or webhook, make
+another plugin.
+
+A schedule keeps the name. If you change the destination, its schedules follow, without
+asking you again, as nobody but you can change the config. **Restart `igor-server` after a
+change**, because it reads the config when it starts: until then it goes on sending to the
+old place, and cannot send to a new destination. If a destination is gone, sending
+[fails](#if-sending-fails) with a message that names it, and the work goes on.
+
+igor and `igor-server` warn you when they start if a destination cannot be used, because
+its plugin is missing or is not a notification plugin. A plugin with the name of a
+destination does not load.
+
+[Below](#a-plugin-for-destinations) is how a plugin reads the details.
 
 ## What is sent, and when
 
@@ -149,6 +209,21 @@ these arguments, which it does not declare. All are text and always there:
 | `job` | The title of the task or schedule. Empty in a chat |
 | `time` | When it happened, such as `2026-12-24T08:00:03-05:00` |
 
+If the message goes to a [destination](#destinations), there are two more. Otherwise
+neither is there, so look with `has(args, "to")` before you use them:
+
+| Argument | What it is |
+|---|---|
+| `destination` | The name of the destination, as text, such as `ops` |
+| `to` | A map of its details, with the names and values from the config: `{"channel": "1234567890"}`. `plugin` and `description` are not in it. Without details it is empty |
+
+`to` is a word of the language, as in `for i = 1 to 3`, so a variable needs another name:
+`let where = args["to"]`. A value has the type it has in the config, so use
+`str(where["channel"])` to join one to a text. Both arguments are there whatever the
+`status` is, and always come from the config. Do not declare them as parameters: igor leaves them out and warns you. If you
+declare one of your own, such as `channel`, the model can fill it in with whatever it
+likes, so do not let that decide where a message goes.
+
 It must raise an error, with `error("...")`, if the service did not accept the message.
 `http_request` does not do that by itself: look at the status it returns. What the plugin
 returns does not matter.
@@ -157,7 +232,8 @@ It can declare further parameters of its own, but none that are required, as igo
 not know what to give. Such a plugin does not load, and the error says why.
 
 igor can use it in a chat as well, for "send me that on Discord". It then gives a text and,
-if it likes, a title. `status` is `message`, and the rest is filled in.
+if it likes, a title and the name of a destination of this plugin. `status` is `message`,
+and the rest is filled in.
 
 ### A plugin for Discord
 
@@ -318,6 +394,48 @@ function run(args)
 endfunction
 ```
 
+### A plugin for destinations
+
+This is for a made-up chat service with a bot, and shows how to read the details. It goes
+with the example under [Destinations](#destinations): a destination of it has a `channel` or
+a `user`.
+
+`workspace/plugins/team_notify.bas`:
+
+```basic
+function manifest()
+    return {
+        "name": "team_notify",
+        "description": "Send a message to a channel or a person in the team chat.",
+        "notifier": true
+    }
+endfunction
+
+function run(args)
+    if not has(args, "to") then error("team_notify needs a destination, as it has no place of its own to send to")
+    let where = args["to"]
+    let place = ""
+    if has(where, "channel") then
+        place = "channels/" + str(where["channel"])
+    elseif has(where, "user") then
+        place = "users/" + str(where["user"])
+    else
+        error("The destination " + args["destination"] + " needs a channel or a user")
+    endif
+    let headers = {"Authorization": "Bearer " + secret("team_chat"), "Content-Type": "application/json"}
+    let body = json_stringify({"text": args["title"] + ": " + args["text"]})
+    let reply = http_request("POST", "https://chat.example.com/api/" + place + "/messages", body, headers)
+    if reply["status"] < 200 or reply["status"] > 299 then
+        error("The team chat answered " + str(reply["status"]) + ": " + left(reply["body"], 300))
+    endif
+    return "sent"
+endfunction
+```
+
+Say in the description of such a plugin, or beside it, which details it needs. If it is
+used without a destination, it can have a place of its own, or raise an error as this one
+does.
+
 ## Approval
 
 A notification plugin that uses a secret needs your approval, like
@@ -326,7 +444,8 @@ nobody to ask when it runs. If the plugin is changed after that, it sends nothin
 you have approved the new version: it is in your inbox, or use `bin/igor -approve`.
 
 Changing a notification plugin does not pause the schedules that use it. If it uses no
-secret, the new version is used without asking.
+secret, the new version is used without asking. So the code of a plugin that uses a secret
+is what you approve, and it is that code which honours the destination.
 
 ## If sending fails
 
@@ -347,7 +466,7 @@ never comes twice, and one that may be missing is always in the inbox.
   no prompt. A long prompt does not hold them up either, unless it is changing that very
   plugin.
 - Messages are not collected: each run sends its own.
-- A message goes to one plugin. To reach two places, write one that sends to both.
+- A message goes to one plugin and one destination. To reach two places, write a plugin that sends to both.
 - igor does not read replies.
 - What is sent leaves your computer. That includes errors and whatever the plugin or the
   model wrote. Choose `none` for work whose results should not.

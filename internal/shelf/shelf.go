@@ -782,7 +782,7 @@ func (s *Shelf) usesOf(rec *Record) []string {
 		if w.Kind == tasks.KindPlugin && w.Plugin == rec.Name {
 			out = append(out, name+" runs it")
 		}
-		if s.cfg.Tasks.NotifyThrough(w.Notify) == rec.Name {
+		if s.cfg.Destinations.PluginOf(s.cfg.Tasks.NotifyThrough(w.Notify)) == rec.Name {
 			out = append(out, name+" sends its results through it")
 		}
 	}
@@ -792,6 +792,11 @@ func (s *Shelf) usesOf(rec *Record) []string {
 	for _, t := range s.store.Tasks() {
 		if t.Waiting() {
 			check("the task", t.ID, t.Name(), t.Work)
+		}
+	}
+	for _, d := range s.cfg.Destinations {
+		if d.Plugin == rec.Name {
+			out = append(out, "the destination "+d.Name+" in the config names it")
 		}
 	}
 	if s.cfg.Tasks.Notify == rec.Name {

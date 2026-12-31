@@ -174,7 +174,11 @@ func (s *Server) Run(ctx context.Context) {
 		s.sayf("tasks.auto_approve includes %q: a plugin may use a secret without asking you, unless it looks as if the value could be read", config.SecretUse)
 	}
 	if to := s.cfg.Tasks.NotifyThrough(""); to != "" {
-		s.sayf("what comes of tasks and schedules is sent through the plugin %s, unless they say otherwise", to)
+		through := "through the plugin " + to
+		if by := s.serves(to); by != "" {
+			through = "to " + to + " through the plugin " + by
+		}
+		s.sayf("what comes of tasks and schedules is sent %s, unless they say otherwise", through)
 	}
 	for ctx.Err() == nil {
 		s.Step(ctx)
@@ -249,7 +253,8 @@ func (s *Server) Recover() {
 				t.Status, t.Error = tasks.Cancelled, errCancelled.Error()
 			}
 			if p := t.Progress; p != nil && p.Sending {
-				p.Fail(s.cfg.Tasks.NotifyThrough(t.Notify), s.store.Now(), errUnsure.Error())
+				to := s.cfg.Tasks.NotifyThrough(t.Notify)
+				p.Fail(to, s.serves(to), s.store.Now(), errUnsure.Error())
 			}
 			t.Notification = s.outcomeNotification(t, outcome{})
 			return nil

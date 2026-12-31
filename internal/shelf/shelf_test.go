@@ -724,7 +724,8 @@ func TestUninstalling(t *testing.T) {
 	r.refused("has not installed anything called mine")(remove("mine", Options{}))
 	r.must(r.install("chat_notify", Options{}))
 	r.refused("needed by: chat_notify")(remove("chat", Options{}))
-	r.cfg.Tasks.Notify = "chat_notify"
+	r.cfg.Tasks.Notify = "ops"
+	r.cfg.Destinations = config.Destinations{{Name: "ops", Plugin: "chat_notify"}, {Name: "greet", Plugin: "chat_notify"}}
 	r.open()
 	sch, err := r.store.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Title: "Tell", Plugin: "mine"}, tasks.Timing{Every: "1h"}, r.version("mine"), 20)
 	if err != nil {
@@ -732,7 +733,7 @@ func TestUninstalling(t *testing.T) {
 	}
 	r.say = false
 	r.refused("did not agree")(remove("chat_notify", Options{}))
-	contains(t, r.asked[0].Text, "Deletes: plugins/chat_notify.bas", "the schedule "+sch.ID+" (Tell) sends its results through it", "tasks.notify", "Nothing else needs chat, which stays", "-with-libraries")
+	contains(t, r.asked[0].Text, "Deletes: plugins/chat_notify.bas", "the schedule "+sch.ID+" (Tell) sends its results through it", "the destination ops in the config names it", "Nothing else needs chat, which stays", "-with-libraries")
 	if r.workspace() != "plugins/chat_notify.bas plugins/lib/chat.bas plugins/lib/chat.json plugins/mine.bas" {
 		t.Error(r.workspace())
 	}

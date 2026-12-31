@@ -33,10 +33,16 @@ endfunction
 // this notification plugin, if any.
 func notifyChat(t *testing.T, post string, edit func(*TaskOptions), call llm.Message) (result string, model *scriptedModel, store *tasks.Store, ag *Agent) {
 	t.Helper()
+	return destinationChat(t, nil, post, edit, call)
+}
+
+// destinationChat is notifyChat with these destinations in the config.
+func destinationChat(t *testing.T, destinations config.Destinations, post string, edit func(*TaskOptions), call llm.Message) (result string, model *scriptedModel, store *tasks.Store, ag *Agent) {
+	t.Helper()
 	home := t.TempDir()
 	os.WriteFile(filepath.Join(home, "secrets.json"), []byte(`{"hook": {"description": "My channel", "value": "https://chat.example.com/hooks/PRIVATE-PRIVATE-PRIVATE", "address": true}}`), 0o600)
 	model = &scriptedModel{replies: []llm.Message{call, say("done")}}
-	ag, dir := setup(t, model, func(cfg *config.Config) { cfg.Home = home })
+	ag, dir := setup(t, model, func(cfg *config.Config) { cfg.Home, cfg.Destinations = home, destinations })
 	os.MkdirAll(filepath.Join(dir, "plugins"), 0o755)
 	os.WriteFile(filepath.Join(dir, "plugins/shout.bas"), []byte(shoutPlugin), 0o644)
 	if post != "" {

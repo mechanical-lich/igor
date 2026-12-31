@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -34,7 +35,13 @@ func (s *Server) notification(work *tasks.Work) *tasks.Notification {
 	if to == "" {
 		return nil
 	}
-	return &tasks.Notification{To: to, State: tasks.NotifyWaiting, Due: s.store.Now()}
+	return &tasks.Notification{To: to, Plugin: s.serves(to), State: tasks.NotifyWaiting, Due: s.store.Now()}
+}
+
+// serves returns the plugin that sends to a destination, or "" if that is no destination.
+func (s *Server) serves(to string) string {
+	d, _ := s.cfg.Destinations.Find(to)
+	return d.Plugin
 }
 
 // outcomeNotification is that for a task that has just ended, whose record is filled
@@ -141,10 +148,10 @@ func (s *Server) noticeOver(n *notice, failure error) {
 		s.sayf("%s: how sending its notification went could not be recorded: %v", n.about, err)
 	}
 	if failure != nil {
-		s.sayf("%s: its notification could not be sent through %s: %s", n.about, n.sending.To, tasks.OneLine(failure.Error(), 300))
+		s.sayf("%s: its notification could not be sent %s: %s", n.about, tasks.Through(n.sending.To, n.sending.Plugin), tasks.OneLine(failure.Error(), 300))
 		return
 	}
-	s.sayf("%s: its notification was sent through %s", n.about, n.sending.To)
+	s.sayf("%s: its notification was sent %s", n.about, tasks.Through(n.sending.To, n.sending.Plugin))
 }
 
 // send sends one notification, and reports whether it dealt with it. It does not if
@@ -160,7 +167,10 @@ func (s *Server) send(ctx context.Context, n *notice) bool {
 		return false
 	}
 	// Before anything can have been sent, so that it cannot be sent twice.
-	if writeErr := n.update(func(now *tasks.Notification) { now.State = tasks.NotifySending }); writeErr != nil {
+	if writeErr := n.update(func(now *tasks.Notification) {
+		// The config can have changed since this was put on the record.
+		now.State, now.Plugin = tasks.NotifySending, s.serves(now.To)
+	}); writeErr != nil {
 		if !errors.Is(writeErr, errSkip) && !errors.Is(writeErr, tasks.ErrNotFound) {
 			s.sayf("%s: its notification was not sent, as that could not be recorded: %v", n.about, writeErr)
 		}
@@ -191,7 +201,7 @@ func (s *Server) prepareNotice(n *notice) (b *bench, err error) {
 		return b, err
 	}
 	b.plugins, b.sandbox = plugins, plugins.Sandbox()
-	if _, ok := b.plugins.Lookup(n.sending.To); ok {
+	if _, ok := b.plugins.Lookup(s.cfg.Destinations.PluginOf(n.sending.To)); ok {
 		b.held = "" // what is being changed is another that mentions its name
 	} else if !b.present {
 		b.held, b.heldBy = s.edits.changingAny()
@@ -220,5 +230,9 @@ func (s *Server) callNotifier(ctx context.Context, b *bench, n *notice) (err err
 	}
 	out.Time = out.Time.In(s.store.Now().Location())
 	_, err = b.plugins.Notify(ctx, n.sending.To, out)
+	if err != nil && !b.present && s.serves(n.sending.To) == "" {
+		// It is neither, so it may be a destination that was removed or is too new.
+		return fmt.Errorf("%w. If %s was a destination, it is not in the config as igor-server read it when it started. If you have added it since, restart igor-server. To send a schedule's results elsewhere: igor -task <id> -set-notify <name>", err, n.sending.To)
+	}
 	return err
 }

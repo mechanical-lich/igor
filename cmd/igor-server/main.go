@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/mechanical-lich/igor/internal/agent"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/secrets"
@@ -69,6 +70,16 @@ func run() error {
 		say("commands in the config: " + strings.Join(names, ", "))
 	}
 	store := tasks.Open(cfg.TaskDir())
+	if len(cfg.Destinations) > 0 {
+		names := make([]string, len(cfg.Destinations))
+		for i, d := range cfg.Destinations {
+			names[i] = d.Name
+		}
+		say("destinations in the config: " + strings.Join(names, ", ") + ". Restart igor-server when you change them")
+		for _, warning := range agent.DestinationWarnings(cfg, store) {
+			say("warning: " + tasks.OneLine(warning, 1000))
+		}
+	}
 	say(fmt.Sprintf("igor-server started: home %s, %d schedules, %d tasks waiting. Ctrl-C stops it.",
 		cfg.Home, len(store.Schedules()), len(store.Unfinished())))
 

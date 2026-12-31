@@ -24,6 +24,7 @@ type service struct {
 	*httptest.Server
 	mu     sync.Mutex
 	got    []map[string]any
+	paths  []string
 	status int
 	hold   chan struct{} // if set, requests wait for it to be closed
 }
@@ -41,7 +42,7 @@ func newService(t *testing.T) *service {
 		body := map[string]any{}
 		json.Unmarshal(data, &body)
 		s.mu.Lock()
-		s.got = append(s.got, body)
+		s.got, s.paths = append(s.got, body), append(s.paths, r.URL.Path)
 		status, hold := s.status, s.hold
 		s.mu.Unlock()
 		if hold != nil {
@@ -464,7 +465,7 @@ func TestExamplesInTheDocs(t *testing.T) {
 		_, code, _ := strings.Cut(rest, "\n")
 		files[path], _, _ = strings.Cut(code, "```")
 	}
-	if len(files) != 6 {
+	if len(files) != 7 {
 		t.Fatalf("%d files in the examples", len(files))
 	}
 	for _, name := range []string{"discord", "slack"} {
