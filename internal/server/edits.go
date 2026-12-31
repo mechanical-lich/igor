@@ -50,7 +50,11 @@ func (e *edits) add(task, path string) bool {
 // maxWrote is how many scripts are remembered of one task.
 const maxWrote = 200
 
-func isScript(path string) bool { return strings.HasSuffix(strings.ToLower(path), ".bas") }
+// isScript counts the manifest of a library as well: it is a part of what a plugin
+// is made of.
+func isScript(path string) bool {
+	return strings.HasSuffix(strings.ToLower(path), ".bas") || plugin.IsManifest(path)
+}
 
 // writing is called when a prompt task is about to change a file. Scripts also
 // go on its record, for other programs to see that it is at work on them.

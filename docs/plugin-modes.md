@@ -55,6 +55,13 @@ that would cost the same re-read. The model is kept up to date like this:
 | Something else deletes a plugin, or changes only what it does or says | The list stays until it is next rewritten. Calling a plugin that is gone gives an error naming the closest ones there are |
 | You open a saved chat, or go to another and come back | The chat starts with the current list |
 
+## Libraries
+
+In both modes, the instructions have a line for each [library](libraries.md) with a
+manifest, and there is a tool for the details, `describe_library`. The lines are kept up to
+date in the way described for index mode. Without such a library, or for a model that may
+not write plugins, there is neither.
+
 ## Missing arguments
 
 In both modes a call that leaves out a required argument fails with the names of

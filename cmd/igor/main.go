@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/config"
@@ -48,6 +49,7 @@ func run() error {
 	setTimeLimit := flag.String("set-time-limit", "", "with -task: stop each run of that scheduled plugin after this long from now on, such as 30m, or \"default\"")
 	notifyTest := flag.String("notify-test", "", "send a test message through the notification plugin with this name and exit")
 	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
+	listLibraries := flag.Bool("libraries", false, "list the libraries in the workspace, with what uses them and any problems, and exit")
 	flag.Parse()
 	if *setProfile != "" && *taskID == "" {
 		return errors.New("-set-profile needs -task with the id of the task or schedule to change")
@@ -102,6 +104,8 @@ func run() error {
 	case *listCommands:
 		printCommands(a)
 		return nil
+	case *listLibraries:
+		return printLibraries(a)
 	case *listTools:
 		return printTools(a)
 	case *unpauseID != "":
@@ -257,6 +261,67 @@ func printCommands(a *app.App) {
 		}
 		fmt.Println("warning:", oneLine(warning, 2000))
 	}
+}
+
+// printLibraries carries out -libraries. Manifests and plugins can hold anything, so
+// each text is kept to its own line.
+func printLibraries(a *app.App) error {
+	all, err := a.Libraries()
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		fmt.Printf("There are no libraries in %s.\n", plugin.LibDir)
+		return nil
+	}
+	for i, lib := range all {
+		if i > 0 {
+			fmt.Println()
+		}
+		switch {
+		case lib.Manifest != nil:
+			fmt.Printf("%s %s: %s\n", lib.Name, lib.Manifest.Version, oneLine(lib.Manifest.Description, 300))
+			if ask := lib.Manifest.Ask(); ask != "" {
+				fmt.Println("    needs a secret: " + oneLine(ask, 1000))
+			}
+		case lib.Described || lib.Problem != "":
+			fmt.Println(oneLine(lib.Name, 100))
+		default:
+			fmt.Println(lib.Name + " (no manifest)")
+		}
+		if lib.Problem != "" {
+			fmt.Println("    PROBLEM: " + firstLine(lib.Problem))
+		}
+		for _, w := range lib.Warnings {
+			fmt.Println("    warning: " + oneLine(w, 1000))
+		}
+		if len(lib.UsedBy) == 0 {
+			fmt.Println("    not used by any plugin")
+		}
+		for _, use := range lib.UsedBy {
+			how := "imports it"
+			switch {
+			case use.Requires && use.Version != "" && use.Version != "*":
+				how = "requires " + use.Version + " or later"
+			case use.Requires:
+				how = "requires any version"
+			}
+			if use.Requires && !use.Imports {
+				how += ", without importing it itself"
+			}
+			fmt.Printf("    used by %s: %s\n", oneLine(use.By, 200), oneLine(how, 200))
+			if use.Problem != "" {
+				fmt.Println("        DOES NOT LOAD: " + firstLine(use.Problem))
+			}
+		}
+	}
+	return nil
+}
+
+// firstLine leaves out the line of code that an error can quote below itself.
+func firstLine(problem string) string {
+	first, _, _ := strings.Cut(problem, "\n")
+	return oneLine(first, 2000)
 }
 
 func printTools(a *app.App) error {

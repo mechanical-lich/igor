@@ -36,6 +36,9 @@ func ApproveSecrets(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 		_ = opts.Store.StopWaiting(name)
 		return "", fmt.Errorf("there is no plugin named %q", name)
 	}
+	if err := plugins.CheckLibraries(v); err != nil {
+		return "", fmt.Errorf("the plugin %s does not load, so there is nothing to approve yet: %w", name, err)
+	}
 	use := plugins.ReadSecretUse(v)
 	if len(use.Names) == 0 {
 		_ = opts.Store.StopWaiting(name)

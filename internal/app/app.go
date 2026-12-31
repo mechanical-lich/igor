@@ -206,6 +206,17 @@ func (a *App) Tools() (*Tools, error) {
 	return &Tools{w.plugins.Tools(), w.plugins.Errors(), w.plugins.NewWarnings()}, nil
 }
 
+// Libraries reports on the libraries in the workspace. Like Tools it loads the
+// plugins, to see which use them.
+func (a *App) Libraries() ([]plugin.LibraryStatus, error) {
+	w, err := a.openWorkbench(a.cfg)
+	if err != nil {
+		return nil, err
+	}
+	defer w.sandbox.Close()
+	return w.plugins.LibraryReport(), nil
+}
+
 func (a *App) taskOptions(cfg config.Config) agent.TaskOptions {
 	var profiles []agent.ProfileInfo
 	for _, name := range a.cfg.ProfileNames() {

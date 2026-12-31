@@ -2,10 +2,12 @@ package agent
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/safetext"
+	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
 // taskPrompt is added to the instructions of an interactive chat by UseTasks.
@@ -90,9 +92,27 @@ func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 // secretsPrompt tells a model that writes plugins which secrets there are, and is
 // empty if there are none. It is read when a chat starts, like the notes.
 func secretsPrompt(plugins *plugin.Registry) string {
-	all := plugins.Sandbox().Secrets().List()
+	return secretsSection(plugins.Sandbox().Secrets().List(), nil)
+}
+
+// secretsSection is that text. libraries are the ones that the model is told of. A
+// model copies the nearest call that does the job, so where a library has a function
+// for a secret, that call is given with the secret, and the request to write by hand
+// is only for when nothing fits.
+func secretsSection(all []secrets.Secret, libraries []*plugin.Library) string {
 	if len(all) == 0 {
 		return ""
+	}
+	byLibrary := slices.ContainsFunc(libraries, takesSecret)
+	// example picks the name to show in a request. A secret that has a function is
+	// not shown in one, as long as there is another.
+	example := func(at *string, name string, has bool) {
+		if has {
+			name = secretPlaceholder
+		}
+		if *at == "" || *at == secretPlaceholder {
+			*at = name
+		}
 	}
 	var b strings.Builder
 	b.WriteString("\n\n# Secrets\n\nThe user keeps these keys for plugins to use. You never see their values.\n")
@@ -103,22 +123,25 @@ func secretsPrompt(plugins *plugin.Registry) string {
 			b.WriteString(": " + about)
 		}
 		b.WriteString(". May be sent to: " + s.SentTo())
+		use, from := functionFor(s, libraries)
 		if s.Address {
 			b.WriteString(". A whole address")
-			if whole == "" {
-				whole = s.Name
-			}
+			example(&whole, s.Name, use != "")
 		} else if s.Query != "" && len(s.Hosts) > 0 {
 			b.WriteString(". Goes in the address")
-			if inAddress == "" {
-				inAddress = s.Name
-			}
-		} else if inHeader == "" && !s.NoSend {
-			inHeader = s.Name
+			example(&inAddress, s.Name, use != "")
+		} else if !s.NoSend {
+			example(&inHeader, s.Name, use != "")
+		}
+		if use != "" {
+			b.WriteString(". Use it with " + use + " from the library " + from)
 		}
 		b.WriteByte('\n')
 	}
 	b.WriteString("\nUse one only inside run, with its name written out in quotes. ")
+	if byLibrary {
+		b.WriteString("If a function under Libraries does the job, call that with the secret's name, and write no request yourself. Only if none does: ")
+	}
 	if inHeader != "" {
 		b.WriteString(`In a header: http_request("GET", url, "", {"Authorization": "Bearer " + secret("` + inHeader + `")}). `)
 	}

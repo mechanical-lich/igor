@@ -70,6 +70,7 @@ bin/igor
 | Have something run every morning | [Background work](background-work.md) |
 | Get results in Discord or Slack | [Notifications](notifications.md) |
 | Write a plugin myself | [Plugins](plugins.md) |
+| Share code between plugins | [Libraries](libraries.md) |
 | Give a plugin an API key | [Secrets](secrets.md) |
 | Let igor check on a server | [Commands](commands.md) |
 | Find out why something failed | [Troubleshooting](troubleshooting.md) |

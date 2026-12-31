@@ -101,8 +101,12 @@ func TestScan(t *testing.T) {
 			t.Errorf("%s: got %q, want %q", src, got, want)
 		}
 	}
-	if f := scan("function Secret(x)\nendfunction\nfunction run (args)\n").functions; !slices.Equal(f, []string{"secret", "run"}) {
-		t.Errorf("functions: %v", f)
+	var names []string
+	for _, f := range scan("function Secret(x)\nend function\nfoo(1)\nfunction run (args, b)\n").functions {
+		names = append(names, f.name+" "+strings.Join(f.params, ","))
+	}
+	if !slices.Equal(names, []string{"secret x", "run args,b"}) {
+		t.Errorf("functions: %v", names)
 	}
 }
 

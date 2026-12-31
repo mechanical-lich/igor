@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"regexp"
 	"slices"
@@ -21,8 +22,8 @@ type Script struct {
 }
 
 // Version is exactly the code that a fingerprint stands for: the plugin's own
-// script and then every script it imports, directly or not. A built-in tool has
-// only the fingerprint.
+// script and then every script it imports, directly or not, each followed by its
+// manifest if it has one. A built-in tool has only the fingerprint.
 type Version struct {
 	Fingerprint string
 	Scripts     []Script
@@ -67,7 +68,7 @@ func (v Version) read(path string) (string, error) {
 	if text, ok := v.Text(path); ok {
 		return text, nil
 	}
-	return "", errors.New("there is no such script")
+	return "", fmt.Errorf("there is no such script: %w", fs.ErrNotExist)
 }
 
 // libraries returns the scripts it imports.
@@ -85,8 +86,8 @@ func Sum(text string) string {
 // Source is a plugin file that has been read but not run.
 type Source struct {
 	Version
-	// Paths is the plugin's file and then every script it imports, whether or
-	// not there is such a file.
+	// Paths is the plugin's file and then every script it imports and the manifest
+	// of each, whether or not there is such a file.
 	Paths []string
 
 	libs map[string]library
@@ -111,9 +112,13 @@ func readSource(sb *sandbox.Sandbox, file string) (Source, error) {
 	src.hash, src.libs = gather(text, sb.ReadFile)
 	src.Fingerprint = fingerprint(src.hash)
 	for _, name := range slices.Sorted(maps.Keys(src.libs)) {
-		src.Paths = append(src.Paths, libPath(name))
-		if lib := src.libs[name]; lib.err == nil {
+		src.Paths = append(src.Paths, libPath(name), manifestPath(name))
+		lib := src.libs[name]
+		if lib.err == nil {
 			src.Scripts = append(src.Scripts, Script{libPath(name), lib.source})
+		}
+		if lib.described && lib.unread == nil {
+			src.Scripts = append(src.Scripts, Script{manifestPath(name), lib.manifest})
 		}
 	}
 	return src, nil
@@ -146,10 +151,30 @@ var importRE = regexp.MustCompile(`(?i)\bimport\s*"([^"]+)"`)
 
 func libPath(name string) string { return LibDir + "/" + name + ".bas" }
 
+// manifestPath is where the manifest of a library is, if it has one; see library.go.
+func manifestPath(name string) string { return LibDir + "/" + name + ".json" }
+
+// ManifestOf is where the manifest of a library is, given the path of its script. ok
+// is false for a script that is not a library.
+func ManifestOf(script string) (path string, ok bool) {
+	name, isScript := strings.CutSuffix(script, ".bas")
+	return name + ".json", isScript && strings.HasPrefix(name, LibDir+"/")
+}
+
+// IsManifest reports whether a path is where the manifest of a library would be.
+func IsManifest(path string) bool {
+	path = strings.ToLower(path)
+	return strings.HasPrefix(path, LibDir+"/") && strings.HasSuffix(path, ".json")
+}
+
 // library is a script that a plugin imports, as it was when it was read.
 type library struct {
 	source string
 	err    error
+
+	described bool   // it has a manifest
+	manifest  string // the text of that
+	unread    error  // why that could not be read
 }
 
 // gather reads every script a plugin imports, directly or through another
@@ -158,6 +183,10 @@ type library struct {
 // own file, so editing it there must count as changing the plugin. The search
 // may also match an import inside a comment or string, which only makes the
 // hash cover a file it did not need to.
+//
+// The manifest of a library counts as well: it says which arguments are names of
+// secrets, and so what the user is asked to approve. A library without one adds
+// nothing for it, which keeps approvals from before there were manifests.
 //
 // The plugin must then be loaded from what is returned here and not from the
 // files. They may be changed at any moment, and code that was not hashed would
@@ -176,11 +205,18 @@ func gather(src string, read func(path string) (string, error)) (hash [32]byte, 
 			}
 			var lib library
 			lib.source, lib.err = read(libPath(name))
+			if lib.err == nil {
+				lib.manifest, lib.unread = read(manifestPath(name))
+				lib.described = !errors.Is(lib.unread, fs.ErrNotExist)
+			}
 			libs[name] = lib
 			if lib.err != nil {
 				lib.source = "missing"
 			}
 			fmt.Fprintf(h, "\n%s\n", name)
+			if lib.described {
+				fmt.Fprintf(h, "manifest %d\n%s\n", len(lib.manifest), lib.manifest)
+			}
 			add(lib.source)
 		}
 	}

@@ -34,7 +34,7 @@ The name may have letters, digits and `_`. For each secret:
 
 | Setting | Meaning |
 |---|---|
-| `description` | What it is for. You and the model see this. |
+| `description` | What it is for. You and the model see this. Name the service: if there is a [library](libraries.md#using-one) for it, the model is then told to use that. |
 | `value` | The secret itself, at least 8 characters. |
 | `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
 | `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
@@ -102,7 +102,9 @@ See [Notifications](notifications.md) for complete plugins that use one.
 
 The name has to be written out in quotes, in the plugin or in a script it imports, so
 that igor can tell which secrets a plugin uses by reading it. Any other name is
-refused when the plugin runs. A secret can only be used while `run` is running, not in
+refused when the plugin runs. A plugin can also pass the name, in quotes, to a function of
+a [library](libraries.md#passing-the-name-of-a-secret) whose manifest says that the
+argument is one. A secret can only be used while `run` is running, not in
 `manifest()` or outside the functions.
 
 ## What protects a secret
@@ -113,8 +115,8 @@ are four things around it:
 1. **You approve the plugin.** Before a plugin that uses a secret runs for the first
    time, igor asks you. It names the secrets and their hosts. Answer `yes` to approve,
    `show` to see the code first, and anything else to refuse. The answer counts for
-   exactly this code: if the plugin, or a script it imports, is changed, you are asked
-   again, and `show` begins with what is different.
+   exactly this code: if the plugin, a script it imports or the manifest of that is
+   changed, you are asked again, and `show` begins with what is different.
 2. **It goes only to its hosts,** if you list them. A request with the value in its
    address, headers or body is not sent to a host or port that is not on the list,
    nor is a redirect to one followed. Without a list it may go to any host, the
