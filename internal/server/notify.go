@@ -43,11 +43,7 @@ func (s *Server) outcomeNotification(t *tasks.Task, out outcome) *tasks.Notifica
 	if t.Status != tasks.Failed && (t.Status != tasks.Done || out.quiet || out.silent || strings.TrimSpace(t.Result) == "") {
 		return nil
 	}
-	n := s.notification(&t.Work)
-	if n != nil && t.Status == tasks.Done && out.say != out.result {
-		n.Text = clip(out.say, maxResult)
-	}
-	return n
+	return s.notification(&t.Work)
 }
 
 // setPaused pauses a schedule. It is for use in updateSchedule, on one that is not
@@ -71,9 +67,6 @@ func (s *Server) taskNotice(t *tasks.Task) *notice {
 	n := &notice{sending: *t.Notification, taskID: t.ID, about: called(t)}
 	job := t.Name()
 	n.Notice = plugin.Notice{Title: job, Text: t.Result, Status: plugin.NoticeDone, ID: t.ID, Job: job, Time: t.Finished}
-	if n.sending.Text != "" {
-		n.Text = n.sending.Text
-	}
 	if t.Status == tasks.Failed {
 		n.Title, n.Text, n.Status = job+" failed", t.Error, plugin.NoticeFailed
 	}

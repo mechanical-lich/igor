@@ -25,8 +25,6 @@ type Notification struct {
 	Due   time.Time         `json:"due"`         // when there was something to send
 	At    time.Time         `json:"at,omitzero"` // when it was sent or had failed
 	Error string            `json:"error,omitempty"`
-	// Text is what to send, if that is not the result or the error of the run.
-	Text string `json:"text,omitempty"`
 }
 
 // NotificationState is how far a Notification is.

@@ -814,7 +814,6 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (out out
 	}
 	if t.AtSummary() {
 		out.result, err = s.summarize(ctx, t, b)
-		out.say = out.result
 		return out, err
 	}
 	if t.Fingerprint != "" && t.Kind == tasks.KindPlugin {
@@ -845,11 +844,9 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (out out
 	case t.Summarized():
 		return s.collect(ctx, t, b)
 	case t.Kind == tasks.KindPlugin:
-		out.result, out.say, err = b.plugins.CallReport(ctx, t.Plugin, string(t.Args))
-		out.silent = out.say == ""
+		out.result, out.quiet, out.silent, err = b.plugins.CallReport(ctx, t.Plugin, string(t.Args))
 	default:
 		out.result, err = s.runPrompt(ctx, t, b)
-		out.say = out.result
 	}
 	return out, err
 }

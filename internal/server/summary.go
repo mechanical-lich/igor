@@ -18,13 +18,12 @@ type outcome struct {
 	// notRun is set, and nothing was done, if the step turned out to be one
 	// that should not be taken.
 	notRun string
-	// collected is set after the first step of a task with a summary, and quiet
-	// if there was nothing in it to report.
+	// collected is set after the first step of a task with a summary. quiet is set
+	// if a plugin said that there was nothing to report.
 	collected *tasks.Collected
 	quiet     bool
-	// say is what of the result to send to the user, if the work is sent anywhere,
-	// and silent is set if there is nothing in it to report.
-	say    string
+	// silent is set if a plugin without a summary returned nothing, so that there is
+	// nothing to send.
 	silent bool
 }
 

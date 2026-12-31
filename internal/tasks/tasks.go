@@ -196,8 +196,8 @@ type Task struct {
 	// Collected is what the plugin returned, if there is a summary to make of
 	// it. See AtSummary.
 	Collected *Collected `json:"collected,omitempty"`
-	// Quiet is set if the plugin said that there was nothing to report, so that
-	// no summary was made.
+	// Quiet is set if the plugin said that there was nothing to report. If there
+	// was to be a summary, none was made.
 	Quiet bool `json:"quiet,omitempty"`
 
 	// Result is the plugin's output or the model's final answer or summary.

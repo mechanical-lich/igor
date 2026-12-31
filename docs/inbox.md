@@ -12,7 +12,8 @@ shows what happened since you last looked. With `-plain` it is printed before th
 chat begins. There is a line for each background task that finished, and one for
 each schedule that ran, with how many runs failed and the last error. Below that
 is the start of what its latest successful run produced: what the plugin
-returned, or the model's answer. So "tell me X every morning" puts X in the
+returned, or the model's answer. A run that had [nothing to report](summaries.md) leaves
+the output before it in place. So "tell me X every morning" puts X in the
 inbox. To read all of it, press Enter on the entry, or use `bin/igor -task` with
 the id shown.
 

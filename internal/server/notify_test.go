@@ -148,8 +148,10 @@ func TestNotifyOnlyIfThereIsSomethingToReport(t *testing.T) {
 		`""`:                             "",
 		`[]`:                             "",
 		`{"notify": false}`:              "",
-		`{"notify": false, "data": "x"}`: "",
+		`{"notify": false, "text": "x"}`: "",
 		`{"notify": true, "data": "Disk is full"}`: "Disk is full",
+		`{"notify": true, "text": "1 new"}`:        "1 new",
+		`{"notify": true, "a": 1, "b": "x"}`:       "{\n  \"a\": 1,\n  \"b\": \"x\"\n}",
 		`{"notify": "maybe"}`:                      "{\n  \"notify\": \"maybe\"\n}",
 		`"text"`:                                   "text",
 	} {
@@ -158,7 +160,7 @@ func TestNotifyOnlyIfThereIsSomethingToReport(t *testing.T) {
 		task := r.enqueue(pluginWork("check", `{}`))
 		r.settle()
 		got := srv.all()
-		if done := r.task(task); done.Status != tasks.Done || done.Quiet || (len(got) == 0) != (want == "") {
+		if done := r.task(task); done.Status != tasks.Done || done.Quiet != strings.Contains(back, "false") || (len(got) == 0) != (want == "") {
 			t.Errorf("%s: %+v, sent %v", back, done, got)
 		} else if want != "" && got[0]["text"] != want {
 			t.Errorf("%s: sent %q", back, got[0]["text"])
@@ -516,5 +518,33 @@ func TestPromptsAreAsBeforeWithoutNotifications(t *testing.T) {
 	}
 	if data, _ := os.ReadFile(filepath.Join(r.cfg.TaskDir(), "queue", id+".json")); strings.Contains(string(data), "notif") {
 		t.Errorf("record: %s", data)
+	}
+}
+
+// The inbox, the notification and what a summary is made from are the same text.
+func TestTheContentIsTheSameEverywhere(t *testing.T) {
+	r, srv := notifyRig(t, nil)
+	r.write("news.txt", "true")
+	watch := source("watch", `return {"notify": file_read("news.txt") = "true", "text": "order 1004 FAILED"}`)
+	r.write("plugins/watch.bas", watch)
+	id := r.schedule("watch", `{}`, "1h")
+	r.advance(time.Hour)
+	in, _ := r.store.Inbox(tasks.Seen{})
+	if got := srv.all(); len(got) != 1 || got[0]["text"] != "order 1004 FAILED" || r.last(id).Result != "order 1004 FAILED" || !strings.Contains(in.Text(), ":\n      order 1004 FAILED\n") {
+		t.Errorf("sent %v, inbox:\n%s", got, in.Text())
+	}
+	r.write("news.txt", "false")
+	r.advance(time.Hour)
+	in, _ = r.store.Inbox(tasks.Seen{})
+	if text := in.Text(); len(srv.all()) != 1 || !r.last(id).Quiet || !strings.Contains(text, "with nothing to report\n    latest output") {
+		t.Errorf("a quiet run should leave the output before it, inbox:\n%s", text)
+	}
+	r.write("news.txt", "true")
+	sum := r.summarized("watch2", strings.Replace(watch, `"watch"`, `"watch2"`, 1), "1h")
+	m := r.listen("In words.")
+	r.now = r.now.Add(time.Hour)
+	r.settle()
+	if len(m.got) != 1 || r.last(sum).Collected.Text != "order 1004 FAILED" || strings.Contains(m.got[0].user, "notify") {
+		t.Errorf("asked %+v", m.got)
 	}
 }

@@ -84,9 +84,10 @@ blanked in it, and characters that could upset a terminal are made visible.
 Nothing is sent for a run that has nothing to report, or that was cancelled. The plugin of
 the run decides whether there is something to report, in the way described in
 [Collecting, then summarizing](summaries.md). It works without a summary too: a
-scheduled plugin that returns `{"notify": false}` is quiet, and with
-`{"notify": true, "data": "Disk 95% full"}` only the data is sent. So a check that runs
-every hour need not send "all is well" every hour.
+scheduled plugin that returns `{"notify": false}` is quiet, and one that returns
+`{"notify": true, "text": "Disk 95% full"}`, or just that text, has `Disk 95% full` sent
+and not the map around it. So a check that runs every hour need not send "all is well"
+every hour.
 
 If a schedule is paused because it failed several times in a row, you get a message for
 the last failure and one for the pause.
