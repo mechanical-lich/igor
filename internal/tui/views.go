@@ -63,7 +63,9 @@ func (m *model) rows(w int) []row {
 			if t.CancelRequested && t.Status == tasks.Running {
 				status = "stopping"
 			}
-			if t.HeldBack() {
+			if t.AtSummary() && t.Status == tasks.Queued {
+				status = "to sum up"
+			} else if t.HeldBack() {
 				status = "held back"
 			} else if t.Waiting() {
 				rows = append(rows, row{id: t.ID, lines: []string{fmt.Sprintf("%-9s  %s  %s", "waits for", m.app.ShowTime(t.NotBefore), oneLine(t.Name()))}})
@@ -82,7 +84,7 @@ func (m *model) rows(w int) []row {
 				next = "PAUSED"
 			}
 			does := ""
-			if s.Kind == tasks.KindPrompt {
+			if s.UsesModel() {
 				does = " · " + asks(&s.Work)
 			}
 			lines := []string{oneLine(s.Name())}
@@ -97,7 +99,7 @@ func (m *model) rows(w int) []row {
 					lines = append(lines, wrap("Enter shows what is different. r lets you approve it, or put the old version back.", w-2)...)
 				}
 			}
-			if a := s.Accepted; a != nil {
+			for _, a := range s.AllAccepted() {
 				if a.Was != nil {
 					lines = append(lines, wrap("Its model profile was changed, and that was accepted automatically on "+m.app.ShowTime(a.At)+". Enter shows how. r lets you approve it yourself, and p choose another.", w-2)...)
 				} else {
@@ -110,7 +112,7 @@ func (m *model) rows(w int) []row {
 		for _, t := range m.oneOffs() {
 			lines := []string{oneLine(t.Name())}
 			does := ""
-			if t.Kind == tasks.KindPrompt {
+			if t.UsesModel() {
 				does = " · " + asks(&t.Work)
 			}
 			lines = append(lines, wrap(m.app.DueText(t)+does, w-2)...)
@@ -141,10 +143,14 @@ func (m *model) rows(w int) []row {
 
 // asks says which model a prompt goes to.
 func asks(w *tasks.Work) string {
-	if w.Profile == nil {
-		return "asks the model"
+	does := "asks the model"
+	if w.Summarized() {
+		does = "the model summarizes"
 	}
-	return "asks the model, profile " + oneLine(w.Profile.Profile)
+	if w.Profile == nil {
+		return does
+	}
+	return does + ", profile " + oneLine(w.Profile.Profile)
 }
 
 // oneOffs returns the tasks waiting for their moment, the first to be set first.
@@ -790,7 +796,7 @@ func (m *model) drawHelp(w int) []string {
 		{"x", "delete, cancel or remove"},
 		{"Ctrl-X", "the same; in Chats, x is for finding"},
 		{"r", "resume a schedule"},
-		{"p", "change the model profile of a prompt"},
+		{"p", "change the model profile of a prompt or summary"},
 	}
 	var lines []string
 	for _, k := range keys {

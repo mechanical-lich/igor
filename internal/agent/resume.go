@@ -75,41 +75,57 @@ func ResumeSchedule(ctx context.Context, opts TaskOptions, plugins *plugin.Regis
 	return t.resumePrompt(ctx, sch)
 }
 
+// errNothing ends the error for a schedule that is as it should be.
+var errNothing = errors.New("so there is nothing to resume")
+
 // resumePrompt sets a scheduled prompt going again. Its prompt cannot change,
 // but its model profile can, in the config, and then the user is asked.
 func (t *taskTools) resumePrompt(ctx context.Context, sch *tasks.Schedule) (string, error) {
-	nothing := fmt.Errorf("schedule %s is not paused, so there is nothing to resume", sch.ID)
+	news, seen, err := t.approveProfile(ctx, sch)
+	if err != nil {
+		return "", err
+	}
+	if !sch.Paused && !news {
+		return "", fmt.Errorf("schedule %s is not paused, %w", sch.ID, errNothing)
+	}
+	return t.resume(sch.ID, plugin.Version{}, seen)
+}
+
+// approveProfile asks the user about the profile of a schedule if it has changed
+// since they approved it, and has the schedule use it as it is now. news reports
+// whether there was a change, now or accepted earlier, and seen whether nothing
+// is left that the user was not shown.
+func (t *taskTools) approveProfile(ctx context.Context, sch *tasks.Schedule) (news, seen bool, err error) {
 	if sch.Profile == nil || t.Target == nil {
-		if !sch.Paused {
-			return "", nothing
-		}
-		return t.resume(sch.ID, plugin.Version{}, true)
+		return false, true, nil
 	}
 	now, err := t.Target(sch.Profile.Profile)
 	if err != nil {
-		return "", fmt.Errorf("%s%w. Give the schedule another profile first, in the Schedules view or with: igor -task %s -set-profile <name>", notResumed, err, sch.ID)
+		return false, false, fmt.Errorf("%s%w. Give the schedule another profile first, in the Schedules view or with: igor -task %s -set-profile <name>", notResumed, err, sch.ID)
 	}
 	approved := *sch.Profile
-	if sch.Accepted != nil && sch.Accepted.Was != nil {
-		approved = *sch.Accepted.Was
+	if a := sch.Profiled(); a != nil && a.Was != nil {
+		approved = *a.Was
 	}
 	changes := now.Changes(approved)
-	if !sch.Paused && len(changes) == 0 && sch.Accepted == nil {
-		return "", nothing
-	}
 	moves := t.MayMove == nil || !t.MayMove(approved.BaseURL, now.BaseURL)
 	asked := len(changes) > 0 && (t.Limits.ConfirmSchedules || !sch.Paused || moves)
 	if asked {
 		if err := t.approve(ctx, profileQuestion(sch, now, changes, t.Store), notResumed); err != nil {
-			return "", err
+			return false, false, err
 		}
 	}
-	if len(now.Changes(*sch.Profile)) > 0 {
-		if _, err := t.Store.UpdateSchedule(sch.ID, func(s *tasks.Schedule) error { s.Profile = now; return nil }); err != nil {
-			return "", err
-		}
+	news, seen = len(changes) > 0 || sch.Profiled() != nil, asked || len(changes) == 0
+	if news {
+		_, err = t.Store.UpdateSchedule(sch.ID, func(s *tasks.Schedule) error {
+			s.Profile = now
+			if seen {
+				s.SetProfiled(nil)
+			}
+			return nil
+		})
 	}
-	return t.resume(sch.ID, plugin.Version{}, asked || len(changes) == 0)
+	return news, seen, err
 }
 
 // profileQuestion asks about a scheduled prompt whose profile has changed.
@@ -121,6 +137,12 @@ func profileQuestion(sch *tasks.Schedule, now *config.Target, changes []string, 
 	lines := ""
 	for _, c := range changes {
 		lines += "\n  " + tasks.OneLine(c, 500)
+	}
+	if sch.Summarized() {
+		return fmt.Sprintf(`The model profile %s has changed in the config since you approved it for the summaries of this recurring job:%s
+
+%s
+  Purpose:    %s%s`, now.Profile, lines, whenLines(sch.Timing, "Next run", next), sch.Title, summaryText(&sch.Work, now))
 	}
 	return fmt.Sprintf(`The model profile %s has changed in the config since you approved this recurring prompt for it:%s
 
@@ -145,7 +167,27 @@ func (t *taskTools) resume(id string, version plugin.Version, seen bool) (string
 	return fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun)), nil
 }
 
+// resumePlugin sets a scheduled plugin going again. If it has a summary, that
+// has a model profile to settle first.
 func (t *taskTools) resumePlugin(ctx context.Context, sch *tasks.Schedule) (string, error) {
+	if !sch.Summarized() {
+		return t.resumeScript(ctx, sch)
+	}
+	news, _, err := t.approveProfile(ctx, sch)
+	if err != nil {
+		return "", err
+	}
+	if sch, err = t.Store.Schedule(sch.ID); err != nil { // its profile may be another now
+		return "", err
+	}
+	said, err := t.resumeScript(ctx, sch)
+	if news && errors.Is(err, errNothing) {
+		return fmt.Sprintf("Schedule %s is active, with its model profile as it is now. Its next run is at %s.", sch.ID, t.Store.Show(sch.NextRun)), nil
+	}
+	return said, err
+}
+
+func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (string, error) {
 	if tool, ok := t.plugins.Lookup(sch.Plugin); ok && tool.Builtin {
 		return t.resumeBuiltin(ctx, sch, tool)
 	}
@@ -179,7 +221,7 @@ func (t *taskTools) resumePlugin(ctx context.Context, sch *tasks.Schedule) (stri
 		}
 	}
 	if !sch.Paused && !changed && !different {
-		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, so there is nothing to resume", sch.ID)
+		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, %w", sch.ID, errNothing)
 	}
 	if err := t.tryLoading(sch, now); err != nil {
 		return "", fmt.Errorf("the schedule was not resumed: %w", err)
@@ -197,7 +239,7 @@ func (t *taskTools) resumeBuiltin(ctx context.Context, sch *tasks.Schedule, tool
 	}
 	changed := tool.Fingerprint() != sch.Fingerprint
 	if !sch.Paused && !changed {
-		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, so there is nothing to resume", sch.ID)
+		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, %w", sch.ID, errNothing)
 	}
 	if changed && t.Limits.ConfirmSchedules {
 		if err := t.approve(ctx, t.resumeQuestion(sch, ""), notResumed); err != nil {

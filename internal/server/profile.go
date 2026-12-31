@@ -9,7 +9,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
-// profileState is how the model profile of a prompt task stands.
+// profileState is how the model profile of a prompt task or a summary stands.
 type profileState struct {
 	// now is where the profile leads in this server's config, or nil if there
 	// are no profiles.
@@ -42,7 +42,7 @@ func (s *Server) lookUpProfile(chosen *config.Target) (config.Config, profileSta
 
 const restartHint = " If the config was changed since igor-server started, restart it."
 
-// wrong says what keeps a prompt from running with its profile, or returns "".
+// wrong says what keeps a prompt or a summary from running with its profile, or returns "".
 func (p *profileState) wrong(chosen *config.Target) string {
 	switch {
 	case p.missing != "":
@@ -76,17 +76,18 @@ func (s *Server) checkProfile(sch *tasks.Schedule, t *tasks.Task, b *bench) (not
 	}
 	if p.missing == "" && s.cfg.Tasks.AutoApproves(config.ProfileChanges) {
 		was := sch.Profile
-		if sch.Accepted != nil && sch.Accepted.Was != nil {
-			was = sch.Accepted.Was
+		if a := sch.Profiled(); a != nil && a.Was != nil {
+			was = a.Was
 		}
 		sch.Profile = p.now
 		changes := p.now.Changes(*was)
 		if len(changes) == 0 {
-			sch.Accepted = nil
+			sch.SetProfiled(nil)
 			return "", "", "its model profile is as you approved it again", true
 		}
-		sch.Accepted = &tasks.Accepted{At: s.store.Now(), Was: was, ProfileChanges: changes}
-		return "", "", s.store.AcceptedText(sch.Accepted), true
+		a := &tasks.Accepted{At: s.store.Now(), Was: was, ProfileChanges: changes}
+		sch.SetProfiled(a)
+		return "", "", s.store.AcceptedText(a), true
 	}
 	how := " To carry on, resume the schedule, which shows you this and asks."
 	if p.missing != "" {
@@ -103,24 +104,33 @@ func (s *Server) settleProfile(t *tasks.Task, b *bench) error {
 	p := &b.profile
 	if t.Profile != nil && t.ScheduleID == "" {
 		if wrong := p.wrong(t.Profile); wrong != "" && (p.missing != "" || !s.cfg.Tasks.AutoApproves(config.ProfileChanges)) {
-			return errors.New("not run: " + wrong + " If it is still wanted, ask igor to do it again.")
+			return errors.New(notDone(t) + wrong + " If it is still wanted, ask igor to do it again.")
 		}
 	}
 	if p.now == nil || sameProfile(t.Profile, p.now) {
 		return nil
 	}
-	saved, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
-		if t.Profile != nil && t.ScheduleID == "" {
-			t.Accepted = &tasks.Accepted{At: s.store.Now(), Was: t.Profile, ProfileChanges: p.changes}
+	var accepted *tasks.Accepted
+	_, err := s.store.UpdateTask(t.ID, func(saved *tasks.Task) error {
+		if !sameProfile(saved.Profile, t.Profile) {
+			return nil // the user has just chosen another for the summary
 		}
-		t.Profile = p.now
+		if t.Profile != nil && t.ScheduleID == "" {
+			accepted = &tasks.Accepted{At: s.store.Now(), Was: t.Profile, ProfileChanges: p.changes}
+			if t.Kind == tasks.KindPrompt {
+				saved.Accepted = accepted
+			} else {
+				saved.AcceptedProfile = accepted
+			}
+		}
+		saved.Profile = p.now
 		return nil
 	})
 	if err != nil {
-		return fmt.Errorf("not run: its model profile could not be recorded: %w", err)
+		return fmt.Errorf("%sits model profile could not be recorded: %w", notDone(t), err)
 	}
-	if saved.Accepted != nil {
-		s.sayf("%s: %s", called(t), s.store.AcceptedText(saved.Accepted))
+	if accepted != nil {
+		s.sayf("%s: %s", called(t), s.store.AcceptedText(accepted))
 	}
 	return nil
 }

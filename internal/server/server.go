@@ -5,6 +5,9 @@
 // scripts could collide on files. The lanes run side by side, so that a prompt
 // that takes hours does not hold up a script that takes a moment.
 //
+// A plugin task with a summary of its output takes its first step in the plugin
+// lane and its second, which needs the model, in the other. See summary.go.
+//
 // The core is Step, which looks at the tasks folder once and starts whatever is
 // due in each lane that is free. Run calls Step on a timer and when a task
 // ends; tests call it directly, with a clock of their own, and wait for a lane
@@ -41,7 +44,7 @@ const (
 
 // Why a task was stopped part-way.
 var (
-	errCancelled = errors.New("cancelled by the user")
+	errCancelled = tasks.ErrCancelled
 	errStopping  = errors.New("interrupted: igor-server was stopped while this task was running")
 )
 
@@ -109,8 +112,9 @@ func (l *lane) wait() {
 }
 
 // New returns a server for the tasks in store. newModel supplies the client
-// for each prompt task, from the config with the task's profile, and is never called for plugin tasks. report receives
-// one line for each thing that happens.
+// for each prompt task and each summary, from the config with the task's profile,
+// and is never called for a plugin. report receives one line for each thing that
+// happens.
 func New(cfg config.Config, store *tasks.Store, newModel func(config.Config) llm.Client, report func(line string)) *Server {
 	return &Server{
 		cfg: cfg, store: store, newModel: newModel, report: report,
@@ -180,28 +184,34 @@ func (s *Server) Run(ctx context.Context) {
 
 // Recover deals with tasks an earlier server left marked as running. They are
 // not run again: they may have done part of their work already, and doing it
-// twice could be worse than not finishing it.
+// twice could be worse than not finishing it. The exception is a summary, which
+// does nothing but ask the model.
 func (s *Server) Recover() {
 	for _, t := range s.store.Unfinished() {
-		if t.Status != tasks.Running {
+		if t.Status != tasks.Running || t.AtSummary() && s.putBack(t) {
 			continue
 		}
 		t, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
 			t.Status, t.Finished = tasks.Failed, s.store.Now()
 			t.Error = "igor-server stopped while this task was running. It may have done part of its work, so it was not run again."
+			if t.AtSummary() && t.CancelRequested {
+				t.Status, t.Error = tasks.Cancelled, errCancelled.Error()
+			}
 			return nil
 		})
 		if err != nil {
 			s.sayf("could not update a task left over from last time: %v", err)
 			continue
 		}
-		s.sayf("%s was interrupted when the server last stopped; marked as failed", called(t))
+		s.sayf("%s was interrupted when the server last stopped; marked as %s", called(t), t.Status)
 		// Not counted towards pausing the schedule: stopping the server says
 		// nothing about whether the script works.
 		s.updateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
 			sch.Runs++
-			sch.FailedRuns++
-			sch.LastTaskID, sch.LastStatus, sch.LastRun = t.ID, tasks.Failed, t.Finished
+			if t.Status == tasks.Failed {
+				sch.FailedRuns++
+			}
+			sch.LastTaskID, sch.LastStatus, sch.LastRun, sch.LastQuiet = t.ID, t.Status, t.Finished, false
 			return nil
 		})
 	}
@@ -228,20 +238,14 @@ func (s *Server) Step(ctx context.Context) bool {
 // runnable returns the queued tasks of a kind that may start now, oldest first.
 func (s *Server) runnable(kind tasks.Kind) []*tasks.Task {
 	idle := time.Duration(s.cfg.Tasks.ChatIdleSeconds) * time.Second
-	// Only prompts wait for the chat: plugins do not use the model.
+	// Only prompts and summaries wait for the chat: plugins do not use the model.
 	chatInUse := kind == tasks.KindPrompt && idle > 0 && s.store.ChatUsedWithin(idle)
 	if kind == tasks.KindPrompt && !chatInUse {
 		s.holding = false
 	}
 	var out []*tasks.Task
 	for _, t := range s.store.Unfinished() {
-		// A file edited by hand may hold a kind there is no such thing as. It
-		// goes with the plugins, where it fails at once with an error.
-		lane := tasks.KindPlugin
-		if t.Kind == tasks.KindPrompt {
-			lane = tasks.KindPrompt
-		}
-		if lane != kind || t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) || s.edits.holds(t.ID) {
+		if laneOf(t) != kind || t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) || s.edits.holds(t.ID) {
 			continue
 		}
 		if chatInUse {
@@ -424,8 +428,9 @@ func (s *Server) updateSchedule(id string, change func(*tasks.Schedule) error) b
 // Tasks
 // -----------------------------------------------------------------------------
 
-// runTask runs a task to its end. It reports whether it did: the task may have
-// been cancelled a moment ago, or have to wait until its plugin is finished.
+// runTask runs a task to its end, or to the end of its step in this lane. It
+// reports whether it did: the task may have been cancelled a moment ago, or have
+// to wait until its plugin is finished.
 func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 	// Before the task is marked as started, because whether it may start
 	// depends on which files its plugin is made of.
@@ -434,7 +439,7 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 	if queued.Kind == tasks.KindPrompt {
 		defer s.edits.over()
 	}
-	if prepareErr == nil && queued.Kind == tasks.KindPlugin && s.holdBack(queued, b) {
+	if prepareErr == nil && laneOf(queued) == tasks.KindPlugin && s.holdBack(queued, b) {
 		return false
 	}
 	if ctx.Err() != nil {
@@ -448,7 +453,12 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 		if !sameProfile(t.Profile, queued.Profile) {
 			return errSkip // the user has just chosen another; the next step sees it
 		}
-		t.Status, t.Started = tasks.Running, s.store.Now()
+		t.Status = tasks.Running
+		if t.AtSummary() {
+			t.Collected.Began = s.store.Now()
+		} else {
+			t.Started = s.store.Now()
+		}
 		return nil
 	})
 	if err != nil {
@@ -459,12 +469,16 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 		}
 		return false
 	}
-	s.sayf("%s started: %s", called(t), t.Describe())
+	if t.AtSummary() {
+		s.sayf("%s: the model is asked for its summary", called(t))
+	} else {
+		s.sayf("%s started: %s", called(t), t.Describe())
+	}
 
 	// A plugin task is short and may be half-way through writing a file, so
 	// stopping the server waits for it. A prompt task can last for hours.
 	base := ctx
-	if t.Kind == tasks.KindPlugin {
+	if laneOf(t) == tasks.KindPlugin {
 		base = context.WithoutCancel(ctx)
 	}
 	runCtx, stop := context.WithCancelCause(base)
@@ -473,21 +487,31 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 		defer close(watching)
 		s.watchForCancel(runCtx, t.ID, stop)
 	}()
-	var result, notRun string
+	var out outcome
 	if err = prepareErr; err == nil {
-		result, notRun, err = s.carryOut(runCtx, t, b)
+		out, err = s.carryOut(runCtx, t, b)
 	}
 	cause := context.Cause(runCtx)
 	stop(nil)
 	<-watching
 
+	if err == nil && out.collected != nil && !out.quiet {
+		if err = s.handOver(t, out.collected); err == nil {
+			return true
+		}
+		cause = err // if it was cancelled just now
+	}
+	if err != nil && ctx.Err() != nil && t.AtSummary() && !errors.Is(cause, errCancelled) && s.putBack(t) {
+		return true
+	}
+
 	status := tasks.Done
 	switch {
-	case notRun != "":
-		status, err = tasks.Cancelled, errors.New("not run: "+notRun)
+	case out.notRun != "":
+		status, err = tasks.Cancelled, errors.New(notDone(t)+out.notRun)
 	case err != nil && errors.Is(cause, errCancelled):
 		status, err = tasks.Cancelled, errCancelled
-	case err != nil && ctx.Err() != nil && t.Kind == tasks.KindPrompt:
+	case err != nil && ctx.Err() != nil && laneOf(t) == tasks.KindPrompt:
 		status, err = tasks.Failed, errStopping
 	case err != nil:
 		status = tasks.Failed
@@ -498,18 +522,22 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 	}
 	s.settling.Lock()
 	defer s.settling.Unlock()
-	s.finish(t, status, result, err)
-	if t.ScheduleID != "" && notRun == "" {
-		s.recordRun(t, status, result, err)
+	s.finish(t, status, out, err)
+	if t.ScheduleID != "" && out.notRun == "" {
+		s.recordRun(t, status, out, err)
 	}
 	s.store.Prune(s.cfg.Tasks.KeepFinished)
 	return true
 }
 
 // finish writes the outcome on the task's record.
-func (s *Server) finish(t *tasks.Task, status tasks.Status, result string, taskErr error) {
+func (s *Server) finish(t *tasks.Task, status tasks.Status, out outcome, taskErr error) {
 	saved, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
-		t.Status, t.Finished, t.Result = status, s.store.Now(), clip(result, maxResult)
+		t.Status, t.Finished, t.Result = status, s.store.Now(), clip(out.result, maxResult)
+		t.Quiet = out.quiet
+		if out.collected != nil {
+			t.Collected = out.collected
+		}
 		if taskErr != nil {
 			t.Error = clip(taskErr.Error(), maxResult)
 		}
@@ -519,9 +547,15 @@ func (s *Server) finish(t *tasks.Task, status tasks.Status, result string, taskE
 		s.sayf("%s ended (%s), but its record could not be saved: %v", called(t), status, err)
 		return
 	}
-	took := saved.Finished.Sub(saved.Started).Round(10 * time.Millisecond)
+	began := saved.Started
+	if c := saved.Collected; c != nil && !c.Began.IsZero() {
+		began = c.Began // not counting the wait for the model
+	}
+	took := saved.Finished.Sub(began).Round(10 * time.Millisecond)
 	if taskErr != nil {
 		s.sayf("%s %s after %s: %s", called(t), status, took, tasks.OneLine(taskErr.Error(), 300))
+	} else if out.quiet {
+		s.sayf("%s %s in %s, with nothing to report", called(t), status, took)
 	} else {
 		s.sayf("%s %s in %s", called(t), status, took)
 	}
@@ -529,18 +563,21 @@ func (s *Server) finish(t *tasks.Task, status tasks.Status, result string, taskE
 
 // recordRun updates a schedule after one of its runs, and pauses it if it has
 // failed too many times in a row.
-func (s *Server) recordRun(t *tasks.Task, status tasks.Status, result string, taskErr error) {
+func (s *Server) recordRun(t *tasks.Task, status tasks.Status, out outcome, taskErr error) {
 	paused := ""
 	s.updateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
 		sch.Runs++
 		sch.LastTaskID, sch.LastStatus, sch.LastRun = t.ID, status, s.store.Now()
+		sch.LastQuiet = out.quiet
 		if status == tasks.Failed {
 			sch.FailedRuns++
 		}
 		switch {
 		case status == tasks.Done:
 			sch.Failures = 0
-			sch.KeepOutput(t.ID, sch.LastRun, result)
+			if !out.quiet { // or the latest summary would be lost to the next run
+				sch.KeepOutput(t.ID, sch.LastRun, out.result)
+			}
 		case status == tasks.Failed && !errors.Is(taskErr, errStopping):
 			sch.Failures++
 		}
@@ -588,7 +625,8 @@ type bench struct {
 	sandbox *sandbox.Sandbox
 	plugins *plugin.Registry
 
-	// cfg is the config with the profile of a prompt task.
+	// cfg is the config with the profile of a prompt task or summary. profile is
+	// also there while the plugin of a task with a summary runs.
 	cfg     config.Config
 	profile profileState
 
@@ -620,11 +658,18 @@ func (b *bench) close() {
 func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	defer caught(&err)
 	b = &bench{cfg: s.cfg}
-	if t.Kind == tasks.KindPrompt {
-		b.cfg, b.profile = s.lookUpProfile(t.Profile)
+	if t.UsesModel() {
+		cfg, profile := s.lookUpProfile(t.Profile)
+		b.profile = profile
+		if laneOf(t) == tasks.KindPrompt { // a plugin runs as any other does
+			b.cfg = cfg
+		}
 	}
 	if err := t.Work.Validate(); err != nil {
 		return b, err
+	}
+	if t.AtSummary() {
+		return b, nil // it gets no tools
 	}
 	if b.sandbox, err = sandbox.New(b.cfg); err != nil {
 		return b, err
@@ -729,26 +774,29 @@ func (s *Server) loadChanged(t *tasks.Task, b *bench) {
 	b.accepted = &v
 }
 
-// carryOut does a task's work. notRun is set, and nothing was done, if the
-// task turned out to be one that should not run.
-func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (result, notRun string, err error) {
+// carryOut does a task's work, or the step of it that is next.
+func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (out outcome, err error) {
 	defer caught(&err)
 	if t.ScheduleID != "" {
-		if notRun = s.checkSchedule(t, b); notRun != "" {
-			return "", notRun, nil
+		if notRun := s.checkSchedule(t, b); notRun != "" {
+			return outcome{notRun: notRun}, nil
 		}
 	}
-	if t.Kind == tasks.KindPrompt {
+	if t.UsesModel() {
 		if err := s.settleProfile(t, b); err != nil {
-			return "", "", err
+			return out, err
 		}
+	}
+	if t.AtSummary() {
+		out.result, err = s.summarize(ctx, t, b)
+		return out, err
 	}
 	if t.Fingerprint != "" && t.Kind == tasks.KindPlugin {
 		// A one-off has no schedule to pause, so it fails: that is reported to
 		// the user, who can have it set up again.
 		if reason := b.notAsApproved(t.Plugin, t.Fingerprint); reason != "" && b.accepted != nil {
 			if err := s.acceptOnce(t, b); err != nil {
-				return "", "", fmt.Errorf("not run: its plugin was changed, and that the new version was accepted could not be recorded: %w", err)
+				return out, fmt.Errorf("not run: its plugin was changed, and that the new version was accepted could not be recorded: %w", err)
 			}
 		} else if reason != "" {
 			look := review.Look(s.store, b.sandbox, t.ID, t.Plugin, t.Fingerprint, nil)
@@ -758,15 +806,18 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (result,
 			if what := s.store.Changes(look.Changes); what != "" {
 				reason += " " + what + " To see what is different: igor -task " + t.ID + "."
 			}
-			return "", "", errors.New("not run: " + reason + " If it is still wanted, check the plugin and ask igor to schedule it again.")
+			return out, errors.New("not run: " + reason + " If it is still wanted, check the plugin and ask igor to schedule it again.")
 		}
 	}
-	if t.Kind == tasks.KindPlugin {
-		result, err = b.plugins.Call(ctx, t.Plugin, string(t.Args))
-		return result, "", err
+	switch {
+	case t.Summarized():
+		return s.collect(ctx, t, b)
+	case t.Kind == tasks.KindPlugin:
+		out.result, err = b.plugins.Call(ctx, t.Plugin, string(t.Args))
+	default:
+		out.result, err = s.runPrompt(ctx, t, b)
 	}
-	result, err = s.runPrompt(ctx, t, b)
-	return result, "", err
+	return out, err
 }
 
 // acceptOnce accepts a changed plugin for a one-off task.
@@ -789,9 +840,14 @@ func (s *Server) acceptOnce(t *tasks.Task, b *bench) error {
 // schedule fires, because the plugin may have been changed while the task was
 // waiting.
 func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
+	if t.UsesModel() {
+		if notRun = s.checkScheduleProfile(t, b); notRun != "" || laneOf(t) == tasks.KindPrompt {
+			return notRun
+		}
+	}
 	paused, accepted := "", ""
 	var look *review.Review
-	if t.Kind == tasks.KindPlugin && b.approved != "" && b.notAsApproved(t.Plugin, b.approved) != "" {
+	if b.approved != "" && b.notAsApproved(t.Plugin, b.approved) != "" {
 		if b.accepted != nil {
 			look = review.LookAt(s.store, b.sandbox, t.ScheduleID, *b.accepted, b.yours, nil)
 		} else {
@@ -804,13 +860,6 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 		if sch.Paused {
 			notRun = "its schedule is paused: " + sch.PausedReason
 			return errSkip
-		}
-		if t.Kind != tasks.KindPlugin {
-			var change bool
-			if notRun, paused, accepted, change = s.checkProfile(sch, t, b); !change {
-				return errSkip
-			}
-			return nil
 		}
 		if sch.Fingerprint != b.approved || sch.Yours() != b.yours {
 			// The version that was loaded is not the one to go by any more.
@@ -868,6 +917,28 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 		sch.Paused, sch.PausedReason = true, paused
 		return nil
 	})
+	return s.checked(t, err, notRun, accepted, paused)
+}
+
+// checkScheduleProfile is checkSchedule for the model profile.
+func (s *Server) checkScheduleProfile(t *tasks.Task, b *bench) (notRun string) {
+	var paused, accepted string
+	_, err := s.store.UpdateSchedule(t.ScheduleID, func(sch *tasks.Schedule) error {
+		if sch.Paused {
+			notRun = "its schedule is paused: " + sch.PausedReason
+			return errSkip
+		}
+		var change bool
+		if notRun, paused, accepted, change = s.checkProfile(sch, t, b); !change {
+			return errSkip
+		}
+		return nil
+	})
+	return s.checked(t, err, notRun, accepted, paused)
+}
+
+// checked reports what came of a check of a schedule, which ended with err.
+func (s *Server) checked(t *tasks.Task, err error, notRun, accepted, paused string) string {
 	switch {
 	case errors.Is(err, tasks.ErrNotFound):
 		return "its schedule was removed"
@@ -917,10 +988,8 @@ const inboxPrompt = `The user's inbox shows the beginning of your final answer, 
 // cmd/igor does for a chat but without the tools that manage tasks, so a
 // background task cannot create more of them.
 func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string, error) {
-	limit := time.Duration(s.cfg.Tasks.PromptTimeoutSeconds) * time.Second
-	errTooLong := fmt.Errorf("stopped after running for %s, the limit set by tasks.prompt_timeout_seconds", limit)
-	ctx, cancel := context.WithTimeoutCause(ctx, limit, errTooLong)
-	defer cancel()
+	ctx, over := s.limitTime(ctx)
+	defer over.cancel()
 
 	ag := agent.New(s.newModel(b.cfg), b.plugins, b.cfg.Limits, agent.Observer{})
 	ag.SetWritePlugins(b.cfg.WritePlugins)
@@ -935,29 +1004,60 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string
 	}
 	ag.UseNotes(notes.Open(s.cfg.NotesPath()))
 
-	if s.cfg.LogDir != "" {
-		log, err := sessionlog.Create(s.cfg.LogDir)
-		if err != nil {
-			return "", err
-		}
+	log, err := s.openLog(t, b)
+	if err != nil {
+		return "", err
+	}
+	if log != nil {
 		defer log.Close()
-		log.Record("session", map[string]any{
-			"model": b.cfg.Model.Name, "base_url": b.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
-			"plugin_mode": b.cfg.PluginMode, "profile": b.cfg.Profile,
-		})
 		ag.SetRecorder(log)
-		// Saved now rather than at the end, so a task can be followed while
-		// it runs.
-		if _, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error { t.Log = log.Path(); return nil }); err != nil {
-			return "", err
-		}
 	}
 
 	answer, err := ag.Send(ctx, t.Prompt)
-	if err != nil && errors.Is(context.Cause(ctx), errTooLong) {
-		err = errTooLong
+	return answer, over.explain(ctx, err)
+}
+
+// timeLimit is how long a task may use the model.
+type timeLimit struct {
+	cancel context.CancelFunc
+	err    error // what ending it says
+}
+
+func (s *Server) limitTime(ctx context.Context) (context.Context, timeLimit) {
+	limit := time.Duration(s.cfg.Tasks.PromptTimeoutSeconds) * time.Second
+	err := fmt.Errorf("stopped after running for %s, the limit set by tasks.prompt_timeout_seconds", limit)
+	ctx, cancel := context.WithTimeoutCause(ctx, limit, err)
+	return ctx, timeLimit{cancel, err}
+}
+
+// explain returns the limit in place of an error that it caused.
+func (l timeLimit) explain(ctx context.Context, err error) error {
+	if err != nil && errors.Is(context.Cause(ctx), l.err) {
+		return l.err
 	}
-	return answer, err
+	return err
+}
+
+// openLog begins the session log of a task that uses the model. It is nil if the
+// config turns logs off.
+func (s *Server) openLog(t *tasks.Task, b *bench) (*sessionlog.Log, error) {
+	if s.cfg.LogDir == "" {
+		return nil, nil
+	}
+	log, err := sessionlog.Create(s.cfg.LogDir)
+	if err != nil {
+		return nil, err
+	}
+	log.Record("session", map[string]any{
+		"model": b.cfg.Model.Name, "base_url": b.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
+		"plugin_mode": b.cfg.PluginMode, "profile": b.cfg.Profile,
+	})
+	// Saved now rather than at the end, so a task can be followed while it runs.
+	if _, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error { t.Log = log.Path(); return nil }); err != nil {
+		log.Close()
+		return nil, err
+	}
+	return log, nil
 }
 
 func clip(s string, max int) string {

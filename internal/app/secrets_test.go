@@ -261,3 +261,32 @@ func TestAskingAboutASecretForAnyHost(t *testing.T) {
 		t.Errorf("%v, asked %q", err, u.asked)
 	}
 }
+
+// Creating a schedule with a summary asks about the secret first, and then about
+// the schedule, naming both the secret and what the model is asked.
+func TestSchedulingASummaryOfAPluginWithASecret(t *testing.T) {
+	step := func() any {
+		return call("schedule_plugin", map[string]any{"plugin": "issues", "every": "1h", "title": "Issues", "summarize": "what is new"})
+	}
+	a, u, _ := keyApp(t, step(), say("1"), step(), say("2"))
+	s := newChat(t, a)
+
+	u.next(Refuse)
+	run(t, s, "one")
+	if len(u.asked) != 1 || !strings.Contains(u.asked[0], "wants to use a secret") || len(a.tasks.Schedules()) != 0 {
+		t.Fatalf("refused: %d schedules, asked %q", len(a.tasks.Schedules()), u.asked)
+	}
+
+	u.next(Approve)
+	u.yes = true // to the schedule
+	run(t, s, "two")
+	all := a.tasks.Schedules()
+	if len(u.asked) != 2 || len(all) != 1 || !all[0].Summarized() {
+		t.Fatalf("approved: %+v, asked %q", all, u.asked)
+	}
+	for _, want := range []string{"Uses secret: token", "Summary:", "no tools", "| what is new"} {
+		if !strings.Contains(u.asked[1], want) {
+			t.Errorf("the question lacks %q:\n%s", want, u.asked[1])
+		}
+	}
+}

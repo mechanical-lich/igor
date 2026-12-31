@@ -298,6 +298,66 @@ func TestChangingTheProfileOfATask(t *testing.T) {
 	}
 }
 
+func TestTheProfileOfASummary(t *testing.T) {
+	make := func(profile string) llm.Message {
+		return call("schedule_plugin", map[string]any{"plugin": "list_files", "title": "Files", "every": "1h", "summarize": "what is new", "profile": profile})
+	}
+	for name, c := range map[string]struct {
+		settings, profile string
+		yes               bool
+		want              string // the profile it got, or "" if nothing was made
+		asks              []string
+	}{
+		"its own":            {"", "", true, "one", []string{"profile one (m1 at", "| what is new"}},
+		"another":            {"", "two", true, "two", []string{"profile two (m2 at"}},
+		"elsewhere":          {"", "far", true, "far", []string{"profile far", "NOTE:", "another model server than this chat uses"}},
+		"elsewhere, no":      {"", "far", false, "", []string{"NOTE:"}},
+		"unasked, elsewhere": {`"tasks": {"confirm_schedules": false}, `, "far", true, "far", []string{"https://far.example/v1", "What the plugin returns is sent there", "| what is new"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m, u := newModels(), &user{yes: c.yes}
+			a := openWith(t, filepath.Join(t.TempDir(), "igor.json"), c.settings+threeProfiles, "", m, u)
+			m.next = []llm.Message{make(c.profile)}
+			answerTo(t, newChat(t, a), "go")
+			all := a.tasks.Schedules()
+			if c.want == "" && len(all) != 0 || c.want != "" && (len(all) != 1 || all[0].Profile == nil || all[0].Profile.Profile != c.want) {
+				t.Fatalf("made %+v", all)
+			}
+			if len(u.asked) != 1 {
+				t.Fatalf("asked %q", u.asked)
+			}
+			for _, want := range c.asks {
+				if !strings.Contains(u.asked[0], want) {
+					t.Errorf("the question lacks %q:\n%s", want, u.asked[0])
+				}
+			}
+			if strings.Contains(u.asked[0], "your notes") || strings.Contains(u.asked[0], "NOTE") != strings.HasPrefix(name, "elsewhere") {
+				t.Errorf("the question:\n%s", u.asked[0])
+			}
+		})
+	}
+
+	// And changed later, with -set-profile or in the views.
+	m, u := newModels(), &user{}
+	a := openWith(t, filepath.Join(t.TempDir(), "igor.json"), threeProfiles, "", m, u)
+	sch, err := a.tasks.AddSchedule(tasks.Work{Kind: tasks.KindPlugin, Title: "Files", Plugin: "list_files", Summarize: "x", Profile: a.cfg.Target()}, tasks.Timing{Every: "1h"}, version("builtin"), 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, current, err := a.TaskProfiles(sch.ID); err != nil || current != "one" {
+		t.Errorf("now %q, %v", current, err)
+	}
+	if said, err := a.SetTaskProfile(context.Background(), sch.ID, "two"); err != nil || !strings.Contains(said, "two (m2 at") {
+		t.Errorf("%q, %v", said, err)
+	}
+	if _, err := a.SetTaskProfile(context.Background(), sch.ID, "far"); !errors.Is(err, ErrDeclined) || !strings.Contains(u.asked[0], "What the plugin returns is sent there") {
+		t.Errorf("%v, asked %q", err, u.asked)
+	}
+	if got, _ := a.tasks.Schedule(sch.ID); got.Profile.Profile != "two" {
+		t.Errorf("schedule: %+v", got)
+	}
+}
+
 func TestTheModelChoosesAProfileForATask(t *testing.T) {
 	background := func(profile any) llm.Message {
 		return call("start_background_task", map[string]any{"prompt": "a story", "title": "Job", "profile": profile})
@@ -383,7 +443,7 @@ func TestTheModelIsToldWhichProfilesThereAre(t *testing.T) {
 		return found
 	}
 	got := param(threeProfiles)
-	if len(got) != 2 || got["schedule_prompt"] != got["start_background_task"] || !strings.Contains(got["schedule_prompt"], "this chat's own, one.") ||
+	if len(got) != 3 || !strings.HasPrefix(got["schedule_plugin"], "Only with summarize") || got["schedule_prompt"] != got["start_background_task"] || !strings.Contains(got["schedule_prompt"], "this chat's own, one.") ||
 		!strings.Contains(got["schedule_prompt"], "two: Stories. Cannot write plugins.") {
 		t.Errorf("told %q", got)
 	}

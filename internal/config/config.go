@@ -131,7 +131,7 @@ type Tasks struct {
 	// schedule, so a mistake cannot have something running every second.
 	MinIntervalSeconds int `json:"min_interval_seconds"`
 	// MinPromptIntervalSeconds is the same for a schedule that gives the model
-	// a prompt. Each run can keep the model server busy for minutes, so it is
+	// a prompt, or has it summarize what a plugin returned. Each run can keep the model server busy for minutes, so it is
 	// longer.
 	MinPromptIntervalSeconds int `json:"min_prompt_interval_seconds"`
 	// MaxFailures is how many runs in a row may fail before a schedule is

@@ -183,15 +183,16 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 			}
 			ran = append(ran, Entry{Heading: "Schedules that ran:", ID: sch.ID, About: about, Text: text})
 		}
-		if a := sch.Accepted; a != nil && a.Was != nil && a.At.After(since.At) {
+		if a := sch.Profiled(); a != nil && a.Was != nil && a.At.After(since.At) {
 			in.News++
 			text := fmt.Sprintf("%s (%s): the change was accepted on %s and applies from now on\n", OneLine(sch.Name(), 60), sch.ID, s.Show(a.At))
 			for _, c := range a.ProfileChanges {
 				text += "  " + OneLine(c, 300) + "\n"
 			}
-			accepted = append(accepted, Entry{Heading: "Changed model profiles that were accepted automatically:", ID: "accepted " + sch.ID, About: sch.ID,
+			accepted = append(accepted, Entry{Heading: "Changed model profiles that were accepted automatically:", ID: "accepted profile " + sch.ID, About: sch.ID,
 				Text: text + "  To approve it yourself: igor -unpause " + sch.ID + "\n  To use another profile: igor -task " + sch.ID + " -set-profile <name>"})
-		} else if a != nil && a.At.After(since.At) {
+		}
+		if a := sch.Accepted; a != nil && a.Was == nil && a.At.After(since.At) {
 			in.News++
 			accepted = append(accepted, Entry{Heading: "Changed plugins that were accepted automatically:", ID: "accepted " + sch.ID, About: sch.ID,
 				Text: fmt.Sprintf("%s (%s): the new version was accepted on %s and runs from now on\n%s  To see what is different: igor -task %s\n  To put back the version you approved: igor -unpause %s",
@@ -207,6 +208,9 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 				Text: fmt.Sprintf("%s (%s): %s\n  Once that is dealt with, ask igor to resume it, or run: igor -unpause %s", OneLine(sch.Name(), 60), sch.ID, reason, sch.ID)})
 		}
 	}
+
+	// Both kinds of change can be there, and each has its own heading.
+	sort.SliceStable(accepted, func(a, b int) bool { return accepted[a].Heading < accepted[b].Heading })
 
 	// Not news, as nothing has happened yet, but the user may be looking here for
 	// what the run should have produced.
@@ -235,6 +239,9 @@ func (s *Store) runsLine(sch *Schedule, count RunCount) string {
 	last := ""
 	if !sch.LastRun.IsZero() {
 		last = ", last on " + s.Show(sch.LastRun)
+		if sch.LastQuiet {
+			last += " with nothing to report"
+		}
 	}
 	return fmt.Sprintf("%s (%s, %s): %s, %s%s", OneLine(sch.Name(), 60), sch.ID, sch.InWords(), runs, failed, last)
 }
@@ -243,6 +250,8 @@ func (s *Store) backgroundLine(t *Task) string {
 	outcome, text := "succeeded", t.Result
 	if t.Status == Failed {
 		outcome, text = "FAILED", t.Error
+	} else if t.Quiet {
+		text = "nothing to report"
 	}
 	if text = OneLine(text, 200); text != "" {
 		text = ": " + text
@@ -250,8 +259,8 @@ func (s *Store) backgroundLine(t *Task) string {
 	if late := t.Late(); late != "" {
 		text += "\n  " + OneLine(late, 300)
 	}
-	if t.Accepted != nil {
-		text += "\n  " + OneLine(s.AcceptedText(t.Accepted), 600) + " To see what is different: igor -task " + t.ID
+	for _, a := range t.AllAccepted() {
+		text += "\n  " + OneLine(s.AcceptedText(a), 600) + " To see what is different: igor -task " + t.ID
 	}
 	return fmt.Sprintf("%s (%s) %s on %s%s", OneLine(t.Name(), 60), t.ID, outcome, s.Show(t.Finished), text)
 }
@@ -292,8 +301,9 @@ func isRunOf(t *Task, scheduleID string) bool {
 // Prune deletes the records of the longest-finished tasks beyond keep. A busy
 // schedule would soon push everything else out, so background tasks and failed
 // runs the user has not been told about stay, up to a limit. So do the latest
-// runs of a scheduled prompt, which later ones can look back on. Of a plugin's
-// successful runs only the latest does: the schedule counts the others.
+// runs of a scheduled prompt, which later ones can look back on, and the latest
+// summaries of a scheduled plugin that has them. Of another plugin's successful
+// runs only the latest does: the schedule counts the others.
 func (s *Store) Prune(keep int) {
 	seen := s.Seen()
 	// The inbox and the schedule point the user to these for the whole of what
@@ -301,7 +311,7 @@ func (s *Store) Prune(keep int) {
 	pointedTo := map[string]bool{}
 	history := map[string]int{} // how many more runs to keep, by schedule
 	for _, sch := range s.Schedules() {
-		if sch.Kind == KindPrompt {
+		if sch.UsesModel() {
 			history[sch.ID] = HistoryKept
 		}
 		pointedTo[sch.LastTaskID] = true
@@ -321,7 +331,7 @@ func (s *Store) Prune(keep int) {
 			kept[t.ScheduleID]++
 			news = kept[t.ScheduleID] <= limit
 		}
-		remembered := history[t.ScheduleID] > 0 && isRunOf(t, t.ScheduleID)
+		remembered := history[t.ScheduleID] > 0 && isRunOf(t, t.ScheduleID) && !t.Quiet
 		if remembered {
 			history[t.ScheduleID]--
 		}

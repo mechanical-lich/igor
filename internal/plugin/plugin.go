@@ -496,13 +496,32 @@ func quoteSource(msg, src string, lineNo, col int) string {
 // Call runs a tool with the JSON arguments the model supplied and returns
 // its result as text. Anything the plugin PRINTs comes before the return value.
 //
-// This is where text leaves a plugin, so secrets are blanked here, in the result
-// and in the error. What is kept in chats, logs and records comes from here.
-// A plugin that uses secrets is run only if the user has approved that.
+// Secrets are blanked in what comes out of it; see CallValue.
 func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, error) {
+	printed, value, err := r.CallValue(ctx, name, argsJSON)
+	if err != nil {
+		return printed, err
+	}
+	return r.asText(printed, value), nil
+}
+
+// asText joins what a plugin printed and a value from it. Secrets are blanked once
+// more, because turning a value into JSON can change how it is written.
+func (r *Registry) asText(printed string, value any) string {
+	return r.sb.Secrets().Blank(printed + toText(value))
+}
+
+// CallValue is Call with what the plugin printed apart from the value it
+// returned.
+//
+// This is where text leaves a plugin, so secrets are blanked here, in both and in
+// the error. What is kept in chats, logs and records comes from here. Whoever
+// makes text of the value uses asText. A plugin that uses secrets is run only if
+// the user has approved that.
+func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printed string, value any, err error) {
 	tool := r.find(name)
 	if tool == nil {
-		return "", fmt.Errorf("no tool named %q", name)
+		return "", nil, fmt.Errorf("no tool named %q", name)
 	}
 
 	args := map[string]any{}
@@ -510,16 +529,16 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 		dec := json.NewDecoder(strings.NewReader(argsJSON))
 		dec.UseNumber()
 		if err := dec.Decode(&args); err != nil {
-			return "", fmt.Errorf("arguments are not a JSON object: %v", err)
+			return "", nil, fmt.Errorf("arguments are not a JSON object: %v", err)
 		}
 	}
 	if err := tool.checkRequired(args); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	// Before the time limit starts, as the user may take a while to answer.
 	if err := r.CheckSecrets(ctx, tool); err != nil {
-		return "", r.blankError(err)
+		return "", nil, r.blankError(err)
 	}
 
 	ctx, cancel := r.timeout(sandbox.ForPlugin(ctx, tool.Name, tool.secrets.Names))
@@ -529,8 +548,8 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 
 	blank := r.sb.Secrets()
 	tool.output.Reset()
-	result, err := tool.mb.CallContext(ctx, "run", normalize(args))
-	printed := tool.output.String()
+	value, err = tool.mb.CallContext(ctx, "run", normalize(args))
+	printed = tool.output.String()
 	tool.output.Reset()
 
 	if err != nil {
@@ -538,11 +557,9 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 		if errors.As(err, &limit) && errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
 		}
-		return blank.Blank(printed), r.blankError(err)
+		return blank.Blank(printed), nil, r.blankError(err)
 	}
-	// Before it is turned into JSON as well as after, because that can change how
-	// a value is written.
-	return blank.Blank(printed + toText(blank.BlankAll(result))), nil
+	return blank.Blank(printed), blank.BlankAll(value), nil
 }
 
 // checkRequired names every required argument that is missing. A null counts as
