@@ -5,6 +5,8 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+
+	"github.com/mechanical-lich/igor/internal/commands"
 )
 
 // recentTasks is how many finished tasks a listing shows.
@@ -129,6 +131,17 @@ func line(b *strings.Builder, label, format string, args ...any) {
 	fmt.Fprintf(b, "%-11s%s\n", label+":", fmt.Sprintf(format, args...))
 }
 
+// commandsLine names the user's commands that a plugin uses, if any.
+func commandsLine(b *strings.Builder, used []commands.Approved) {
+	var names []string
+	for _, c := range used {
+		names = append(names, c.Name)
+	}
+	if len(names) > 0 {
+		line(b, "Commands", "%s", strings.Join(names, ", "))
+	}
+}
+
 func (s *Store) when(t time.Time) string {
 	if t.IsZero() {
 		return "unknown" // left out of a file written by hand
@@ -212,6 +225,7 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	if t.ScheduleID != "" {
 		line(&b, "Schedule", "%s", t.ScheduleID)
 	}
+	commandsLine(&b, t.Commands)
 	if t.Waiting() {
 		line(&b, "Runs", "%s", s.DueText(t))
 	} else if !t.NotBefore.IsZero() {
@@ -263,6 +277,7 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	line(&b, "Schedule", "%s", sch.ID)
 	sch.Work.details(&b)
 	line(&b, "Runs", "%s", sch.InWords())
+	commandsLine(&b, sch.Commands)
 	if sch.Paused {
 		line(&b, "Paused", "%s", sch.PausedReason)
 	} else {

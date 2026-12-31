@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/mechanical-lich/igor/internal/agent"
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/plugin"
 )
@@ -104,6 +105,8 @@ func (s *StepNames) Name(tool, args string) string {
 		return "Checking what is new"
 	case agent.DescribePluginTool:
 		return with("Looking up plugin", "name")
+	case config.RunCommandTool:
+		return with("Running command", "name")
 	case "remember":
 		return "Saving a note"
 	case "forget":

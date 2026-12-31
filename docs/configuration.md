@@ -36,6 +36,7 @@ for the workspace.
   "home": "./igor-home",
   "plugin_mode": "full",
   "disabled_tools": [],
+  "commands": {},
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
@@ -92,7 +93,8 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `workspace` | Optional. Puts the one folder plugins can read and write somewhere other than `workspace` in the home folder. |
 | `log_dir` | Optional. Puts session logs somewhere other than `logs` in the home folder. Must be outside the workspace. `""` turns logging off, for plugins too. |
 | `plugin_mode` | How the model is told about the plugins in the workspace: `"full"` (the default) puts each in its tool list, `"index"` gives it one line about each in its instructions. See [How the model sees plugins](plugin-modes.md). |
-| `disabled_tools` | Built-in tools you never use, such as `["http_get", "svg_to_png"]`. They are left out of what the model is sent, which makes every request smaller, and cannot be called, by schedules either. Any tool under [Built-in tools](built-in-tools.md) can be named except `read_file` and `write_file`: without them igor could not write a plugin, or look at one before changing it. Unknown names are an error. |
+| `disabled_tools` | Built-in tools you never use, such as `["http_get", "svg_to_png"]`. They are left out of what the model is sent, which makes every request smaller, and cannot be called, by schedules either. Any tool under [Built-in tools](built-in-tools.md) can be named except `read_file` and `write_file`: without them igor could not write a plugin, or look at one before changing it. `run_command` can be named too: then only plugins can run your commands. Unknown names are an error. |
+| `commands` | Programs outside the workspace that plugins and the model may run by name, such as `ssh` with fixed arguments. None by default. Not possible with a config file inside the workspace. See [Commands](commands.md) for the settings of each. |
 | `profile`, `profiles` | Several models to choose from, and which one to use. See [Model profiles](model-profiles.md). |
 | `approved_servers` | Addresses of model servers that chats and prompts may move to without asking you. See [Model profiles](model-profiles.md). |
 

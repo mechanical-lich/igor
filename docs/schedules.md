@@ -18,7 +18,8 @@ asks in the same way about a single run, giving its date and time.
 - For a plugin, its script and its arguments. If the script is changed later, the
   schedule is paused until you approve it again; see [Resuming](schedule-changes.md#resuming). A single run fails
   instead, and you can ask igor to set it up again. If it has a summary, also the
-  instruction and the model profile.
+  instruction and the model profile. If it uses [commands](commands.md), also what they
+  run; the schedule is paused if one of them is changed.
 - For a prompt, the whole prompt, and a reminder that the model will use igor's
   tools with nobody watching. You are approving the request, not each thing the
   model does about it.
@@ -81,4 +82,4 @@ with `at` waits for that time, and one with `every` runs straight away. For a
 prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
 `args`. To have a plugin's output summarized, add `"summarize": "..."` with the
 instruction. Without a `fingerprint`, the server records the plugin as it is on the
-first run, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.
+first run, with the commands it uses, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.

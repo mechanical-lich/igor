@@ -86,6 +86,24 @@ func (s *Store) Blank(text string) string {
 	return replacer.Replace(text)
 }
 
+// TrimPartial takes the beginning of a secret off the end of a text that was cut
+// there. Blank finds only whole ones.
+func (s *Store) TrimPartial(text string) string {
+	s.mu.Lock()
+	s.refresh()
+	forms := s.forms
+	s.mu.Unlock()
+	most := 0
+	for _, f := range forms {
+		for n := min(len(f.text)-1, len(text)); n > most; n-- {
+			if strings.HasSuffix(text, f.text[:n]) {
+				most = n
+			}
+		}
+	}
+	return text[:len(text)-most]
+}
+
 // BlankAll is Blank for every text inside a value made of maps and arrays. It
 // returns a copy.
 func (s *Store) BlankAll(value any) any {

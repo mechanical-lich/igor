@@ -15,6 +15,8 @@ description: Paused schedules, resuming, and approving a changed plugin.
   or deleted after you approved it. The changed code does not run, not even the
   part outside its functions: for a plugin task the server loads only the approved
   version, and no other plugin.
+- It is paused as well if a [command](commands.md) that the plugin uses is changed in the
+  config, or is gone. Resuming it shows what is different.
 - A run is held back while a prompt task is changing its plugin; see
   [Plugins that are being changed](#plugins-that-are-being-changed).
 - A task that was running when the server crashed or was killed is marked as
@@ -125,6 +127,9 @@ What stays the same:
   it has not finished can be accepted and run.
 - The schedule is still paused if the plugin was deleted, does not load, has another
   name, or needs an argument that the schedule does not give.
+- The schedule is paused if the definition of a [command](commands.md) it uses was changed.
+  A new version of the plugin may use others of your commands, except those with
+  `confirm`.
 - Creating a schedule asks you, unless `tasks.confirm_schedules` is `false`.
 - Schedules that were already paused stay paused until you resume them.
 - Only the config file turns it on. It cannot be used with a config file inside the

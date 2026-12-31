@@ -14,6 +14,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/agent"
 	"github.com/mechanical-lich/igor/internal/chat"
+	"github.com/mechanical-lich/igor/internal/commands"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/notes"
@@ -56,6 +57,8 @@ const (
 
 	AskSecret     = agent.AskSecret
 	AskSecretCode = agent.AskSecretCode
+
+	AskCommand = agent.AskCommand
 )
 
 // App is igor for one config file and home folder.
@@ -83,7 +86,7 @@ type App struct {
 
 // Warnings are things about the setup that the user should know when igor
 // starts.
-func (a *App) Warnings() []string { return a.secrets.Warnings() }
+func (a *App) Warnings() []string { return append(a.secrets.Warnings(), a.cfg.CommandWarnings()...) }
 
 // Open reads the config. Nothing is created until something needs it.
 func Open(configPath string) (*App, error) { return OpenProfile(configPath, "") }
@@ -93,6 +96,9 @@ func Open(configPath string) (*App, error) { return OpenProfile(configPath, "") 
 func OpenProfile(configPath, profile string) (*App, error) {
 	cfg, found, err := config.LoadProfile(configPath, profile)
 	if err != nil {
+		return nil, err
+	}
+	if err := cfg.OpenCommands(); err != nil {
 		return nil, err
 	}
 	home := cfg.Model.BaseURL
@@ -178,6 +184,7 @@ func (a *App) openTools(cfg config.Config) (*workbench, error) {
 		return nil, err
 	}
 	agent.GuardSecrets(plugins, a.taskOptions(cfg), "")
+	agent.GuardCommands(plugins, a.taskOptions(cfg))
 	return &workbench{sb, plugins}, nil
 }
 
@@ -264,15 +271,27 @@ func (a *App) differences(id string) string {
 	var work tasks.Work
 	var fingerprint string
 	var known []tasks.Change
+	var approved []commands.Approved
 	if sch, err := a.tasks.Schedule(id); err == nil {
-		work, fingerprint, known = sch.Work, sch.Yours(), sch.Changes
+		work, fingerprint, known, approved = sch.Work, sch.Yours(), sch.Changes, sch.Commands
 		if sch.Accepted != nil {
 			known = append(known, sch.Accepted.Changes...)
 		}
 	} else if t, err := a.tasks.Task(id); err == nil && t.Accepted != nil {
 		return a.accepted(t)
 	} else if t, err := a.tasks.Task(id); err == nil && (t.Waiting() || len(t.Changes) > 0) {
-		work, fingerprint, known = t.Work, t.Fingerprint, t.Changes
+		work, fingerprint, known, approved = t.Work, t.Fingerprint, t.Changes, t.Commands
+	}
+	if t, err := a.tasks.Task(id); err == nil && fingerprint == "" && t.Status == tasks.Failed && len(t.Commands) > 0 {
+		// It may not have run because a command it uses was changed.
+		if v, ok := a.tasks.Approved(t.Fingerprint); ok {
+			if sb, err := sandbox.New(a.cfg); err == nil {
+				defer sb.Close()
+				if news := agent.CommandChanges(sb, t.Commands, v); news != "" {
+					return "\n" + news
+				}
+			}
+		}
 	}
 	if work.Kind != tasks.KindPlugin || fingerprint == "" || fingerprint == "builtin" {
 		return ""
@@ -283,13 +302,17 @@ func (a *App) differences(id string) string {
 	}
 	defer sb.Close()
 	look := review.Look(a.tasks, sb, id, work.Plugin, fingerprint, known)
+	news := agent.CommandChanges(sb, approved, look.Now())
+	if news != "" {
+		news = "\n" + news
+	}
 	if !look.Same(fingerprint) {
-		return "\n" + look.Text(review.AllLines)
+		return news + "\n" + look.Text(review.AllLines)
 	}
 	if len(known) > 0 {
-		return "\nThe plugin is now the version you approved again.\n"
+		return news + "\nThe plugin is now the version you approved again.\n"
 	}
-	return ""
+	return news
 }
 
 // accepted shows what a one-off task ran in place of what was approved. The

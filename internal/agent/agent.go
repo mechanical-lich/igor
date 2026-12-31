@@ -175,7 +175,7 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 	// In both modes, so that switching does not stop a plugin from loading.
 	plugins.Reserve(DescribePluginTool)
 	base := systemPrompt(plugins, false, true)
-	return &Agent{
+	a := &Agent{
 		meter:    newMeter(),
 		model:    model,
 		plugins:  plugins,
@@ -184,6 +184,8 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 		messages: []llm.Message{{Role: llm.RoleSystem, Content: base}},
 		base:     base,
 	}
+	a.useCommands()
+	return a
 }
 
 // SetContextTokens tells the agent how large the model's context window is,

@@ -122,6 +122,8 @@ func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error
 		title = "Send this to another server?"
 	case app.AskSecret, app.AskSecretCode:
 		title = "Let this plugin use a secret?"
+	case app.AskCommand:
+		title = "Run this command?"
 	}
 	return a.put(question{ctx: ctx, title: title, q: q}), nil
 }
@@ -169,6 +171,8 @@ func (m *model) ask(q question) {
 		d.prompts = []string{"yes approves, show shows the code first, Esc refuses: ", "yes, show or Esc: ", "Answer: "}
 	case d.kind == app.AskServer:
 		d.prompts = []string{"Type yes and press Enter to send it. Esc changes nothing: ", "yes + Enter sends it, Esc does not: ", "Send it? "}
+	case d.kind == app.AskCommand:
+		d.prompts = []string{"Type yes and press Enter to run it this once. Esc refuses: ", "yes + Enter runs it, Esc refuses: ", "Run it? "}
 	case d.kind == app.AskOverwrite:
 		d.prompts = []string{"Type yes and press Enter to overwrite. Esc changes nothing: ", "yes + Enter overwrites, Esc does not: ", "Overwrite? "}
 	}

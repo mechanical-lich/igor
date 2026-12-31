@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"slices"
 
 	"github.com/mechanical-lich/igor/internal/app"
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/safetext"
 )
@@ -42,6 +44,7 @@ func run() error {
 	profile := flag.String("profile", "", "chat with this model profile instead of the one the config names (see -profiles)")
 	listProfiles := flag.Bool("profiles", false, "list the model profiles in the config and exit")
 	setProfile := flag.String("set-profile", "", "with -task: have that task or schedule run on this model profile from now on")
+	listCommands := flag.Bool("commands", false, "list the commands defined in the config, with any warnings about them, and exit")
 	flag.Parse()
 	if *setProfile != "" && *taskID == "" {
 		return errors.New("-set-profile needs -task with the id of the task or schedule to change")
@@ -70,6 +73,9 @@ func run() error {
 		return removeChat(a, *deleteChat)
 	case *listProfiles:
 		printProfiles(a)
+		return nil
+	case *listCommands:
+		printCommands(a)
 		return nil
 	case *listTools:
 		return printTools(a)
@@ -196,6 +202,36 @@ func printProfiles(a *app.App) {
 		}
 	}
 	fmt.Println("\n* is in use. For another, start igor, igor-server or igor-eval with: -profile <name>")
+}
+
+// printCommands carries out -commands. A mistake in one has already stopped igor,
+// with an error that says what it is.
+func printCommands(a *app.App) {
+	cfg := a.Config()
+	all := cfg.Commands.List()
+	if len(all) == 0 {
+		fmt.Println("There are no commands in the config.")
+		return
+	}
+	for i, c := range all {
+		if i > 0 {
+			fmt.Println()
+		}
+		fmt.Println(c.Name)
+		for _, line := range c.About() {
+			fmt.Println("    " + oneLine(line, 2000))
+		}
+		fmt.Println("    program: " + oneLine(c.Path(), 1000))
+	}
+	if slices.Contains(cfg.DisabledTools, config.RunCommandTool) {
+		fmt.Println("\nOnly plugins can use them, as disabled_tools contains run_command.")
+	}
+	for i, warning := range cfg.CommandWarnings() {
+		if i == 0 {
+			fmt.Println()
+		}
+		fmt.Println("warning:", oneLine(warning, 2000))
+	}
 }
 
 func printTools(a *app.App) error {

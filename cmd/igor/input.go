@@ -57,6 +57,8 @@ func (r *lineReader) ask(ctx context.Context, out io.Writer, q app.Question) app
 	switch q.Kind {
 	case app.AskServer:
 		prompt = "Type yes to send it there, anything else to change nothing: "
+	case app.AskCommand:
+		prompt = "Type yes to run it this once, anything else to refuse: "
 	case app.AskChanged:
 		prompt = "Type yes to approve the new version, restore to put back the one you approved before, anything else to leave it as it is: "
 	case app.AskSecret:

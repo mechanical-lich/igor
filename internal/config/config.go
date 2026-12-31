@@ -14,6 +14,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mechanical-lich/igor/internal/commands"
+	"github.com/mechanical-lich/igor/internal/paths"
 )
 
 // Config is everything igor needs to run. Zero values are replaced by the
@@ -56,6 +59,12 @@ type Config struct {
 	// a profile can turn off.
 	WritePlugins bool `json:"-"`
 
+	// CommandsGiven are the programs that plugins and the model may run, as the
+	// file has them. They can be used once OpenCommands has checked them, and are
+	// in Commands then.
+	CommandsGiven commands.Definitions `json:"commands"`
+	Commands      *commands.Set        `json:"-"`
+
 	shared *Config // as it was before a profile was applied; nil without profiles
 }
 
@@ -91,6 +100,50 @@ var builtinTools = map[string]bool{
 	"write_file":     false,
 }
 
+// RunCommandTool is the tool with which the model runs a command. It is not a
+// plugin, and only there if there are commands, but can be turned off like one.
+const RunCommandTool = "run_command"
+
+// hostTools are the tools of igor's that are not plugins. Package agent has them,
+// and a test there keeps the two in step.
+var hostTools = []string{
+	RunCommandTool, "run_plugin", "describe_plugin", "previous_runs", "remember", "forget",
+	"schedule_plugin", "schedule_prompt", "start_background_task", "list_tasks", "task_status", "cancel_task", "resume_schedule", "whats_new",
+}
+
+// HostTools returns those names, which a command cannot have.
+func HostTools() []string { return slices.Clone(hostTools) }
+
+// OpenCommands checks the commands in the config and finds their programs. igor
+// and igor-server call it when they start, and igor-eval does not: without it
+// there are no commands, whatever the file says.
+func (c *Config) OpenCommands() error {
+	set, err := commands.Load(c.CommandsGiven, c.Workspace, func(name string) bool {
+		_, builtin := builtinTools[strings.ToLower(name)]
+		return builtin || slices.Contains(hostTools, strings.ToLower(name))
+	})
+	if err != nil {
+		return err
+	}
+	c.Commands = set
+	if c.shared != nil {
+		c.shared.Commands = set // for the other profiles
+	}
+	return nil
+}
+
+// CommandWarnings are things about the commands that the user should know, but
+// that do not stop igor.
+func (c *Config) CommandWarnings() []string {
+	out := slices.Clone(c.Commands.Warnings())
+	for _, cmd := range c.Commands.List() {
+		if tool := time.Duration(c.Limits.ToolTimeoutSeconds) * time.Second; cmd.Timeout > tool {
+			out = append(out, fmt.Sprintf("the command %q may run for %s, but a plugin that calls it is stopped after %s, the limit set by limits.tool_timeout_seconds", cmd.Name, cmd.Timeout, tool))
+		}
+	}
+	return out
+}
+
 // BuiltinTools returns the names that DisabledTools is checked against.
 func BuiltinTools() []string { return slices.Sorted(maps.Keys(builtinTools)) }
 
@@ -100,7 +153,7 @@ func (c *Config) checkTools() error {
 	}
 	for _, name := range c.DisabledTools {
 		optional, known := builtinTools[name]
-		if known && optional {
+		if known && optional || name == RunCommandTool {
 			continue
 		}
 		var allowed []string
@@ -109,7 +162,7 @@ func (c *Config) checkTools() error {
 				allowed = append(allowed, tool)
 			}
 		}
-		can := "; these can be turned off: " + strings.Join(allowed, ", ")
+		can := "; these can be turned off: " + strings.Join(append(allowed, RunCommandTool), ", ")
 		if known {
 			return fmt.Errorf("disabled_tools cannot contain %q, because igor needs it to write and change plugins%s", name, can)
 		}
@@ -404,6 +457,10 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	// Otherwise a plugin could turn them on.
 	if (len(cfg.Tasks.AutoApprove) > 0 || len(cfg.ApprovedServers) > 0) && inside(realPath(cfg.Workspace), realPath(path)) {
 		return cfg, true, fmt.Errorf("tasks.auto_approve and approved_servers cannot be used with a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	}
+	// The same goes for commands: a plugin could define one of its own.
+	if len(cfg.CommandsGiven) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
+		return cfg, true, fmt.Errorf("commands cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
 	}
 	return cfg, true, nil
 }

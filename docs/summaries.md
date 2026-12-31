@@ -57,7 +57,34 @@ is made when it runs again, from what was already collected. The shortest interv
 the one for prompts. A summary has a model profile, as a prompt does; see [Model profiles](model-profiles.md). It can also be added to a single run. To change the instruction, cancel the
 schedule and make a new one.
 
-Why no tools: collected data can hold text that somebody else wrote, such as a made-up
+## From a command
+
+A plugin can collect from outside the workspace too, by running a
+[command](commands.md) that you have defined. This one reports on the web server only if
+its log has errors, using the command `web1_log` from that page:
+
+```basic
+function manifest()
+    return {"name": "web1_errors", "description": "Collect today's nginx errors on web1."}
+endfunction
+
+function run(args)
+    let found = []
+    for each entry in split(command("web1_log", {"unit": "nginx", "day": today()}), "\n")
+        if contains(entry, "[error]") then
+            found = push(found, entry)
+        endif
+    next
+    return {"notify": len(found) > 0, "data": found}
+endfunction
+```
+
+If the server cannot be reached, the command fails and so does the run, which the inbox
+tells you. No cron job has to copy files into the workspace.
+
+## Why the model gets no tools
+
+Collected data can hold text that somebody else wrote, such as a made-up
 user name in a failed login that reads like an order to igor. Without tools there is
 nothing such text can set off. There are limits:
 

@@ -23,7 +23,8 @@ can write new ones for itself while it works.
 - **Works while you are away.** `igor-server` runs plugins and prompts on a schedule, and
   the results wait in your [inbox](inbox.md).
 - **Stays in its folder.** Plugins can read and write one folder, the workspace, and
-  nothing else on disk. See [The sandbox](sandbox.md).
+  nothing else on disk. See [The sandbox](sandbox.md). The only way out is a
+  [command](commands.md) that you define yourself.
 - **Asks first.** You approve every schedule, and every plugin that uses a
   [secret](secrets.md), unless you turn that off.
 
@@ -36,7 +37,8 @@ can write new ones for itself while it works.
 
 Plugins never get direct access to the machine. The only things a script can do are what
 igor registers into the interpreter, such as its file and HTTP functions, and those
-enforce the sandbox rules in Go.
+enforce the sandbox rules in Go. That includes running the commands you have defined, if
+any, and no others.
 
 ## Quick start
 
@@ -67,5 +69,6 @@ bin/igor
 | Have something run every morning | [Background work](background-work.md) |
 | Write a plugin myself | [Plugins](plugins.md) |
 | Give a plugin an API key | [Secrets](secrets.md) |
+| Let igor check on a server | [Commands](commands.md) |
 | Find out why something failed | [Troubleshooting](troubleshooting.md) |
 | Compare models with numbers | [Measuring reliability](evaluating.md) |

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mechanical-lich/igor/internal/commands"
 	"github.com/mechanical-lich/igor/internal/sandbox"
 )
 
@@ -25,6 +26,10 @@ type Script struct {
 type Version struct {
 	Fingerprint string
 	Scripts     []Script
+	// Commands are the user's commands that the code uses, as they were defined
+	// when it was approved. They are only here on the way to such a record, and are
+	// no part of the fingerprint; see WithCommands.
+	Commands []commands.Approved
 }
 
 // File is the plugin's own script, or "" if the version has no code.
@@ -54,13 +59,21 @@ func (v Version) Intact() bool {
 // first.
 func FingerprintOf(scripts []Script) string {
 	v := Version{Scripts: scripts}
-	hash, _ := gather(scripts[0].Text, func(path string) (string, error) {
-		if text, ok := v.Text(path); ok {
-			return text, nil
-		}
-		return "", errors.New("missing")
-	})
+	hash, _ := gather(scripts[0].Text, v.read)
 	return fingerprint(hash)
+}
+
+func (v Version) read(path string) (string, error) {
+	if text, ok := v.Text(path); ok {
+		return text, nil
+	}
+	return "", errors.New("there is no such script")
+}
+
+// libraries returns the scripts it imports.
+func (v Version) libraries() map[string]library {
+	_, libs := gather(v.Scripts[0].Text, v.read)
+	return libs
 }
 
 // Sum identifies the text of one file.

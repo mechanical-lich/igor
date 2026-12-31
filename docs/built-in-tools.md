@@ -20,6 +20,9 @@ the same name:
 | `export_csv` | Write rows of data to a CSV file |
 | `export_json` | Write data to a JSON file |
 
+If you have defined [commands](commands.md), the model has a tool for those as well,
+`run_command`, which can be named in `disabled_tools` like the others.
+
 ## Conversions
 
 The conversions are done inside igor; no browser, Node or other program is

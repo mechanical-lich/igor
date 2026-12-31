@@ -39,11 +39,13 @@ const (
 	AskSecret
 	// AskSecretCode: the same with the code there to read.
 	AskSecretCode
+	// AskCommand: approve one run of a command.
+	AskCommand
 )
 
 // Question is one that needs more than Confirm: about a schedule whose plugin is
-// not the approved version, about another model server, or about a plugin that
-// uses a secret.
+// not the approved version, about another model server, about a plugin that
+// uses a secret, or about a command.
 type Question struct {
 	Kind QuestionKind
 	Text string
@@ -160,7 +162,7 @@ func (t *taskTools) resume(id string, version plugin.Version, seen bool) (string
 	if seen {
 		resume = t.Store.Resume
 	}
-	sch, err := resume(id, version)
+	sch, err := resume(id, t.plugins.WithCommands(version))
 	if err != nil {
 		return "", err
 	}
@@ -203,7 +205,13 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 	different := !look.Same(sch.Yours())
 	_, kept := look.Approved()
 
+	used := plugin.CommandsOf(now)
+	commandNews := CommandChanges(t.plugins.Sandbox(), sch.Commands, now)
+
 	problem := t.problem(sch, now)
+	if why := t.plugins.Sandbox().Commands().Unusable(used); why != "" && problem == nil {
+		problem = errors.New(notResumed + why)
+	}
 	if problem != nil && (!different || !kept || t.Ask == nil) {
 		return "", problem
 	}
@@ -211,8 +219,13 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 	// for the user alone, so it is a question whatever the config says.
 	looking := different && !changed && !sch.Paused
 	asked := different && (problem != nil || looking || t.Limits.ConfirmSchedules)
+	if !different && commandNews != "" && t.Limits.ConfirmSchedules {
+		if err := t.approve(ctx, t.resumeQuestion(sch, now.File(), true)+"\n\n"+strings.TrimRight(commandNews, "\n"), notResumed); err != nil {
+			return "", err
+		}
+	}
 	if asked {
-		answer, err := t.askChanged(ctx, sch, look, problem)
+		answer, err := t.askChanged(ctx, sch, look, commandNews, problem)
 		if err != nil {
 			return "", err
 		}
@@ -220,7 +233,7 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 			return t.restore(ctx, sch, look)
 		}
 	}
-	if !sch.Paused && !changed && !different {
+	if !sch.Paused && !changed && !different && commandNews == "" {
 		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, %w", sch.ID, errNothing)
 	}
 	if err := t.tryLoading(sch, now); err != nil {
@@ -242,7 +255,7 @@ func (t *taskTools) resumeBuiltin(ctx context.Context, sch *tasks.Schedule, tool
 		return "", fmt.Errorf("schedule %s is not paused and its plugin has not changed, %w", sch.ID, errNothing)
 	}
 	if changed && t.Limits.ConfirmSchedules {
-		if err := t.approve(ctx, t.resumeQuestion(sch, ""), notResumed); err != nil {
+		if err := t.approve(ctx, t.resumeQuestion(sch, "", false), notResumed); err != nil {
 			return "", err
 		}
 	}
@@ -297,7 +310,9 @@ func (t *taskTools) tryLoading(sch *tasks.Schedule, v plugin.Version) error {
 	return nil
 }
 
-func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string) string {
+// resumeQuestion asks about a schedule whose plugin was changed or, if same is
+// set, only the definition of a command it uses.
+func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string, same bool) string {
 	intro := "igor wants to resume a recurring job. Its plugin is not the version you approved before:"
 	if sch.Fingerprint == "" {
 		intro = "igor wants to resume a recurring job. Its file was written by hand, and no version of its plugin has been approved yet:"
@@ -305,22 +320,26 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string) string {
 	if sch.Accepted != nil {
 		intro = "The plugin of a recurring job was changed, and the new version was accepted automatically on " + t.Store.Show(sch.Accepted.At) + ". You can approve it yourself, or put back the version you approved before:"
 	}
+	if same {
+		intro = "igor wants to resume a recurring job. Its plugin is the version you approved, but a command that it uses is not defined as it was then:"
+	}
 	next, err := sch.Upcoming(t.Store.Now())
 	when := "unknown"
 	if err == nil {
 		when = t.Store.Show(next)
 	}
-	secrets := ""
+	secrets, commands := "", ""
 	if v, ok := plugin.Read(t.plugins.Sandbox(), sch.Plugin, file); ok && file != "" {
 		secrets = secretLines(t.plugins, t.plugins.ReadSecretUse(v))
+		commands = commandLines(t.plugins, plugin.CommandsOf(v))
 	}
-	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, secrets+whenLines(sch.Timing, "Next run", when)+secretsNote(secrets, &sch.Work), keepsRunning)
+	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, secrets+commands+whenLines(sch.Timing, "Next run", when)+secretsNote(secrets, &sch.Work), keepsRunning)
 }
 
 // askChanged shows the user what changed. It returns Approve or Restore, or an
 // error if they refuse. problem is set if the plugin could not be approved.
-func (t *taskTools) askChanged(ctx context.Context, sch *tasks.Schedule, look *review.Review, problem error) (Answer, error) {
-	text := t.resumeQuestion(sch, look.Now().File()) + "\n\n" + strings.TrimRight(look.Text(review.QuestionLines), "\n")
+func (t *taskTools) askChanged(ctx context.Context, sch *tasks.Schedule, look *review.Review, commandNews string, problem error) (Answer, error) {
+	text := t.resumeQuestion(sch, look.Now().File(), false) + "\n\n" + strings.TrimRight(commandNews+look.Text(review.QuestionLines), "\n")
 	if _, kept := look.Approved(); !kept || t.Ask == nil {
 		return Approve, t.approve(ctx, text, notResumed)
 	}
@@ -341,6 +360,9 @@ func (t *taskTools) askChanged(ctx context.Context, sch *tasks.Schedule, look *r
 func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *review.Review) (string, error) {
 	sb := t.plugins.Sandbox()
 	approved, _ := look.Approved()
+	if why := sb.Commands().Unusable(plugin.CommandsOf(approved)); why != "" {
+		return "", errors.New(notResumed + "for the version you approved, " + why)
+	}
 
 	type target struct {
 		plugin.Script
@@ -398,6 +420,9 @@ func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *revi
 		text += " Every other plugin that imports " + strings.Join(libs, " or ") + " will get the old version of it too."
 	}
 	text += "\n\nThe schedule then carries on with the version you approved."
+	if news := CommandChanges(sb, sch.Commands, approved); news != "" {
+		text += "\n\n" + strings.TrimRight(news, "\n")
+	}
 	answer, err := t.Ask(ctx, Question{AskOverwrite, text})
 	if err := refusal(answer == Approve, err, notResumed+"nothing was overwritten: "); err != nil {
 		return "", err

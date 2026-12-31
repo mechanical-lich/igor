@@ -62,9 +62,11 @@ func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 		}
 		prompt += promptNotes + promptUse
 		if indexed {
-			return prompt + useIndexed
+			prompt += useIndexed
+		} else {
+			prompt += useListed
 		}
-		return prompt + useListed
+		return prompt + commandsPrompt(plugins, false)
 	}
 	if _, ok := plugins.Lookup("query_csv"); ok {
 		prompt += csvPrompt
@@ -75,7 +77,11 @@ func systemPrompt(plugins *plugin.Registry, indexed, write bool) string {
 	} else {
 		prompt += callListed
 	}
-	return prompt + promptRest + secretsPrompt(plugins)
+	prompt += promptRest
+	if len(plugins.Sandbox().Commands().List()) > 0 {
+		prompt += promptCommand
+	}
+	return prompt + promptPrint + secretsPrompt(plugins) + commandsPrompt(plugins, true)
 }
 
 // secretsPrompt tells a model that writes plugins which secrets there are, and is
@@ -230,6 +236,12 @@ Built-in functions:
 - Images: mermaid_to_svg(text) returns SVG text; svg_to_png(svg, scale) returns {"data", "width", "height", "skipped"}, and file_write(path, image["data"]) saves it.
 - Math: abs sqr pow int rnd sin cos tan atn exp log
 - Files: file_read(path) file_write(path, text) file_append(path, text) file_exists(path) file_list(path) file_delete(path) dir_create(path)
-- Network: http_get(url) returns the body and fails on a non-2xx status; http_request(method, url, body, headers) returns {"status", "body", "headers"}
+- Network: http_get(url) returns the body and fails on a non-2xx status; http_request(method, url, body, headers) returns {"status", "body", "headers"}`
+
+// promptCommand is only there if the user has defined commands.
+const promptCommand = `
+- Commands: command(name, params) runs one of the commands listed below under "Commands" and returns what it writes as text, or fails if the command does. Write its name out in quotes, and call it only inside run`
+
+const promptPrint = `
 
 print adds a line to the tool's output. log_write(text) adds one to the plugin's log instead, which only the user can read.`

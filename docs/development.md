@@ -1,6 +1,6 @@
 ---
 title: Working on igor
-nav_order: 11
+nav_order: 12
 description: Build targets, project layout and tests.
 ---
 
@@ -40,6 +40,8 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 | `internal/svgpng` | SVG to PNG conversion |
 | `internal/sandbox` | File and HTTP functions exposed to plugins |
 | `internal/secrets` | The secrets file, and finding secrets in text |
+| `internal/commands` | The commands in the config: checking them and their parameters, and running them |
+| `internal/paths` | Whether a file is in a folder |
 | `internal/pluginlog` | What plugins log |
 | `internal/sessionlog` | Session log writer |
 | `internal/chat` | Saved conversations |

@@ -1,6 +1,6 @@
 ---
 title: Troubleshooting
-nav_order: 9
+nav_order: 10
 description: Common problems, session logs and known limits.
 ---
 
@@ -18,6 +18,7 @@ description: Common problems, session logs and known limits.
 | A schedule never runs | `igor-server` is not running, or the schedule is paused | Start the server; the Schedules view says why a schedule is paused |
 | A scheduled script is late, and `bin/igor -tasks` says "held back" | A background prompt is changing that script | Wait for it to end. If the script is then different, the schedule is paused until you approve it |
 | A schedule is paused because its script changed | A chat, a background prompt or you edited the script | Select it in the Schedules view: Enter shows what changed, and `r` lets you approve that or put the old version back |
+| A schedule is paused because a command "is not defined in the config as it was" | You changed the command, or `igor-server` is still running with the config from before | Restart `igor-server`, then resume the schedule |
 | igor refuses to start, naming a setting | A setting in `igor.json` is misspelt or not allowed with your `api` | The message says which one |
 
 When igor does something you did not expect, look in its session log.
