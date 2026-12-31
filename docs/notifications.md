@@ -36,8 +36,8 @@ address are different.
    }
    ```
 
-3. Save the [plugin for Discord](#a-plugin-for-discord) as
-   `workspace/plugins/discord_notify.bas` in the home folder.
+3. Save the three files of the [plugin for Discord](#a-plugin-for-discord) in
+   `workspace/plugins` in the home folder.
 4. Try it. igor asks first whether the plugin may use the secret:
 
    ```bash
@@ -161,32 +161,77 @@ if it likes, a title. `status` is `message`, and the rest is filled in.
 
 ### A plugin for Discord
 
+This is a [library](libraries.md), which knows how to talk to Discord, and a small plugin
+that uses it. Any other plugin of yours can use the library as well. There are three files.
+
+`workspace/plugins/lib/discord.bas`:
+
 ```basic
+' Sends a message through a webhook. webhook is the name of the secret with its address.
+function discord_send(webhook, title, text)
+    if title <> "" then text = "**" + title + "**\n" + text
+    ' Discord accepts 2000 characters. This leaves some room.
+    if len(text) > 1900 then text = left(text, 1900) + "\n... (cut off)"
+    ' With no mentions allowed, a text with @everyone in it alerts nobody.
+    let body = json_stringify({"content": text, "allowed_mentions": {"parse": []}})
+    let reply = http_request("POST", "", body, {"Content-Type": "application/json"}, webhook)
+    if reply["status"] < 200 or reply["status"] > 299 then
+        error("Discord answered " + str(reply["status"]) + ": " + left(reply["body"], 300))
+    endif
+    return true
+endfunction
+```
+
+`workspace/plugins/lib/discord.json`:
+
+```json
+{
+  "name": "discord",
+  "version": "1.0",
+  "description": "Send messages to a Discord channel.",
+  "functions": [
+    {
+      "name": "discord_send",
+      "description": "Send a message through a webhook. It alerts nobody, whatever it says, and is cut off after 1900 characters. Raises an error if Discord does not accept it.",
+      "params": [
+        {"name": "webhook", "secret": true, "description": "The secret that holds the address of the webhook"},
+        {"name": "title", "description": "A heading, or \"\" for none"},
+        {"name": "text", "description": "What to send; Discord's Markdown works"}
+      ],
+      "returns": "true"
+    }
+  ],
+  "needs": {
+    "secrets": [
+      {"role": "webhook", "address": true, "description": "The address of a webhook, from the settings of the channel under Integrations"}
+    ]
+  }
+}
+```
+
+`workspace/plugins/discord_notify.bas`:
+
+```basic
+import "discord"
+
 function manifest()
     return {
         "name": "discord_notify",
         "description": "Send a message to my Discord channel.",
-        "notifier": true
+        "notifier": true,
+        "requires": {"discord": "1.0"}
     }
 endfunction
 
 function run(args)
-    let text = "**" + args["title"] + "**\n" + args["text"]
-    ' Discord accepts 2000 characters. This leaves some room.
-    if len(text) > 1900 then
-        text = left(text, 1900) + "\n... (cut off)"
-    endif
-    ' With no mentions allowed, a text with @everyone in it alerts nobody.
-    let body = json_stringify({"content": text, "allowed_mentions": {"parse": []}})
-    let reply = http_request("POST", "", body, {"Content-Type": "application/json"}, "discord_alerts")
-    if reply["status"] < 200 or reply["status"] > 299 then
-        error("Discord answered " + str(reply["status"]) + ": " + left(reply["body"], 300))
-    endif
+    discord_send("discord_alerts", args["title"], args["text"])
     return "sent"
 endfunction
 ```
 
-The entry in `secrets.json` is the one under [Setting one up](#setting-one-up).
+The entry in `secrets.json` is the one under [Setting one up](#setting-one-up). The plugin
+is where its name is written, so for a second channel, copy only the plugin, and give it
+another name and another secret.
 
 ### A plugin for Slack
 
@@ -203,31 +248,72 @@ one for the channel.
 }
 ```
 
+`workspace/plugins/lib/slack.bas`:
+
 ```basic
+' Slack gives these three a meaning of their own, such as <!channel>.
+function slack_plain(text)
+    return replace(replace(replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
+endfunction
+
+' Sends a message through a webhook. webhook is the name of the secret with its address.
+function slack_send(webhook, title, text)
+    ' Slack advises no more than 4000 characters in a message.
+    if len(text) > 3500 then text = left(text, 3500) + "\n... (cut off)"
+    text = slack_plain(text)
+    if title <> "" then text = "*" + slack_plain(title) + "*\n" + text
+    let body = json_stringify({"text": text})
+    let reply = http_request("POST", "", body, {"Content-Type": "application/json"}, webhook)
+    if reply["status"] <> 200 then
+        error("Slack answered " + str(reply["status"]) + ": " + left(reply["body"], 300))
+    endif
+    return true
+endfunction
+```
+
+`workspace/plugins/lib/slack.json`:
+
+```json
+{
+  "name": "slack",
+  "version": "1.0",
+  "description": "Send messages to a Slack channel.",
+  "functions": [
+    {
+      "name": "slack_send",
+      "description": "Send a message through an incoming webhook. It alerts nobody, whatever it says, and is cut off after 3500 characters. Raises an error if Slack does not accept it.",
+      "params": [
+        {"name": "webhook", "secret": true, "description": "The secret that holds the address of the webhook"},
+        {"name": "title", "description": "A heading, or \"\" for none"},
+        {"name": "text", "description": "What to send, as plain text"}
+      ],
+      "returns": "true"
+    }
+  ],
+  "needs": {
+    "secrets": [
+      {"role": "webhook", "address": true, "description": "The address of an incoming webhook, from the Slack app that you made for your workspace"}
+    ]
+  }
+}
+```
+
+`workspace/plugins/slack_notify.bas`:
+
+```basic
+import "slack"
+
 function manifest()
     return {
         "name": "slack_notify",
         "description": "Send a message to my Slack channel.",
-        "notifier": true
+        "notifier": true,
+        "requires": {"slack": "1.0"}
     }
 endfunction
 
-' Slack gives these three a meaning of their own, such as <!channel>.
-function plain(text)
-    return replace(replace(replace(text, "&", "&amp;"), "<", "&lt;"), ">", "&gt;")
-endfunction
-
 function run(args)
-    let text = args["text"]
-    ' Slack advises no more than 4000 characters in a message.
-    if len(text) > 3500 then
-        text = left(text, 3500) + "\n... (cut off)"
-    endif
-    let body = json_stringify({"text": "*" + plain(args["title"]) + "*\n" + plain(text)})
-    let reply = http_request("POST", "", body, {"Content-Type": "application/json"}, "slack_alerts")
-    if reply["status"] <> 200 then
-        error("Slack answered " + str(reply["status"]) + ": " + left(reply["body"], 300))
-    endif
+    slack_send("slack_alerts", args["title"], args["text"])
     return "sent"
 endfunction
 ```

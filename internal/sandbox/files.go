@@ -57,7 +57,7 @@ func fileError(op, p string, err error) error {
 	if errors.As(err, &pathErr) {
 		err = pathErr.Err
 	}
-	return fmt.Errorf("%s %q: %v", op, p, err)
+	return fmt.Errorf("%s %q: %w", op, p, err)
 }
 
 // ReadFile reads a workspace file, refusing ones over the size limit.
@@ -91,6 +91,21 @@ func (s *Sandbox) ReadFile(p string) (string, error) {
 
 // WriteFile replaces a workspace file in one step, as file_write does.
 func (s *Sandbox) WriteFile(p, content string) error { return s.writeFile(p, content, false) }
+
+// RemoveFile deletes one file or one empty folder, as file_delete does.
+func (s *Sandbox) RemoveFile(p string) error {
+	clean, err := scriptPath("delete", p)
+	if err != nil {
+		return err
+	}
+	if entry, err := s.entry(clean); err == nil {
+		s.changing(entry)
+	}
+	if err := s.root.Remove(clean); err != nil {
+		return fileError("delete", p, err)
+	}
+	return nil
+}
 
 // ModTime is when a file was last changed. It returns false if there is no such
 // file.
@@ -455,11 +470,8 @@ func (s *Sandbox) registerFiles(r Registrar) {
 		if err := s.mayChange("delete", p, clean); err != nil {
 			return nil, err
 		}
-		if entry, err := s.entry(clean); err == nil {
-			s.changing(entry)
-		}
-		if err := s.root.Remove(clean); err != nil {
-			return nil, fileError("delete", p, err)
+		if err := s.RemoveFile(p); err != nil {
+			return nil, err
 		}
 		return true, nil
 	})

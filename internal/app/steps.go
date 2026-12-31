@@ -53,6 +53,9 @@ func (s *StepNames) Name(tool, args string) string {
 		if name, ok := libraryName(file); ok {
 			return "Writing shared code " + name
 		}
+		if name, ok := strings.CutSuffix(path.Base(file), ".json"); ok && plugin.IsManifest(file) {
+			return "Writing the manifest of library " + name
+		}
 		name, ok := pluginName(file)
 		switch {
 		case file == "":
@@ -105,6 +108,8 @@ func (s *StepNames) Name(tool, args string) string {
 		return "Checking what is new"
 	case agent.DescribePluginTool:
 		return with("Looking up plugin", "name")
+	case agent.DescribeLibraryTool:
+		return with("Looking up library", "name")
 	case config.RunCommandTool:
 		return with("Running command", "name")
 	case "remember":

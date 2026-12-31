@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"unicode"
 
 	"github.com/mechanical-lich/igor/internal/sandbox"
 	basic "github.com/mechanical-lich/mechanical-basic/pkg/basic"
@@ -40,6 +39,9 @@ func (r *Registry) CheckSecrets(ctx context.Context, t *Tool) error {
 	}
 	for _, name := range t.secrets.Names {
 		if _, err := r.sb.Secrets().Get(name); err != nil {
+			if t.wants != "" {
+				err = fmt.Errorf("%w. %s", err, t.wants)
+			}
 			return err
 		}
 	}
@@ -114,143 +116,29 @@ var sensitive = basic.SensitiveValues{
 	EntryFunctions: []string{"run", "manifest"},
 }
 
-// secretsNamed lists the secrets named in a plugin and the scripts it imports.
+// secretsNamed lists the secrets named in a plugin and the scripts it imports: as
+// secret("x"), as the fifth argument of http_request, and in a call to a library's
+// function whose manifest says that the argument is the name of a secret.
 func secretsNamed(src string, libs map[string]library) []string {
 	if definesOwn(sandbox.SecretFunc, src, libs) {
 		return nil
 	}
-	names := scan(src).secrets
-	for _, lib := range libs {
-		names = append(names, scan(lib.source).secrets...)
-	}
-	slices.Sort(names)
-	return slices.Compact(names)
+	return openBundle(src, libs, nil).secrets()
 }
 
 // definesOwn reports whether a plugin has a function of its own with a name.
 // igor's functions go before a script's, so without asking, a new one of igor's
 // would change what an existing plugin does.
 func definesOwn(name, src string, libs map[string]library) bool {
-	if slices.Contains(scan(src).functions, name) {
+	if defines(scan(src), name) {
 		return true
 	}
 	for _, lib := range libs {
-		if slices.Contains(scan(lib.source).functions, name) {
+		if defines(scan(lib.source), name) {
 			return true
 		}
 	}
 	return false
-}
-
-type scanned struct {
-	secrets   []string // named as secret("x") or as the fifth argument of http_request
-	commands  []string // named as command("x")
-	functions []string // defined here
-}
-
-// scan looks through a script for what scanned holds. It goes by the same marks
-// as the interpreter, so that text in comments and strings does not count. It
-// need not be exact: what it misses is refused when the plugin runs, and what it
-// finds too much of is only asked about.
-func scan(src string) (found scanned) {
-	type call struct {
-		name string // of the function, or "" for other brackets
-		arg  int
-		only string // the argument so far, if it is one string
-		size int    // how many tokens it has
-	}
-	var open []call
-	last, before := "", "" // the latest two words, if nothing came after them
-
-	endArg := func() {
-		c := &open[len(open)-1]
-		if c.size == 1 && c.only != "" && (c.name == sandbox.SecretFunc && c.arg == 0 || c.name == "http_request" && c.arg == 4) {
-			found.secrets = append(found.secrets, c.only)
-		}
-		if c.size == 1 && c.only != "" && c.name == sandbox.CommandFunc && c.arg == 0 {
-			found.commands = append(found.commands, c.only)
-		}
-		c.arg, c.only, c.size = c.arg+1, "", 0
-	}
-	token := func(text string) {
-		if len(open) > 0 {
-			c := &open[len(open)-1]
-			c.only = text
-			c.size++
-		}
-	}
-	for i := 0; i < len(src); {
-		ch := src[i]
-		word := ""
-		switch {
-		case ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n':
-			i++
-			continue
-		case ch == '#' || ch == '\'' || ch == '/' && i+1 < len(src) && src[i+1] == '/':
-			for i < len(src) && src[i] != '\n' {
-				i++
-			}
-			continue
-		case ch == '"':
-			var text strings.Builder
-			for i++; i < len(src) && src[i] != '"' && src[i] != '\n'; i++ {
-				if src[i] == '\\' && i+1 < len(src) {
-					i++
-					switch src[i] {
-					case 'n':
-						text.WriteByte('\n')
-						continue
-					case 't':
-						text.WriteByte('\t')
-						continue
-					case 'r':
-						text.WriteByte('\r')
-						continue
-					}
-				}
-				text.WriteByte(src[i])
-			}
-			i++
-			token(text.String())
-		case ch == '_' || unicode.IsLetter(rune(ch)):
-			start := i
-			for i < len(src) && (src[i] == '_' || unicode.IsLetter(rune(src[i])) || unicode.IsDigit(rune(src[i]))) {
-				i++
-			}
-			if i < len(src) && src[i] == '$' {
-				i++
-			}
-			word = strings.ToLower(src[start:i])
-			if last == "function" {
-				found.functions = append(found.functions, word)
-			}
-			token("")
-		case ch == '(' || ch == '[' || ch == '{':
-			token("")
-			name := ""
-			if ch == '(' && before != "function" {
-				name = last
-			}
-			open = append(open, call{name: name})
-			i++
-		case ch == ')' || ch == ']' || ch == '}':
-			if len(open) > 0 {
-				endArg()
-				open = open[:len(open)-1]
-			}
-			i++
-		case ch == ',':
-			if len(open) > 0 {
-				endArg()
-			}
-			i++
-		default:
-			token("")
-			i++
-		}
-		before, last = last, word
-	}
-	return found
 }
 
 // blankError is Blank for the text of an error. One with nothing to blank stays

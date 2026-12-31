@@ -75,6 +75,10 @@ type pluginIndex struct {
 	text  string                // the section in the system prompt
 	told  map[string]toldPlugin // by name: the index and tool results together
 	asked bool                  // whether the model has been sent anything yet
+
+	// In both modes; see libraries.go. Both are empty if no library has a manifest.
+	libraryText string
+	libraries   map[string]string // what was told of each
 }
 
 type toldPlugin struct{ file, args string }
@@ -111,6 +115,9 @@ func (a *Agent) withInstructions(index pluginIndex) []llm.Message {
 	}
 	// Last, so that a server which has cached the prompt can keep everything
 	// before it when the index is rewritten.
+	if index.libraryText != "" {
+		text += "\n\n" + index.libraryText
+	}
 	if index.text != "" {
 		text += "\n\n" + index.text
 	}
@@ -122,12 +129,13 @@ func (a *Agent) withInstructions(index pluginIndex) []llm.Message {
 	return messages
 }
 
-// freshIndex describes the plugins as they are now.
+// freshIndex describes the plugins, in index mode, and the libraries as they are now.
 func (a *Agent) freshIndex() pluginIndex {
-	if !a.index.on {
-		return a.index
+	fresh := pluginIndex{on: a.index.on, told: map[string]toldPlugin{}, asked: a.index.asked}
+	fresh.libraryText, fresh.libraries = a.freshLibraries()
+	if !fresh.on {
+		return fresh
 	}
-	fresh := pluginIndex{on: true, told: map[string]toldPlugin{}, asked: a.index.asked}
 	var lines []string
 	for _, t := range a.workspacePlugins() {
 		fresh.told[t.Name] = toldPlugin{t.File, argShape(t)}
@@ -142,7 +150,7 @@ func (a *Agent) freshIndex() pluginIndex {
 // startTurnIndex rewrites the index at the start of a turn in the cases given
 // at the top of this file.
 func (a *Agent) startTurnIndex() {
-	if !a.index.on || (a.index.asked && len(a.untold()) == 0) {
+	if a.index.asked && (!a.index.on || len(a.untold()) == 0) && len(a.untoldLibraries()) == 0 {
 		return
 	}
 	a.index = a.freshIndex()
@@ -423,7 +431,7 @@ func (a *Agent) describePlugin(_ context.Context, args string) (string, error) {
 
 // insteadOf helps the model on after it asked for a plugin that is not there.
 func (a *Agent) insteadOf(name string) string {
-	if _, native := a.native[name]; native || name == DescribePluginTool {
+	if _, native := a.native[name]; native || name == DescribePluginTool || name == DescribeLibraryTool && a.knowsLibraries() {
 		return name + " is a tool in your tool list, so call it directly"
 	}
 	var names []string

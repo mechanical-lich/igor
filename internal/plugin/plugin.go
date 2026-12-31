@@ -9,7 +9,7 @@
 // Built-in plugins are compiled into igor. Further plugins are read from the
 // workspace's plugins folder on every Reload, so a plugin the model writes
 // becomes a tool on the next step. Shared code goes in plugins/lib and is
-// pulled in with IMPORT "name".
+// pulled in with IMPORT "name"; see library.go.
 package plugin
 
 import (
@@ -64,6 +64,9 @@ type Tool struct {
 	// Warnings are likely mistakes found when the plugin was loaded. The
 	// plugin still works as a tool; these are for whoever wrote it.
 	Warnings []string
+	// Requires are the libraries that its manifest lists, with the lowest version of
+	// each, or "" for any.
+	Requires map[string]string
 
 	mb      *basic.MechBasic
 	hash    [32]byte // of the source and everything it imports
@@ -72,6 +75,8 @@ type Tool struct {
 	secrets SecretUse
 
 	commands []string
+	needs    []need // Requires, and what the libraries it imports require
+	wants    string // what those libraries need from the user, in words
 }
 
 // Schema returns the tool's parameters as a JSON schema object.
@@ -120,6 +125,10 @@ type Registry struct {
 	// noRunCommand is set if the config turns off the tool for running commands.
 	noRunCommand bool
 
+	libraries      map[string]*Library // those with a manifest, by name
+	freshLibraries map[string]bool     // the ones that the latest Reload read again
+	taken          map[string]bool     // names of igor's own functions
+
 	callCtx context.Context // context of the call in progress
 	allow   AllowSecrets
 
@@ -139,6 +148,7 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 		errs:    map[string]string{},
 		callCtx: context.Background(),
 	}
+	r.taken = r.ownFunctions()
 
 	entries, err := builtinFS.ReadDir("builtin")
 	if err != nil {
@@ -192,7 +202,10 @@ func (r *Registry) MayRunCommands() bool { return !r.noRunCommand && len(r.sb.Co
 //
 // Loading a plugin runs its code outside any function, and manifest(). See
 // ReloadOnly for when that is too much.
-func (r *Registry) Reload() { r.ReloadOnly(func(Source) bool { return true }) }
+func (r *Registry) Reload() {
+	r.reloadLibraries()
+	r.ReloadOnly(func(Source) bool { return true })
+}
 
 // ReloadOnly is Reload for the plugins that want says yes to. No code of any
 // other is run, and it is as if they were not there. want is asked after the
@@ -211,6 +224,7 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 
 	seen := map[string]bool{}
 	claimed := map[string]string{} // tool name -> file that owns it
+	unmet := map[string]*needError{}
 	for _, file := range names {
 		if !strings.HasSuffix(file, ".bas") {
 			continue
@@ -229,6 +243,9 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 			if err != nil {
 				delete(r.user, file)
 				r.errs[file] = r.blankError(err).Error()
+				if e := (*needError)(nil); errors.As(err, &e) {
+					unmet[file] = e
+				}
 				continue
 			}
 			tool.hash, tool.version = src.hash, src.Version
@@ -264,6 +281,7 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 			delete(r.user, file)
 		}
 	}
+	r.nameRivals(unmet)
 }
 
 // Errors returns the load failure for each plugin file that has one.
@@ -411,6 +429,12 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 	r.callCtx = ctx
 	defer func() { r.callCtx = context.Background() }()
 
+	imports := openBundle(src, libs, r.taken)
+	if tool.mb.Validate(src) == nil { // otherwise that is the first thing to put right
+		if err := imports.check(imports.own.requires); err != nil {
+			return nil, err
+		}
+	}
 	if err := tool.mb.LoadContext(ctx, src); err != nil {
 		return nil, withSourceLine(err, src)
 	}
@@ -484,9 +508,35 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 	if err := tool.makeNotifier(manifest); err != nil {
 		return nil, err
 	}
+	if err := r.checkImports(tool, manifest, src, imports); err != nil {
+		return nil, err
+	}
 
 	tool.output.Reset()
 	return tool, nil
+}
+
+// checkImports compares what a plugin says about its libraries with what is there,
+// and looks at how it uses them.
+func (r *Registry) checkImports(tool *Tool, manifest map[string]any, src string, imports *bundle) (err error) {
+	if tool.Requires, err = readRequires(manifest["requires"]); err != nil {
+		return fmt.Errorf("manifest(): %w", err)
+	}
+	tool.needs, tool.wants = imports.needs(tool.Requires), imports.ask()
+	if err := imports.unmet(tool.needs); err != nil {
+		return err
+	}
+	warnings, err := imports.clashes()
+	if err != nil {
+		return err
+	}
+	if err := imports.passed(); err != nil {
+		return withSourceLine(err, src)
+	}
+	for _, w := range append(imports.unlisted("", tool.Requires), warnings...) {
+		tool.Warnings = append(tool.Warnings, r.sb.Secrets().Blank(w))
+	}
+	return nil
 }
 
 var syntaxErrorRE = regexp.MustCompile(`^line (\d+), column (\d+): `)

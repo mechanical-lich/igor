@@ -60,6 +60,14 @@ Built, and off by default: `"plugin_mode": "index"` keeps workspace plugins out 
 
 Ruled out for now: choosing the most relevant plugins per turn, or promoting recently used plugins to real tools. Both change the tool list between turns, which is the cache problem again.
 
+## Libraries, piece 1
+
+Done: libraries as things in their own right. A manifest beside the code, versions, `requires`, a check for names that clash, lines and a tool for the model, names of secrets passed to a library, and `-libraries`. Discord and Slack are a library each. See [Libraries](docs/libraries.md). Still open:
+
+- Whether a real model uses a library that fits, and writes a good manifest for one of its own. Not measured
+- For the installer: the lowest version of igor that a library needs, a licence and where it comes from. The manifest has no fields for them. Unknown fields draw a warning and no error, so they can be added. A plugin's `requires` can be read without running it only if it is written out in `manifest()`, and a plugin has no version
+- Showing the libraries on the screen. Today only `-libraries` lists them
+
 ## Model profiles
 
 Done: profiles in the config and `-profile`, `num_ctx` for Ollama, `write_plugins`, a profile for each chat with switching inside it, prompts that take the profile of their chat and keep it, changing a prompt's profile from the views or with `-set-profile`, the question before anything moves to another server, `approved_servers`, and pausing a schedule whose profile changed, with `"profile_changes"` in `tasks.auto_approve`. See [Model profiles](docs/model-profiles.md).

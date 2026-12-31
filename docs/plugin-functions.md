@@ -34,6 +34,12 @@ description: Files, HTTP, commands, dates, CSV and images from a plugin.
 | `mermaid_to_svg(text [, theme])` | SVG text; the theme is `default`, `dark`, `neutral`, `forest` or `base` |
 | `svg_to_png(svg [, scale])` | `{"data", "width", "height", "skipped"}`; pass `data` to `file_write` |
 
+The name of a secret or a command has to be written out in quotes. The one exception is in
+a [library](libraries.md#passing-the-name-of-a-secret), for an argument that its manifest
+marks as the name of a secret.
+
+A [library](libraries.md) can add functions of its own, which a plugin loads with `import`.
+
 Wherever a date is expected, a function accepts a date (`2026-12-24`), a date
 and time with or without a zone (`2026-12-24T19:36:03Z`, `2026-12-24 19:36`), or
 seconds since 1970. A time without a zone is read as local time. Units are

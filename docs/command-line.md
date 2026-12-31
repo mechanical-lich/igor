@@ -18,6 +18,7 @@ description: Every flag of igor and igor-server.
 | `bin/igor -task <id> -set-profile <name>` | Have a prompt run on another model profile from now on. |
 | `bin/igor -profiles` | List the model profiles in the config. |
 | `bin/igor -tools` | List the loaded tools and any plugins that failed to load. |
+| `bin/igor -libraries` | List the libraries in the workspace, with their versions, the plugins that use them and any problems. See [Libraries](libraries.md). |
 | `bin/igor -commands` | List the commands in the config, with their parameters and any warnings. See [Commands](commands.md). |
 | `bin/igor -resume` | Continue the most recent saved chat. |
 | `bin/igor -chats` | List saved chats with their ids. |

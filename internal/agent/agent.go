@@ -57,8 +57,8 @@ type Agent struct {
 	observer Observer
 	messages []llm.Message
 
-	// The system prompt is base, the sections added to it and, in index mode,
-	// the plugin index.
+	// The system prompt is base, the sections added to it, the libraries if there
+	// are any and, in index mode, the plugin index.
 	base     string
 	sections []string
 	index    pluginIndex
@@ -174,6 +174,7 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 	plugins.Reserve(RunPluginTool)
 	// In both modes, so that switching does not stop a plugin from loading.
 	plugins.Reserve(DescribePluginTool)
+	plugins.Reserve(DescribeLibraryTool)
 	base := systemPrompt(plugins, false, true)
 	a := &Agent{
 		meter:    newMeter(),
@@ -452,9 +453,14 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 		defs = append(defs, a.native[name].def)
 	}
 	if a.index.on {
-		return append(defs, indexedRunPluginDef, describePluginDef)
+		defs = append(defs, indexedRunPluginDef, describePluginDef)
+	} else {
+		defs = append(defs, runPluginDef)
 	}
-	return append(defs, runPluginDef)
+	if a.index.libraryText != "" {
+		defs = append(defs, describeLibraryDef)
+	}
+	return defs
 }
 
 // UnwrapRunPlugin turns a run_plugin call into the plugin name and JSON
@@ -529,6 +535,8 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 		result, err = tool.run(ctx, args)
 	} else if name == DescribePluginTool && a.index.on {
 		result, err = a.describePlugin(ctx, args)
+	} else if name == DescribeLibraryTool && a.knowsLibraries() {
+		result, err = a.describeLibrary(args)
 	} else {
 		callPlugin(name, args)
 	}
@@ -567,6 +575,7 @@ const (
 // ones that were just loaded, as text to append to a tool result.
 func (a *Agent) pluginReport() string {
 	var b strings.Builder
+	b.WriteString(a.libraryReport())
 
 	if errs := a.plugins.Errors(); len(errs) > 0 {
 		b.WriteString("\n\n" + LoadFailureHeader)

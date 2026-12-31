@@ -318,6 +318,7 @@ func TestAPluginBeingChangedIsNotRun(t *testing.T) {
 		"plugin broken for good": {"plugins/tick.bas", importing, "function manifest(", "", "its plugin was being changed"},
 		"import left changed":    {"plugins/lib/helper.bas", helper, helper + changed, "", "plugins/lib/helper.bas, which its plugin imports, was being changed"},
 		"import put back":        {"plugins/lib/helper.bas", helper, helper + changed, helper, "plugins/lib/helper.bas, which its plugin imports, was being changed"},
+		"manifest added":         {"plugins/lib/helper.json", "", "{}", "", "plugins/lib/helper.json, which its plugin imports, was being changed"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := newRig(t, nil)

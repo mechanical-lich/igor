@@ -366,16 +366,29 @@ func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *revi
 
 	type target struct {
 		plugin.Script
-		sum string // of what is there now
+		sum    string // of what is there now
+		remove bool
 	}
 	var targets []target
 	var lines, libs []string
+	removes := false
 	for _, s := range approved.Scripts {
 		sum := review.SumOf(sb, s.Path)
+		if manifest, ok := plugin.ManifestOf(s.Path); ok {
+			// One that was added since is a part of what the plugin is made of now.
+			_, had := approved.Text(manifest)
+			if now := review.SumOf(sb, manifest); !had && now != tasks.Deleted {
+				targets = append(targets, target{plugin.Script{Path: manifest}, now, true})
+				lines, removes = append(lines, "  delete     "+tasks.OneLine(manifest, 200)+", which was not there then"), true
+				if sum == plugin.Sum(s.Text) { // otherwise it is added below
+					libs = append(libs, tasks.OneLine(s.Path, 200))
+				}
+			}
+		}
 		if sum == plugin.Sum(s.Text) {
 			continue
 		}
-		targets = append(targets, target{s, sum})
+		targets = append(targets, target{s, sum, false})
 		shown := tasks.OneLine(s.Path, 200)
 		if sum == tasks.Deleted {
 			lines = append(lines, "  create     "+shown+", which does not exist now")
@@ -415,7 +428,11 @@ func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *revi
 	}
 
 	text := fmt.Sprintf("igor will put back the version of %s that you approved. In the workspace it will:\n%s\n\n", sch.Plugin, strings.Join(lines, "\n"))
-	text += "What the files it overwrites hold now will be lost. igor keeps no copy of that."
+	if removes {
+		text += "What the files it overwrites or deletes hold now will be lost. igor keeps no copy of that."
+	} else {
+		text += "What the files it overwrites hold now will be lost. igor keeps no copy of that."
+	}
 	if len(libs) > 0 {
 		text += " Every other plugin that imports " + strings.Join(libs, " or ") + " will get the old version of it too."
 	}
@@ -441,7 +458,11 @@ func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *revi
 	var done []string
 	for i := len(targets) - 1; i >= 0; i-- {
 		to := targets[i]
-		if err := sb.WriteFile(to.Path, to.Text); err != nil {
+		put := func() error { return sb.WriteFile(to.Path, to.Text) }
+		if to.remove {
+			put = func() error { return sb.RemoveFile(to.Path) }
+		}
+		if err := put(); err != nil {
 			so := "Nothing was overwritten."
 			if len(done) > 0 {
 				so = "Already put back: " + strings.Join(done, ", ") + "."

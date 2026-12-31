@@ -457,26 +457,26 @@ func TestExamplesInTheDocs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	codes := map[string]string{}
-	for _, block := range strings.Split(string(page), "```basic\n")[1:] {
-		code, _, _ := strings.Cut(block, "```")
-		for _, name := range []string{"discord", "slack"} {
-			if strings.Contains(code, `"name": "`+name+`_notify"`) {
-				codes[name] = code
-			}
-		}
+	// Every file of an example is a block after a line with its path.
+	files := map[string]string{}
+	for _, part := range strings.Split(string(page), "\n`workspace/plugins/")[1:] {
+		path, rest, _ := strings.Cut(part, "`:\n\n```")
+		_, code, _ := strings.Cut(rest, "\n")
+		files[path], _, _ = strings.Cut(code, "```")
 	}
-	if len(codes) != 2 {
-		t.Fatalf("%d examples", len(codes))
+	if len(files) != 6 {
+		t.Fatalf("%d files in the examples", len(files))
 	}
-	for name, code := range codes {
+	for _, name := range []string{"discord", "slack"} {
 		r, srv := notifyRig(t, func(cfg *config.Config) {
 			cfg.Tasks.Notify = name + "_notify"
 			cfg.Tasks.AutoApprove = []config.Change{config.SecretUse} // refused if the check finds anything
 		})
 		srv.status = 200
 		os.WriteFile(r.cfg.SecretsPath(), []byte(`{"`+name+`_alerts": {"value": "`+srv.URL+`/hooks/abcdefgh12345678xyz", "address": true}}`), 0o600)
-		r.write("plugins/"+name+"_notify.bas", code)
+		for _, file := range []string{"lib/" + name + ".bas", "lib/" + name + ".json", name + "_notify.bas"} {
+			r.write("plugins/"+file, files[file])
+		}
 		r.listen("1 < 2 & <!channel>", strings.Repeat("😀", 7000))
 		r.enqueue(tasks.Work{Kind: tasks.KindPrompt, Title: "Job", Prompt: "x"})
 		r.settle()
