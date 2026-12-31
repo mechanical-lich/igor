@@ -85,9 +85,12 @@ func run() error {
 		extra, _ := json.Marshal(cfg.Model.ExtraBody)
 		fmt.Fprintf(os.Stderr, "Extra request fields: %s\n", extra)
 	}
-	thinking := llm.ThinkingWarning(context.Background(), cfg)
+	thinking, err := llm.ThinkingWarning(context.Background(), cfg)
 	if thinking != "" {
 		fmt.Fprintln(os.Stderr, "Warning:", thinking)
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "Could not check the reasoning effort:", safetext.Clean(err.Error()))
 	}
 	if hidden := append(slices.Clone(cfg.DisabledTools), splitList(*without)...); len(hidden) > 0 {
 		fmt.Fprintf(os.Stderr, "Hidden built-in tools: %s\n", strings.Join(hidden, ", "))

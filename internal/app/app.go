@@ -103,7 +103,7 @@ func (a *App) Warnings() []string {
 
 // CheckThinking finds out in the background whether the model in cfg accepts its
 // reasoning_effort. The channel gets a warning if it does not, and is closed when
-// that is known or the server has taken too long. Each profile is asked about
+// that is known or cannot be found out. Each profile is asked about
 // once: after that the channel is closed without a warning.
 func (a *App) CheckThinking(cfg config.Config) <-chan string {
 	found := make(chan string, 1)
@@ -119,7 +119,7 @@ func (a *App) CheckThinking(cfg config.Config) <-chan string {
 	a.checked[cfg.Profile] = true
 	go func() {
 		defer close(found)
-		if warning := llm.ThinkingWarning(context.Background(), cfg); warning != "" {
+		if warning, _ := llm.ThinkingWarning(context.Background(), cfg); warning != "" {
 			found <- warning
 		}
 	}()

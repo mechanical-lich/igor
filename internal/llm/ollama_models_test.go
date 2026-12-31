@@ -152,6 +152,7 @@ func TestUnloadOnAnotherServer(t *testing.T) {
 }
 
 const (
+	both   = "both"
 	native = config.APIOllama
 	compat = config.APIOpenAI
 )
@@ -172,40 +173,46 @@ func TestThinkingWarning(t *testing.T) {
 		show, effort string
 		// What has to be in the warning on each API; nil for no warning.
 		native, compat []string
+		unclear        string // the API on which igor should say that it cannot tell
 	}{
-		{levels, "", nil, nil},
-		{levels, "low", nil, nil},
-		{levels, "none", nil, nil},
+		{levels, "", nil, nil, ""},
+		{levels, "low", nil, nil, ""},
+		{levels, "none", nil, nil, ""},
 		{levels, "high",
 			[]string{`accepts "low", "medium", "xhigh", and "none" for no thinking`, `igor sends think: "high"`, `default instead: "medium"`},
-			[]string{`igor sends reasoning_effort "high"`, `default instead: "medium"`}},
-		{onOff, "none", nil, nil},
+			[]string{`igor sends reasoning_effort "high"`, `default instead: "medium"`}, ""},
+		{onOff, "none", nil, nil, ""},
 		{onOff, "low",
 			[]string{"has no levels", `"none" turns its thinking off`, `sends think: "low"`, "default instead: thinking on"},
-			[]string{"has no levels", `sends reasoning_effort "low"`, "takes that as thinking on"}},
-		{noOff, "high", nil, nil},
+			[]string{"has no levels", `sends reasoning_effort "low"`, "takes that as thinking on"}, ""},
+		{noOff, "high", nil, nil, ""},
 		{noOff, "none",
 			[]string{`accepts "low", "medium", "high", and its thinking cannot be turned off`, "sends think: false", `takes that as "low"`},
-			[]string{`sends reasoning_effort "none"`, `takes that as "low"`}},
-		{noOff, "max", []string{`takes that as "high"`}, []string{`takes that as "high"`}},
-		{noOff, "minimal", []string{"refuses the request"}, []string{`takes that as "low"`}},
-		{alwaysOn, "none", []string{"always on", "takes that as thinking on"}, []string{"always on", "takes that as thinking on"}},
-		{never, "none", nil, nil},
-		{never, "low", []string{"does not think", "Leave reasoning_effort out"}, []string{"does not think"}},
-		{old, "none", nil, nil},
-		{old, "low", []string{"does not think"}, []string{"does not think"}},
-		{oldThink, "low", nil, nil},
-		{imitator, "low", nil, nil},
-		{`{"thinking":{"values":[1,2],"default":1}}`, "low", nil, nil},
-		{`{"thinking":{"values":["high"],"default":"gone"}}`, "low", nil, nil},
-		{`{"error":"Unexpected endpoint"}`, "low", nil, nil},
-		{`<html>`, "low", nil, nil},
+			[]string{`sends reasoning_effort "none"`, `takes that as "low"`}, ""},
+		{noOff, "max", []string{`takes that as "high"`}, []string{`takes that as "high"`}, ""},
+		{noOff, "minimal", []string{"refuses the request"}, []string{`takes that as "low"`}, ""},
+		{alwaysOn, "none", []string{"always on", "takes that as thinking on"}, []string{"always on", "takes that as thinking on"}, ""},
+		{never, "none", nil, nil, ""},
+		{never, "low", []string{"does not think", "Leave reasoning_effort out"}, []string{"does not think"}, ""},
+		{old, "none", nil, nil, ""},
+		{old, "low", []string{"does not think"}, []string{"does not think"}, ""},
+		{oldThink, "low", nil, nil, both},
+		{imitator, "low", nil, nil, native},
+		{`{"thinking":{"values":[1,2],"default":1}}`, "low", nil, nil, both},
+		{`{"thinking":{"values":["high"],"default":"gone"}}`, "low", nil, nil, both},
+		{`{"error":"Unexpected endpoint"}`, "low", nil, nil, native},
+		{`<html>`, "low", nil, nil, native},
+		{`{"thinking":["low"]}`, "low", nil, nil, both}, // a form igor does not know
 	} {
 		f.show = c.show
 		onBoth(t, f.URL, func(t *testing.T, m config.Model) {
 			f.requests = nil
 			m.ReasoningEffort = c.effort
-			got := ThinkingWarning(context.Background(), config.Config{Profile: "p", Model: m})
+			got, err := ThinkingWarning(context.Background(), config.Config{Profile: "p", Model: m})
+			// On the other API these answers show that it is not Ollama.
+			if unclear := c.unclear == both || c.unclear == m.API; (err != nil) != unclear {
+				t.Errorf("%s with %q: error %v", c.show, c.effort, err)
+			}
 			want := c.native
 			if m.API == compat {
 				want = c.compat
@@ -237,12 +244,12 @@ func TestThinkingWarningSaysWhatIsSent(t *testing.T) {
 		m := config.Model{Name: "m", BaseURL: f.URL + "/v1", ReasoningEffort: effort}
 		m.API = native
 		think, _ := json.Marshal(FromConfig(m, "").(*Ollama).request(nil, nil).Think)
-		if got := ThinkingWarning(context.Background(), config.Config{Model: m}); !strings.Contains(got, "igor sends think: "+string(think)+",") {
+		if got, _ := ThinkingWarning(context.Background(), config.Config{Model: m}); !strings.Contains(got, "igor sends think: "+string(think)+",") {
 			t.Errorf("sent think %s, but: %s", think, got)
 		}
 		m.API = compat
 		sent := FromConfig(m, "").(*OpenAI).request(nil, nil).ReasoningEffort
-		if got := ThinkingWarning(context.Background(), config.Config{Model: m}); !strings.Contains(got, fmt.Sprintf("igor sends reasoning_effort %q,", sent)) {
+		if got, _ := ThinkingWarning(context.Background(), config.Config{Model: m}); !strings.Contains(got, fmt.Sprintf("igor sends reasoning_effort %q,", sent)) {
 			t.Errorf("sent reasoning_effort %q, but: %s", sent, got)
 		}
 	}
@@ -261,7 +268,7 @@ func TestThinkingWarningWithoutAnAnswer(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 			defer cancel()
 			began := time.Now()
-			if got := ThinkingWarning(ctx, config.Config{Model: m}); got != "" || time.Since(began) > 2*time.Second {
+			if got, err := ThinkingWarning(ctx, config.Config{Model: m}); got != "" || err == nil || time.Since(began) > 2*time.Second {
 				t.Errorf("%q after %v", got, time.Since(began))
 			}
 		})
@@ -275,8 +282,40 @@ func TestThinkingWarningWithoutAnAnswer(t *testing.T) {
 		{API: compat, BaseURL: f.URL + "/v1", ExtraBody: map[string]json.RawMessage{"reasoning": json.RawMessage(`{"effort":"high"}`)}},
 	} {
 		m.ReasoningEffort = "low"
-		if got := ThinkingWarning(context.Background(), config.Config{Model: m}); got != "" || len(f.requests) != 0 {
+		if got, err := ThinkingWarning(context.Background(), config.Config{Model: m}); got != "" || err != nil || len(f.requests) != 0 {
 			t.Errorf("%+v: %q, requests %q", m, got, f.requests)
 		}
+	}
+}
+
+// The answers of a real server, Ollama 0.40.26, about its models.
+func TestThinkingWarningWithRealAnswers(t *testing.T) {
+	const (
+		gemma4    = `{"capabilities": ["completion", "vision", "audio", "tools", "thinking"], "thinking": {"values": [false, true], "default": true}}`
+		gemma4big = `{"capabilities": ["completion", "vision", "tools", "thinking"], "thinking": {"values": [false, true], "default": true}}`
+		qwen4     = `{"capabilities": ["completion", "vision", "tools", "thinking"], "thinking": {"values": [false, "off", "low", "high", "xhigh"], "default": "high"}}`
+		muse      = `{"capabilities": ["completion", "vision", "tools", "thinking"], "thinking": {"values": ["low", "medium", "high", "xhigh"], "default": "xhigh"}}`
+	)
+	f := newFakeOllama(t)
+	for _, c := range []struct{ show, effort, want string }{
+		{gemma4, "low", "has no levels"},
+		{gemma4, "none", ""},
+		{gemma4big, "none", ""},
+		{gemma4big, "low", "has no levels"},
+		{qwen4, "low", ""},
+		{qwen4, "off", ""},
+		{qwen4, "none", ""},
+		{qwen4, "medium", `default instead: "high"`},
+		{muse, "low", ""},
+		{muse, "none", `takes that as "low"`},
+	} {
+		f.show = c.show
+		onBoth(t, f.URL, func(t *testing.T, m config.Model) {
+			m.ReasoningEffort = c.effort
+			got, err := ThinkingWarning(context.Background(), config.Config{Model: m})
+			if err != nil || (got == "") != (c.want == "") || !strings.Contains(got, c.want) && !(m.API == compat && strings.Contains(got, "thinking on")) {
+				t.Errorf("%s with %q: %q, %v", c.show, c.effort, got, err)
+			}
+		})
 	}
 }

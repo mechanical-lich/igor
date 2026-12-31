@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -13,55 +14,74 @@ import (
 	"github.com/mechanical-lich/igor/internal/config"
 )
 
-// thinkingLimit is how long the server may take to say what a model accepts.
-const thinkingLimit = 3 * time.Second
+// thinkingLimit is how long the server may take to say what a model accepts. It
+// is long because looking up a name ending in .local can take five seconds by
+// itself, and reading about a large model from a disk takes time too.
+const thinkingLimit = 10 * time.Second
 
 // ThinkingWarning says what is wrong with the reasoning_effort of the profile in
-// use, or "" if nothing is, or nothing is known. It asks the server, with one
-// request and only if a reasoning_effort is set, so it can take up to
-// thinkingLimit. The model is not loaded for it.
+// use, or "" if nothing is. The error says why igor could not find out; there is
+// none if there was nothing to find out. It asks the server, with one request and
+// only if a reasoning_effort is set, so it can take up to thinkingLimit. The
+// model is not loaded for it.
 //
-// Only Ollama says what a model accepts. Any other server fails to answer the
-// question, which is the same as not knowing.
-func ThinkingWarning(ctx context.Context, cfg config.Config) string {
+// Only Ollama says what a model accepts. On any other server there is nothing
+// to find out.
+func ThinkingWarning(ctx context.Context, cfg config.Config) (string, error) {
 	m := cfg.Model
 	if m.ReasoningEffort == "" {
-		return ""
+		return "", nil
 	}
 	if m.API != config.APIOllama {
 		if !strings.HasSuffix(strings.TrimRight(m.BaseURL, "/"), "/v1") {
-			return "" // Ollama's address does
+			return "", nil // Ollama's address does
 		}
 		if _, other := m.ExtraBody["reasoning"]; other {
-			return "" // Ollama goes by the effort in there
+			return "", nil // Ollama goes by the effort in there
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, thinkingLimit)
 	defer cancel()
 	data, resp, err := post(ctx, nil, ollamaRoot(m.BaseURL)+"/api/show", os.Getenv(m.APIKeyEnv), map[string]string{"model": m.Name})
-	if err != nil || !succeeded(resp.StatusCode) {
-		return ""
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "", errors.New("the server took too long to say what the model accepts")
+	}
+	if err != nil {
+		return "", err
+	}
+	// Whether this is Ollama is certain with its own API. Otherwise the answer
+	// shows it: these are fields that servers imitating it leave out.
+	var fields map[string]json.RawMessage
+	notObject := json.Unmarshal(data, &fields)
+	if m.API != config.APIOllama && (!succeeded(resp.StatusCode) || fields["thinking"] == nil && fields["modified_at"] == nil) {
+		return "", nil
+	}
+	if !succeeded(resp.StatusCode) {
+		return "", statusError(resp.StatusCode, strings.TrimSpace(string(data)))
+	}
+	if notObject != nil {
+		return "", fmt.Errorf("igor does not understand the server's answer to /api/show: %w", notObject)
 	}
 	var shown shownModel
-	if json.Unmarshal(data, &shown) != nil {
-		return ""
+	if err := json.Unmarshal(data, &shown); err != nil {
+		return "", fmt.Errorf("igor does not understand the server's answer to /api/show: %w", err)
 	}
-	problem := shown.problem(m.API, m.ReasoningEffort)
+	problem, err := shown.problem(m.API, m.ReasoningEffort)
 	if problem == "" {
-		return ""
+		return "", err
 	}
 	which := ""
 	if cfg.Profile != "" {
 		which = "profile " + cfg.Profile + ": "
 	}
-	return fmt.Sprintf("%sreasoning_effort %q does not suit the model %q. %s", which, m.ReasoningEffort, m.Name, problem)
+	return fmt.Sprintf("%sreasoning_effort %q does not suit the model %q. %s", which, m.ReasoningEffort, m.Name, problem), nil
 }
 
-// ThinkingWarnings calls found with the warning for each profile that has one,
-// or for the only model if there are no profiles. The servers are asked at the
+// ThinkingWarnings calls found with what ThinkingWarning returns for each
+// profile, if that is anything, or for the only model if there are no profiles. The servers are asked at the
 // same time, found is called for one profile at a time, and all is done when it
 // returns.
-func ThinkingWarnings(ctx context.Context, cfg config.Config, found func(profile, warning string)) {
+func ThinkingWarnings(ctx context.Context, cfg config.Config, found func(profile, warning string, err error)) {
 	all := []config.Config{cfg}
 	if names := cfg.ProfileNames(); len(names) > 0 {
 		all = nil
@@ -77,10 +97,10 @@ func ThinkingWarnings(ctx context.Context, cfg config.Config, found func(profile
 		asking.Add(1)
 		go func() {
 			defer asking.Done()
-			if warning := ThinkingWarning(ctx, cfg); warning != "" {
+			if warning, err := ThinkingWarning(ctx, cfg); warning != "" || err != nil {
 				one.Lock()
 				defer one.Unlock()
-				found(cfg.Profile, warning)
+				found(cfg.Profile, warning, err)
 			}
 		}()
 	}
@@ -111,12 +131,19 @@ const doesNotThink = "It does not think, so Ollama either ignores the setting or
 // problem says what the model accepts and what becomes of effort, if that is not
 // what it says. How Ollama treats each value is in its ResolveThinking and, for
 // the OpenAI-compatible API, ThinkingFromReasoningEffort.
-func (s *shownModel) problem(api, effort string) string {
-	if s.Thinking == nil || !s.valid() {
+func (s *shownModel) problem(api, effort string) (string, error) {
+	if s.Thinking != nil && !s.valid() {
+		raw, _ := json.Marshal(s.Thinking)
+		return "", fmt.Errorf("igor does not understand what the server says about thinking: %.300s", raw)
+	}
+	if s.Thinking == nil {
 		if effort != "none" && s.ModifiedAt != "" && len(s.Capabilities) > 0 && !slices.Contains(s.Capabilities, "thinking") {
-			return doesNotThink
+			return doesNotThink, nil
 		}
-		return ""
+		if effort == "none" && !slices.Contains(s.Capabilities, "thinking") {
+			return "", nil
+		}
+		return "", errors.New("the server does not say which values the model accepts; Ollama can since version 0.35.0, for most models")
 	}
 	values := s.Thinking.Values
 	var levels []string
@@ -128,9 +155,9 @@ func (s *shownModel) problem(api, effort string) string {
 	canStop, canStart := slices.Contains(values, any(false)), slices.Contains(values, any(true))
 	switch {
 	case effort == "none" && canStop, effort != "none" && slices.Contains(values, any(effort)):
-		return ""
+		return "", nil
 	case !canStart && len(levels) == 0:
-		return doesNotThink
+		return doesNotThink, nil
 	}
 
 	// What igor sends; see the request methods of the two clients.
@@ -177,7 +204,7 @@ func (s *shownModel) problem(api, effort string) string {
 	default:
 		becomes = "uses the model's default instead: " + thinkingName(s.Thinking.Default)
 	}
-	return fmt.Sprintf("%s igor sends %s, and Ollama %s.", accepts, sent, becomes)
+	return fmt.Sprintf("%s igor sends %s, and Ollama %s.", accepts, sent, becomes), nil
 }
 
 // valid reports whether the server described the controls in a way that igor

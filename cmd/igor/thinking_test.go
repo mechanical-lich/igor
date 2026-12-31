@@ -13,7 +13,7 @@ import (
 
 func TestThinkingWarnings(t *testing.T) {
 	var mu sync.Mutex
-	shows, hang := 0, false
+	shows, hang, broken := 0, false, false
 	release := make(chan struct{})
 	ollama := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/show" {
@@ -22,10 +22,14 @@ func TestThinkingWarnings(t *testing.T) {
 		}
 		mu.Lock()
 		shows++
-		wait := hang
+		wait, fail := hang, broken
 		mu.Unlock()
 		if wait {
 			<-release
+		}
+		if fail {
+			http.Error(w, "out of order", 500)
+			return
 		}
 		io.WriteString(w, `{"thinking":{"values":[false,true],"default":true}}`)
 	}))
@@ -53,6 +57,18 @@ func TestThinkingWarnings(t *testing.T) {
 	if n := asked(); n != 3 || strings.Count(stdout, `    warning: reasoning_effort "`) != 2 {
 		t.Errorf("-profiles made %d requests:\n%s", n, stdout)
 	}
+
+	// Not knowing is not the same as all being well.
+	mu.Lock()
+	broken = true
+	mu.Unlock()
+	stdout, _, _ = c.run("", "-profiles")
+	if asked(); strings.Count(stdout, "    could not check reasoning_effort: ") != 3 || !strings.Contains(stdout, "out of order") {
+		t.Errorf("-profiles with a server that fails:\n%s", stdout)
+	}
+	mu.Lock()
+	broken = false
+	mu.Unlock()
 
 	// Going back to a profile does not ask or warn again.
 	_, stderr, _ := c.run("hi\n/profile worse\n/profile bad\nhi\n", "-plain")

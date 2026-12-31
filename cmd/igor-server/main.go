@@ -93,7 +93,11 @@ func run() error {
 	defer stop()
 	// Beside the work, which must not wait for a model server. A prompt task can
 	// be on any profile, so all of them count.
-	go llm.ThinkingWarnings(ctx, cfg, func(_, warning string) { say("warning: " + warning) })
+	go llm.ThinkingWarnings(ctx, cfg, func(_, warning string, _ error) {
+		if warning != "" {
+			say("warning: " + warning)
+		}
+	})
 	told := make(chan struct{})
 	go func() {
 		defer close(told)

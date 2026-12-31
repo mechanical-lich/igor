@@ -75,12 +75,14 @@ Ollama does not say so when it is given a value the model does not have. It uses
 default. So igor asks Ollama what the model accepts and warns you, with what the model does
 accept, what igor sends and what Ollama makes of it. You see the warning when a chat starts
 or changes to the profile, when `igor-server` starts, in the output of `igor-eval` and in
-`bin/igor -profiles`. The last two wait for the answer, for up to 3 seconds. A chat does not
+`bin/igor -profiles`. The last two wait for the answer, for up to 10 seconds, and say so if they could not find
+out what the model accepts. A chat does not
 wait, so with `-plain` a late warning comes before a later prompt, and with `-p` it can be
 missing.
 
-There is no warning if the server does not answer or is not Ollama, if `reasoning_effort` is
-empty, or if Ollama does not know which levels the model has. It can say since version 0.35.0.
+There is nothing to check if the server is not Ollama or `reasoning_effort` is empty. Ollama
+can say what a model accepts since version 0.35.0, but does not know it of every model. If a
+chat shows no warning, `bin/igor -profiles` tells you whether that is because all is well.
 To see its answer yourself, look for `thinking` in:
 
 ```bash
