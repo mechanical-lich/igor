@@ -107,9 +107,14 @@ func (a *App) SetTaskProfile(ctx context.Context, id, name string) (string, erro
 		}
 	}
 	if !a.cfg.MayMove(from, to.BaseURL) {
-		text := fmt.Sprintf("This moves a prompt to another model server:\n  Prompt:  %s\n  From:    %s\n  To:      %s, profile %s\n\n"+
-			"The prompt and your notes are sent there, and whatever it reads while it runs, such as files in the workspace. That happens with nobody watching.",
-			tasks.OneLine(work.Name(), 100), shownServer(from), to.BaseURL, to.Describe())
+		what, label := "a prompt", "Prompt:"
+		sent := "The prompt and your notes are sent there, and whatever it reads while it runs, such as files in the workspace."
+		if work.Summarized() {
+			what, label = "the summaries of a scheduled plugin", "Job:   "
+			sent = "What the plugin returns is sent there, with the instruction for the summary and the previous summary."
+		}
+		text := fmt.Sprintf("This moves %s to another model server:\n  %s  %s\n  From:    %s\n  To:      %s, profile %s\n\n%s That happens with nobody watching.",
+			what, label, tasks.OneLine(work.Name(), 100), shownServer(from), to.BaseURL, to.Describe(), sent)
 		if err := a.askServer(ctx, text); err != nil {
 			return "", fmt.Errorf("the profile was not changed: %w", err)
 		}

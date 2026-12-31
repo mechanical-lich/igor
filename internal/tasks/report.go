@@ -31,6 +31,8 @@ func (s *Store) Listing() string {
 			last := string(sch.LastStatus)
 			if last == "" {
 				last = "-"
+			} else if sch.LastQuiet {
+				last += ", nothing to report"
 			}
 			fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%d\t%s\t%s\n", sch.ID, sch.kindText(), sch.InWords(), next, sch.Runs, last, OneLine(sch.Name(), 60))
 		}
@@ -39,8 +41,8 @@ func (s *Store) Listing() string {
 			if sch.Paused {
 				fmt.Fprintf(&b, "  %s is paused: %s\n", sch.ID, OneLine(sch.PausedReason, 600))
 			}
-			if sch.Accepted != nil {
-				fmt.Fprintf(&b, "  %s: %s\n", sch.ID, OneLine(s.AcceptedText(sch.Accepted), 600))
+			for _, a := range sch.AllAccepted() {
+				fmt.Fprintf(&b, "  %s: %s\n", sch.ID, OneLine(s.AcceptedText(a), 600))
 			}
 		}
 	}
@@ -69,6 +71,12 @@ func (s *Store) Listing() string {
 		if outcome == "" {
 			outcome = t.Result
 		}
+		if t.Quiet {
+			outcome = "nothing to report"
+		}
+		if t.AtSummary() && !t.Status.Finished() {
+			outcome = t.stage()
+		}
 		width := 60
 		if t.Waiting() {
 			outcome = "to run " + s.DueText(t)
@@ -86,20 +94,35 @@ func (s *Store) Listing() string {
 	return b.String()
 }
 
+// stage says how far a task is that has collected something to summarize.
+func (t *Task) stage() string {
+	if t.Status == Running {
+		return "the plugin has run, and the model is writing the summary"
+	}
+	return "the plugin has run, and what it returned waits for the model to summarize it"
+}
+
 // Details describes one task or schedule in full, by id.
-func (s *Store) Details(id string) (string, error) {
+func (s *Store) Details(id string) (string, error) { return s.details(id, true) }
+
+// DetailsForModel is Details without what a plugin collected for a summary, only
+// how much that was. Such data can hold text written by outsiders, and the point
+// of a summary is that no model with tools has to read it.
+func (s *Store) DetailsForModel(id string) (string, error) { return s.details(id, false) }
+
+func (s *Store) details(id string, collected bool) (string, error) {
 	if strings.HasPrefix(id, "s-") {
 		sch, err := s.Schedule(id)
 		if err != nil {
 			return "", err
 		}
-		return s.scheduleDetails(sch), nil
+		return s.scheduleDetails(sch, collected), nil
 	}
 	t, err := s.Task(id)
 	if err != nil {
 		return "", err
 	}
-	return s.taskDetails(t, true), nil
+	return s.taskDetails(t, true, collected), nil
 }
 
 func line(b *strings.Builder, label, format string, args ...any) {
@@ -142,7 +165,10 @@ func (s *Store) NextRunText(sch *Schedule) string {
 // kindText is the kind for a list, with the profile if there is one.
 func (w *Work) kindText() string {
 	kind := OneLine(string(w.Kind), 10)
-	if w.Kind == KindPrompt && w.Profile != nil {
+	if w.Summarized() {
+		kind += " + summary"
+	}
+	if w.UsesModel() && w.Profile != nil {
 		kind += " (" + OneLine(w.Profile.Profile, 64) + ")"
 	}
 	return kind
@@ -157,15 +183,18 @@ func (w *Work) details(b *strings.Builder) {
 		line(b, "Arguments", "%s", w.ArgsText())
 	} else {
 		line(b, "Prompt", "%s", w.Prompt)
-		if w.Profile != nil {
-			line(b, "Profile", "%s", OneLine(w.Profile.Describe(), 300))
-		}
+	}
+	if w.Summarized() {
+		line(b, "Summarize", "%s", w.Summarize)
+	}
+	if w.UsesModel() && w.Profile != nil {
+		line(b, "Profile", "%s", OneLine(w.Profile.Describe(), 300))
 	}
 }
 
 // taskDetails describes a task. Under its schedule, what it was to do has been
-// said already.
-func (s *Store) taskDetails(t *Task, work bool) string {
+// said already. collected says whether to show what there was to summarize.
+func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	var b strings.Builder
 	line(&b, "Task", "%s", t.ID)
 	if work {
@@ -174,6 +203,10 @@ func (s *Store) taskDetails(t *Task, work bool) string {
 	status := string(t.Status)
 	if t.CancelRequested && t.Status == Running {
 		status += " (asked to stop)"
+	} else if t.AtSummary() && !t.Status.Finished() {
+		status += " (" + t.stage() + ")"
+	} else if t.Quiet {
+		status += ", with nothing to report"
 	}
 	line(&b, "Status", "%s", status)
 	if t.ScheduleID != "" {
@@ -201,8 +234,8 @@ func (s *Store) taskDetails(t *Task, work bool) string {
 		}
 		line(&b, "Finished", "%s%s", s.when(t.Finished), took)
 	}
-	if t.Accepted != nil {
-		line(&b, "Changed", "%s", s.AcceptedText(t.Accepted))
+	for _, a := range t.AllAccepted() {
+		line(&b, "Changed", "%s", s.AcceptedText(a))
 	}
 	if t.Log != "" {
 		line(&b, "Log", "%s", t.Log)
@@ -213,10 +246,19 @@ func (s *Store) taskDetails(t *Task, work bool) string {
 	if t.Result != "" {
 		fmt.Fprintf(&b, "Result:\n%s\n", t.Result)
 	}
+	if c := t.Collected; c != nil && collected {
+		given := ""
+		if c.Given > 0 {
+			given = fmt.Sprintf(" The model was given the first %d of these %d characters.", c.Given, len(c.Text))
+		}
+		fmt.Fprintf(&b, "\nWhat the plugin returned on %s:%s\n%s\n", s.when(c.At), given, c.Text)
+	} else if c != nil {
+		line(&b, "Collected", "%d characters, which are not shown to you because they can hold text from outsiders. The user can read them with: igor -task %s", len(c.Text), t.ID)
+	}
 	return b.String()
 }
 
-func (s *Store) scheduleDetails(sch *Schedule) string {
+func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	var b strings.Builder
 	line(&b, "Schedule", "%s", sch.ID)
 	sch.Work.details(&b)
@@ -226,8 +268,8 @@ func (s *Store) scheduleDetails(sch *Schedule) string {
 	} else {
 		line(&b, "Next run", "%s", s.NextRunText(sch))
 	}
-	if sch.Accepted != nil {
-		line(&b, "Changed", "%s", s.AcceptedText(sch.Accepted))
+	for _, a := range sch.AllAccepted() {
+		line(&b, "Changed", "%s", s.AcceptedText(a))
 	}
 	line(&b, "Created", "%s", s.when(sch.Created))
 	inARow := ""
@@ -245,7 +287,7 @@ func (s *Store) scheduleDetails(sch *Schedule) string {
 	}
 	t, err := s.Task(sch.LastTaskID)
 	if err == nil {
-		b.WriteString("\nMost recent run:\n" + s.taskDetails(t, false))
+		b.WriteString("\nMost recent run:\n" + s.taskDetails(t, false, collected))
 	} else {
 		line(&b, "Last run", "%s (task %s, whose record has been deleted)", sch.LastStatus, sch.LastTaskID)
 	}

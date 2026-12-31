@@ -29,11 +29,10 @@ Deliberately left for later:
 
 ## Open design questions
 
-- Decided: there are two kinds of task, a full agent run (a prompt, the model decides what to do) and a direct plugin call (no model). Recurring work should be a direct plugin call wherever a script can do it; a prompt can be scheduled for the rest. Still open: whether a third kind is wanted, a script that runs unattended and calls the model only for one step, such as wording a summary of the data it gathered.
-- Suggested for that third kind, "collect, then summarize", for jobs such as a daily summary of a server's logs. A plugin or a named command collects the data, the model is called once with it and the previous answer, and the server delivers the text.
-  - The model gets no tools in that step. Outsiders can put text in a log, for example a made-up user name in a failed SSH login, and with no tools there is nothing such text can set off. An instruction to ignore it is only a request. It is also quicker, and "what is new since yesterday" no longer depends on the model calling `previous_runs`
-  - Planted text can still make the summary wrong, so whether something is serious enough to notify about is better decided by the collecting script than by the model
-  - The model cannot look further into something odd. Jobs that need that stay ordinary scheduled prompts
+- Decided: there are three kinds of task, a full agent run (a prompt, the model decides what to do), a direct plugin call (no model), and a plugin whose output the model then summarizes, once and without tools. Recurring work should be a direct plugin call wherever a script can do it; a prompt can be scheduled for the rest.
+- ~~"Collect, then summarize"~~ done, for jobs such as a daily summary of a server's logs: `summarize` on a plugin schedule. See "Collecting, then summarizing" in the README for how it works, why the model gets no tools and what the limits are. Still open:
+  - Named commands (see above) as a second kind of collector, for data from outside the workspace
+  - Delivery outside the terminal (see above). The plugin's `"notify": false` now answers how a run says that it does not matter
 - Workspaces (one shared workspace for now): sharing needs locking so two tasks cannot overwrite each other; one per task needs a way to share results.
 - Where results go (today the task record and any files the task writes): a file, or a reply on the channel that triggered the task. The inbox tells the user that something finished, with one line of a background task's result and the first few lines of a schedule's latest output.
 - Permissions per trigger: messages from Discord or Slack are untrusted input. Decide which tools a triggered task may use, and whether it may write plugins or schedule further tasks.

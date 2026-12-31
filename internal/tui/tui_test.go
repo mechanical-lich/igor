@@ -1000,6 +1000,34 @@ func TestOutputInTheInboxAndSchedulesViews(t *testing.T) {
 	}
 }
 
+func TestSummariesInTheViews(t *testing.T) {
+	t.Parallel()
+	s := startWith(t, `"profile": "one", "model": {"base_url": "http://near:1"}, "profiles": {
+		"one": {"model": {"name": "m1"}}, "two": {"model": {"name": "m2"}}}`, func(s *screen) {
+		cfg := s.app.Config()
+		work := tasks.Work{Kind: tasks.KindPlugin, Title: "Disk report", Plugin: "greet", Summarize: "what changed", Profile: cfg.Target()}
+		sch, err := s.store.AddSchedule(work, tasks.Timing{Every: "1h"}, version(""), 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run, _ := s.store.Enqueue(work, sch.ID)
+		s.store.UpdateTask(run.ID, func(t *tasks.Task) error {
+			t.Collected = &tasks.Collected{At: s.store.Now(), Text: "disk 80%"}
+			return nil
+		})
+	})
+	s.open(viewTasks)
+	s.shows("> to sum up")
+	s.press("enter")
+	s.inOrder("Summarize: what changed", "Profile:   one", "waits for the model to summarize it", "What the plugin returned", "disk 80%")
+	s.press("esc")
+	s.open(viewSchedules)
+	s.shows("the model summarizes, profile one")
+	s.press("p", "down", "enter")
+	s.shows("now runs on the profile two")
+	s.shows("the model summarizes, profile two")
+}
+
 func TestOneOffsInTheViews(t *testing.T) {
 	t.Parallel()
 	day := time.Now().AddDate(0, 0, 30)

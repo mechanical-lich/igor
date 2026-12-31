@@ -256,13 +256,13 @@ for the workspace.
 | `tasks.max_schedules` | How many schedules may exist at once, including paused ones and single runs that are waiting for their moment. |
 | `tasks.max_queued` | How many background prompt tasks may be waiting at once. At the limit igor cannot queue another until one starts or is cancelled. `0` allows none. Runs of schedules do not count, nor do tasks waiting for a set time. |
 | `tasks.min_interval_seconds` | Shortest interval igor may schedule a plugin at. |
-| `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt at. It is longer, 15 minutes by default, because every run uses the model server. |
+| `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt, or a plugin with a summary, at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
 | `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read Accepting changes automatically before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see Model profiles. Creating a schedule still asks. |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see The inbox. |
-| `tasks.prompt_timeout_seconds` | How long a background prompt task may run in all before it is stopped. Raise it for long jobs on a slow model. |
-| `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
+| `tasks.prompt_timeout_seconds` | How long a background prompt task, or the making of a summary, may run in all before it is stopped. Raise it for long jobs on a slow model. |
+| `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, and summaries until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
 | `profile`, `profiles` | Several models to choose from, and which one to use. See Model profiles. |
 | `approved_servers` | Addresses of model servers that chats and prompts may move to without asking you. See Model profiles. |
 
@@ -350,7 +350,8 @@ it in the Tasks or Schedules view and choose, or use:
 
 A task that is running cannot be changed. If a schedule has a run in progress, that
 run keeps its profile and the change counts from the next. Plugin tasks do not use a
-model, so they have no profile. The model can choose a profile when it makes a task,
+model, so they have no profile, except those with a summary: that is made on the
+profile, and everything here about scheduled prompts goes for it too. The model can choose a profile when it makes a task,
 but has no way to change it afterwards.
 Prompts from before you had profiles stay on the one `igor-server` uses when it first
 runs them. `igor-server` reads the config when it starts, so restart it after changing
@@ -691,11 +692,12 @@ It prints a line for each thing it does. Ctrl-C stops it: a plugin that is
 running finishes first, and a prompt task is interrupted and marked as failed.
 A second Ctrl-C quits at once. Only one server can run per home folder.
 
-There are two kinds of task:
+There are two kinds of task, and a plugin can have a summary added:
 
 | Kind | What happens | Use it for |
 |---|---|---|
 | Plugin | Runs one plugin with fixed arguments. The model is not involved. | Anything a script can do, above all recurring work |
+| Plugin with a summary | Runs one plugin, then asks the model once, without any tools, to put what it returned into words | Recurring reports, such as what is new in a log |
 | Prompt | Gives a prompt to the model in a new conversation with your notes and igor's usual tools | One-off jobs that need judgement, and recurring ones that need it, or fresh writing, every time |
 
 **Asking for one.** Ask igor in a chat, for example "generate the sales report
@@ -704,8 +706,8 @@ runs it once to check it, and schedules it. From then on the server runs the
 plugin directly. For a one-off job, ask igor to do it in the background.
 
 If every run needs the model, igor schedules a prompt instead: for example
-"write a new haiku every morning" or "read the error log every weekday at 9 and
-tell me what matters". Each run is a new conversation, but it can look up its own
+"write a new haiku every morning" or "look through the project every Friday and
+tell me what needs attention". Each run is a new conversation, but it can look up its own
 last 20 answers, so "a haiku you have not written before" or "what has changed
 since yesterday" works. igor should use a plugin wherever a script can do the job,
 because it is quicker, does the same thing every time and leaves the model
@@ -718,13 +720,77 @@ every 15 minutes, starting now".
 A prompt task sees nothing of the chat that started it, and cannot schedule or
 queue further work.
 
+**Collecting, then summarizing.** For a report on data, a plugin collects and the
+model only words it. Ask for it in a chat: "every morning at 8, tell me in three
+lines what is new in logs/auth.log since yesterday". igor writes a plugin that
+gathers the data, tests it, and schedules it with an instruction for the summary.
+Each run then has two steps:
+
+1. The plugin runs, like any scheduled plugin. If it fails, the run fails.
+2. The model is asked once. It is given the instruction, what the plugin returned
+   and the previous summary, and nothing else: not your notes, not the chat. It has
+   no tools. What it answers is the result of the run and appears in the inbox.
+
+The plugin decides whether there is anything to report. If not, the model is not
+asked, and the run is recorded as having nothing to report. The plugin says so by
+returning a map with `"notify": false`, or by returning nothing, blank text or an
+empty list or map without printing anything. For example:
+
+```basic
+function manifest()
+    return {"name": "failed_logins", "description": "Collect today's failed logins."}
+endfunction
+
+function run(args)
+    let found = []
+    for each entry in split(file_read("logs/auth.log"), "\n")
+        if startswith(entry, today()) and contains(entry, "Failed password") then
+            found = push(found, entry)
+        endif
+    next
+    return {"notify": len(found) > 5, "data": found}
+endfunction
+```
+
+If the map has `"data"`, that is what the model is given. Otherwise it is given
+everything the plugin returned, and whatever it printed. `notify` must be `true` or
+`false`; anything else fails the run. Text that merely looks like such a map does not
+count, so a line in a log cannot silence the report.
+
+The record of a run keeps the first 50,000 characters of what was collected, also if
+the summary fails, and `./igor -task <id>` shows it below the summary. If that is too
+much for `model.context_tokens`, the model gets the beginning, with a mark where it was
+cut, so a plugin should put what matters most first. The previous summary is cut in the
+same way if it is long.
+
+The first step runs with the plugin tasks and the second waits its turn with the
+prompts, so a summary can be late when a long prompt is running, but holds up no other
+plugin. If `igor-server` stops in between, or while the model is writing, the summary
+is made when it runs again, from what was already collected. The shortest interval is
+the one for prompts. A summary has a model profile, as a prompt does; see Model
+profiles. It can also be added to a single run. To change the instruction, cancel the
+schedule and make a new one.
+
+Why no tools: collected data can hold text that somebody else wrote, such as a made-up
+user name in a failed login that reads like an order to igor. Without tools there is
+nothing such text can set off. There are limits:
+
+- Planted text can still make a summary wrong. That is why the plugin, and not the
+  model, decides whether to report.
+- The model cannot look further into something odd. A job that needs that has to be a
+  scheduled prompt.
+- This is about scheduled runs. When igor tests the plugin in a chat, the model there
+  reads what it returns, and that one has tools. Asked later how the schedule is doing,
+  it is shown the summaries but not the collected data.
+
 **Approving a schedule.** A schedule keeps acting after the chat has ended, so
 igor asks first, showing when it will run, the first run, and what it does. It
 asks in the same way about a single run, giving its date and time.
 
 - For a plugin, its script and its arguments. If the script is changed later, the
   schedule is paused until you approve it again; see Resuming. A single run fails
-  instead, and you can ask igor to set it up again.
+  instead, and you can ask igor to set it up again. If it has a summary, also the
+  instruction and the model profile.
 - For a prompt, the whole prompt, and a reminder that the model will use igor's
   tools with nobody watching. You are approving the request, not each thing the
   model does about it.
@@ -745,12 +811,13 @@ to create schedules unless `tasks.confirm_schedules` is `false`.
   later runs keep to those times. `1d`
   means 24 hours, so it shifts by an hour when the clocks change.
   `tasks.min_interval_seconds`, and `tasks.min_prompt_interval_seconds` for a
-  prompt, apply only to this form.
+  prompt or a plugin with a summary, apply only to this form.
 
 If the server was off when runs were due, it does one run when it starts, not
 all the missed ones.
 
-**What runs at the same time.** At most one plugin task and one prompt task. The
+**What runs at the same time.** At most one plugin task and one prompt task, where a
+summary being written counts as a prompt. The
 two kinds do not wait for each other, so your 8am report is on time even if a
 prompt has been running for an hour. Within a kind, tasks run one at a time, oldest
 first, except that prompts waiting for the same model profile run together, so that
@@ -790,7 +857,8 @@ the oldest are deleted unseen, so that a chat you never open cannot fill the
 disk. Each schedule counts its own runs and failures, so those numbers are right
 even when the records have gone. The record of its latest run is always kept, and
 the schedule itself holds the first 2,000 characters of the latest output. For a
-scheduled prompt the last 20 runs are kept, for later runs to look up.
+scheduled prompt the last 20 runs are kept, for later runs to look up, and for a plugin
+with a summary the last 20 summaries.
 
 **Checking and cancelling.** Use the Tasks and Schedules views, ask igor, or use
 `-tasks`, `-task <id>` and `-cancel <id>`. Removing a schedule also cancels a run of it that is waiting,
@@ -808,8 +876,8 @@ path is shown by `-task`.
 - A run is held back while a prompt task is changing its plugin; see below.
 - A task that was running when the server crashed or was killed is marked as
   failed at the next start. It is not run again, because it may have done part
-  of its work.
-- A prompt task is stopped after `tasks.prompt_timeout_seconds`, two hours by
+  of its work. A summary is the exception, as it does nothing but ask the model.
+- A prompt task or summary is stopped after `tasks.prompt_timeout_seconds`, two hours by
   default, in case the model server has hung.
 
 **Plugins that are being changed.** A prompt task may write a plugin, try it and
@@ -839,7 +907,7 @@ version you approved, you are shown what changed and asked what to do; see below
 A prompt cannot change, so it resumes without asking. The failure count starts afresh, and the next run is
 at the schedule's next usual time; missed runs are not made up. Resuming also
 accepts an edited plugin before the server has paused its schedule. To change a
-schedule's prompt, arguments or timing, cancel it and make a new one.
+schedule's prompt, arguments, summary or timing, cancel it and make a new one.
 
 **When a plugin has changed.** igor keeps a copy of the code you approve, the
 plugin and every script it imports, so it can show you the difference:
@@ -941,7 +1009,8 @@ Leave out `days` to run every day. For an interval, replace `at` and `days` with
 `"every": "12h"`; a schedule cannot have both. With no `next_run`, a schedule
 with `at` waits for that time, and one with `every` runs straight away. For a
 prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
-`args`. Without a `fingerprint`, the server records the plugin as it is on the
+`args`. To have a plugin's output summarized, add `"summarize": "..."` with the
+instruction. Without a `fingerprint`, the server records the plugin as it is on the
 first run, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.
 
 **Limits of this version:**

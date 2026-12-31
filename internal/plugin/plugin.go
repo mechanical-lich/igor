@@ -490,9 +490,19 @@ func quoteSource(msg, src string, lineNo, col int) string {
 // Call runs a tool with the JSON arguments the model supplied and returns
 // its result as text. Anything the plugin PRINTs comes before the return value.
 func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, error) {
+	printed, value, err := r.CallValue(ctx, name, argsJSON)
+	if err != nil {
+		return printed, err
+	}
+	return printed + toText(value), nil
+}
+
+// CallValue is Call with what the plugin printed apart from the value it
+// returned.
+func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printed string, value any, err error) {
 	tool := r.find(name)
 	if tool == nil {
-		return "", fmt.Errorf("no tool named %q", name)
+		return "", nil, fmt.Errorf("no tool named %q", name)
 	}
 
 	args := map[string]any{}
@@ -500,11 +510,11 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 		dec := json.NewDecoder(strings.NewReader(argsJSON))
 		dec.UseNumber()
 		if err := dec.Decode(&args); err != nil {
-			return "", fmt.Errorf("arguments are not a JSON object: %v", err)
+			return "", nil, fmt.Errorf("arguments are not a JSON object: %v", err)
 		}
 	}
 	if err := tool.checkRequired(args); err != nil {
-		return "", err
+		return "", nil, err
 	}
 
 	ctx, cancel := r.timeout(ctx)
@@ -513,8 +523,8 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 	defer func() { r.callCtx = context.Background() }()
 
 	tool.output.Reset()
-	result, err := tool.mb.CallContext(ctx, "run", normalize(args))
-	printed := tool.output.String()
+	value, err = tool.mb.CallContext(ctx, "run", normalize(args))
+	printed = tool.output.String()
 	tool.output.Reset()
 
 	if err != nil {
@@ -522,9 +532,9 @@ func (r *Registry) Call(ctx context.Context, name, argsJSON string) (string, err
 		if errors.As(err, &limit) && errors.Is(err, context.DeadlineExceeded) {
 			err = fmt.Errorf("tool timed out after %d seconds", r.limits.ToolTimeoutSeconds)
 		}
-		return printed, err
+		return printed, nil, err
 	}
-	return printed + toText(result), nil
+	return printed, value, nil
 }
 
 // checkRequired names every required argument that is missing. A null counts as

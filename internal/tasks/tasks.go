@@ -71,7 +71,11 @@ type Work struct {
 	Args   json.RawMessage `json:"args,omitempty"`
 	// For KindPrompt: what to ask the model.
 	Prompt string `json:"prompt,omitempty"`
-	// Profile is the model profile to use for that, and where it led when it was
+	// Summarize is, for KindPlugin, what to ask the model to say about the
+	// plugin's output. It gets that in a single request with no tools. Empty
+	// means the output is the result as it is.
+	Summarize string `json:"summarize,omitempty"`
+	// Profile is the model profile to use for either, and where it led when it was
 	// chosen. It is nil if the config had no profiles.
 	Profile *config.Target `json:"profile,omitempty"`
 }
@@ -92,6 +96,9 @@ func (w *Work) Validate() error {
 	case KindPrompt:
 		if strings.TrimSpace(w.Prompt) == "" {
 			return errors.New("a prompt task needs a prompt")
+		}
+		if strings.TrimSpace(w.Summarize) != "" {
+			return errors.New("only a plugin task can have a summary")
 		}
 	default:
 		return fmt.Errorf("unknown kind of task %q", w.Kind)
@@ -148,7 +155,11 @@ func OneLine(s string, max int) string {
 // Describe is a one-line summary of the work for lists and events.
 func (w *Work) Describe() string {
 	if w.Kind == KindPlugin {
-		return "run plugin " + w.Plugin + " with " + clip(w.ArgsText(), 120)
+		then := ""
+		if w.Summarized() {
+			then = ", then have the model summarize what it returns"
+		}
+		return "run plugin " + w.Plugin + " with " + clip(w.ArgsText(), 120) + then
 	}
 	return "ask the model: " + OneLine(w.Prompt, 120)
 }
@@ -175,7 +186,14 @@ type Task struct {
 	Started  time.Time `json:"started,omitzero"`
 	Finished time.Time `json:"finished,omitzero"`
 
-	// Result is the plugin's output or the model's final answer.
+	// Collected is what the plugin returned, if there is a summary to make of
+	// it. See AtSummary.
+	Collected *Collected `json:"collected,omitempty"`
+	// Quiet is set if the plugin said that there was nothing to report, so that
+	// no summary was made.
+	Quiet bool `json:"quiet,omitempty"`
+
+	// Result is the plugin's output or the model's final answer or summary.
 	Result string `json:"result,omitempty"`
 	Error  string `json:"error,omitempty"`
 	// Log is the session log of a prompt task, for seeing what the model did.
@@ -188,6 +206,9 @@ type Task struct {
 	Changes []Change `json:"changes,omitempty"`
 	// Accepted is set for a one-off that ran a changed plugin.
 	Accepted *Accepted `json:"accepted,omitempty"`
+	// AcceptedProfile is set for a one-off whose summary was made with a changed
+	// profile.
+	AcceptedProfile *Accepted `json:"accepted_profile,omitempty"`
 	// CancelRequested asks the server to stop a task that is running.
 	CancelRequested bool `json:"cancel_requested,omitempty"`
 }
@@ -210,6 +231,8 @@ type Schedule struct {
 	// Accepted is set while the schedule runs a version of its plugin that no
 	// person has approved.
 	Accepted *Accepted `json:"accepted,omitempty"`
+	// AcceptedProfile is the same for the profile of its summary. See Profiled.
+	AcceptedProfile *Accepted `json:"accepted_profile,omitempty"`
 
 	// Fingerprint is the plugin's source fingerprint when the schedule was
 	// made. If the plugin is edited later the schedule is paused, so a
@@ -223,7 +246,8 @@ type Schedule struct {
 	Failures   int       `json:"failures"` // failed runs in a row
 	LastTaskID string    `json:"last_task_id,omitempty"`
 	LastStatus Status    `json:"last_status,omitempty"`
-	LastRun    time.Time `json:"last_run,omitzero"` // when it ended
+	LastRun    time.Time `json:"last_run,omitzero"`    // when it ended
+	LastQuiet  bool      `json:"last_quiet,omitempty"` // see Task.Quiet
 	// LastOutput is from the latest run that succeeded. It can hold text from
 	// the web, so it must never go into the model's instructions.
 	LastOutput *Output `json:"last_output,omitempty"`
@@ -463,7 +487,7 @@ func (s *Store) Pending() int {
 }
 
 // HeldBack reports whether the task could have started but has to wait.
-func (t *Task) HeldBack() bool { return t.Status == Queued && t.Held != "" }
+func (t *Task) HeldBack() bool { return t.Status == Queued && t.Held != "" && !t.AtSummary() }
 
 // Late says how long after its time a task that was held back started, and why.
 // It is empty for any other.
@@ -480,7 +504,9 @@ func (t *Task) Late() string {
 
 // Waiting reports whether this is a one-off that was set for a moment and has
 // not started.
-func (t *Task) Waiting() bool { return t.Status == Queued && !t.NotBefore.IsZero() }
+func (t *Task) Waiting() bool {
+	return t.Status == Queued && !t.NotBefore.IsZero() && !t.AtSummary()
+}
 
 func (s *Store) roomFor(max int) error {
 	if n := s.Pending(); n >= max {
@@ -694,8 +720,8 @@ func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule
 	return sch, err
 }
 
-// SetProfile changes which model profile a prompt runs on: a schedule, or a task
-// that has not started. It returns what to tell the user besides. Whoever calls
+// SetProfile changes which model profile a prompt runs on, or a summary is made
+// with: a schedule, or a task that has not started with it. It returns what to tell the user besides. Whoever calls
 // it has asked them.
 func (s *Store) SetProfile(id string, target *config.Target) (note string, err error) {
 	if strings.HasPrefix(id, "s-") {
@@ -703,16 +729,18 @@ func (s *Store) SetProfile(id string, target *config.Target) (note string, err e
 			if err := sch.hasProfile(); err != nil {
 				return err
 			}
-			sch.Profile, sch.Accepted = target, nil
-			// A run that is waiting has not begun, so it is a later run.
+			sch.Profile = target
+			sch.SetProfiled(nil)
+			// A run that is waiting has not begun, so it is a later run. Nor has
+			// one used its profile yet whose plugin is still running.
 			for _, t := range s.Tasks() {
 				if t.ScheduleID != id {
 					continue
 				}
-				switch t.Status {
-				case Running:
+				switch {
+				case t.Status == Running && (!t.Summarized() || t.AtSummary()):
 					note = " The run in progress keeps the profile it started with; this takes effect from the next run."
-				case Queued:
+				case !t.Status.Finished():
 					t.Profile = target
 					if err := s.write(t.ID, t); err != nil {
 						return err
@@ -737,7 +765,7 @@ func (s *Store) SetProfile(id string, target *config.Target) (note string, err e
 }
 
 func (w *Work) hasProfile() error {
-	if w.Kind != KindPrompt {
+	if !w.UsesModel() {
 		return errors.New("this runs a plugin and does not use a model, so it has no profile")
 	}
 	return nil
@@ -851,7 +879,11 @@ func (s *Store) Cancel(id string) (string, error) {
 		switch t.Status {
 		case Queued:
 			t.Status, t.Finished = Cancelled, s.now()
-			return fmt.Sprintf("Cancelled task %s before it started.", id), s.write(id, t)
+			before := "it started"
+			if t.AtSummary() {
+				before = "its summary was made. Its plugin had already run"
+			}
+			return fmt.Sprintf("Cancelled task %s before %s.", id, before), s.write(id, t)
 		case Running:
 			t.CancelRequested = true
 			return fmt.Sprintf("Asked the server to stop task %s.", id), s.write(id, t)

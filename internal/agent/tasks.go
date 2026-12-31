@@ -99,15 +99,17 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 
 	a.AddTool("schedule_plugin",
 		"Run a plugin later: once, or again and again until it is cancelled. It runs without you, with the same arguments each time. "+
+			"With summarize, a model then words a report on what the plugin returned. "+
 			"Test the plugin with run_plugin first. Give exactly one of once, at and every.",
-		scheduleParams(map[string]any{
-			"plugin": map[string]any{"type": "string", "description": "The plugin's tool name"},
-			"args":   map[string]any{"type": "object", "description": "The arguments to pass on every run"},
-		}, "plugin"), t.schedulePlugin)
+		t.withSummaryProfile(scheduleParams(map[string]any{
+			"plugin":    map[string]any{"type": "string", "description": "The plugin's tool name"},
+			"args":      map[string]any{"type": "object", "description": "The arguments to pass on every run"},
+			"summarize": map[string]any{"type": "string", "description": `Only if the user wants the output put into words: what to say, such as "Say in three lines what changed in disk use since last time". The model gets this, the plugin's output and its previous summary, and no tools`},
+		}, "plugin")), t.schedulePlugin)
 
 	a.AddTool("schedule_prompt",
-		"Give a prompt to a new conversation with you later: once, or again and again until it is cancelled. Only for work that needs the model each time; "+
-			"if a script can do it, use schedule_plugin. Give exactly one of once, at and every.",
+		"Give a prompt to a new conversation with you later: once, or again and again until it is cancelled. Only for work where the model must decide what to look at, or write something fresh; "+
+			"if a script can do it or collect the data for it, use schedule_plugin. Give exactly one of once, at and every.",
 		t.withProfile(scheduleParams(map[string]any{
 			"prompt": map[string]any{"type": "string", "description": "Complete instructions for one run, which sees nothing of this conversation. If it should differ from or build on earlier runs, tell it to call previous_runs first"},
 		}, "prompt")), t.schedulePrompt)
@@ -139,7 +141,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			if err != nil {
 				return "", err
 			}
-			text, err := t.Store.Details(strings.TrimSpace(id))
+			text, err := t.Store.DetailsForModel(strings.TrimSpace(id))
 			if err != nil {
 				return "", hintID(err)
 			}
@@ -239,7 +241,7 @@ func serverState(running bool, limits config.Tasks, until string) string {
 	if running {
 		state := "igor-server is running."
 		if limits.ChatIdleSeconds > 0 {
-			state += fmt.Sprintf(" Prompts, scheduled or not, start only when no chat has been used for %s; scheduled plugins run regardless.",
+			state += fmt.Sprintf(" Prompts, scheduled or not, and summaries start only when no chat has been used for %s; scheduled plugins run regardless.",
 				time.Duration(limits.ChatIdleSeconds)*time.Second)
 		}
 		return state
@@ -249,9 +251,11 @@ func serverState(running bool, limits config.Tasks, until string) string {
 
 func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, error) {
 	var req struct {
-		Plugin string          `json:"plugin"`
-		Args   json.RawMessage `json:"args"`
-		Title  string          `json:"title"`
+		Plugin    string          `json:"plugin"`
+		Args      json.RawMessage `json:"args"`
+		Title     string          `json:"title"`
+		Summarize string          `json:"summarize"`
+		Profile   string          `json:"profile"`
 		timingArgs
 	}
 	if err := decodeArgs(raw, &req); err != nil {
@@ -260,7 +264,12 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 	if req.Plugin == "" {
 		return "", errors.New(`missing required argument "plugin"`)
 	}
-	p, err := t.plan(req.timingArgs, t.Limits.MinIntervalSeconds, "")
+	summarize := strings.TrimSpace(safetext.Clean(req.Summarize)) // as the user will see it
+	least, what := t.Limits.MinIntervalSeconds, ""
+	if summarize != "" {
+		least, what = max(least, t.Limits.MinPromptIntervalSeconds), " with a summary, which uses the model server each time"
+	}
+	p, err := t.plan(req.timingArgs, least, what)
 	if err != nil {
 		return "", err
 	}
@@ -280,7 +289,11 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		return "", fmt.Errorf("%w; put it in args", err)
 	}
 
-	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args}
+	work := tasks.Work{Kind: tasks.KindPlugin, Title: tasks.OneLine(req.Title, 80), Plugin: tool.Name, Args: args, Summarize: summarize}
+	moves, err := t.summaryProfile(ctx, &work, req.Profile)
+	if err != nil {
+		return "", err
+	}
 	return t.schedule(ctx, work, p, tool.Version(), func(when string) string {
 		intro := "igor wants to set up a recurring job:"
 		switch {
@@ -291,7 +304,7 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		case p.timing.Every != "":
 			intro = "igor wants to set up a recurring job, starting one interval from now:"
 		}
-		return pluginQuestion(intro, tool.Name, tool.File, &work, when, p.afterwards())
+		return pluginQuestion(intro, tool.Name, tool.File, &work, when+summaryLines(&work, moves), p.afterwards())
 	})
 }
 
@@ -464,6 +477,9 @@ func (t *taskTools) approveServer(ctx context.Context, work *tasks.Work, refused
 The prompt, your notes and whatever it reads, such as files in the workspace, are sent there.
 The whole prompt:
   | %s`, work.Title, work.Profile.BaseURL, tasks.OneLine(work.Profile.Describe(), 200), strings.ReplaceAll(work.Prompt, "\n", "\n  | "))
+	if work.Summarized() {
+		text = summaryServerQuestion(work)
+	}
 	approved, err := false, ErrNobodyToAsk
 	if t.Ask != nil {
 		var answer Answer
