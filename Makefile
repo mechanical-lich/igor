@@ -35,7 +35,7 @@ SUITE_TARGET   = $(SUITE_$(SUITE))
 # timings, and the go command already uses every core.
 .NOTPARALLEL:
 
-.PHONY: help run server build dist $(DIST_TARGETS) test vet fmt fmt-check check \
+.PHONY: help run server build dist $(DIST_TARGETS) test race vet fmt fmt-check check \
 	eval eval-writing eval-plugins eval-profiles clean
 
 help: ## List the targets
@@ -62,6 +62,9 @@ $(DIST_TARGETS): dist-%:
 
 test: ## Run the tests
 	go test ./...
+
+race: ## Run the tests with the race detector, which is slower
+	go test -race ./...
 
 vet: ## Run go vet
 	go vet ./...

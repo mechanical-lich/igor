@@ -28,12 +28,13 @@ OpenAI-compatible endpoint such as LM Studio or a hosted provider. The model
 needs to support tool calling.
 
 ```bash
-go build -o igor ./cmd/igor
-go build -o igor-server ./cmd/igor-server
+make build
 cp igor.example.json igor.json
 ```
 
-Edit `igor.json` to point at your model, then run `./igor`. `igor-server` is
+`make build` puts `igor`, `igor-server` and `igor-eval` in the `bin/` folder; without
+Make, `go build -o bin/ ./cmd/...` does the same. Edit `igor.json` to point at your
+model, then run `bin/igor`. `igor-server` is
 only needed for scheduled and background work; see Background tasks and
 schedules.
 
@@ -45,6 +46,7 @@ The `Makefile` has shortcuts for working on igor. `make` lists them all:
 | `make build` | Build igor, igor-server and igor-eval for this computer into `bin/` |
 | `make dist` | Build igor and igor-server for macOS and Linux into `dist/`, a folder for each platform. `make dist-linux-arm64` builds just one. |
 | `make check` | Check formatting, run `go vet` and run the tests |
+| `make race` | Run the tests with the race detector, which takes about three times as long. Worth doing after changing `igor-server` |
 | `make eval` | Measure reliability. See Measuring reliability. |
 | `make clean` | Remove `bin/` and `dist/` |
 
@@ -55,26 +57,26 @@ in `go.mod`, which points at a checkout of that repository beside this one.
 
 | Command | What it does |
 |---|---|
-| `./igor` | Open igor on a new chat, using the whole terminal. See The screen. |
-| `./igor -plain` | Chat line by line instead. Ctrl-C stops the current turn, Ctrl-D quits. |
-| `./igor -p "..."` | Run one prompt, print the answer and exit. |
-| `./igor -profile <name>` | Use another model profile. Works with the other flags. See Model profiles. |
-| `./igor -task <id> -set-profile <name>` | Have a prompt run on another model profile from now on. |
-| `./igor -profiles` | List the model profiles in the config. |
-| `./igor -tools` | List the loaded tools and any plugins that failed to load. |
-| `./igor -resume` | Continue the most recent saved chat. |
-| `./igor -chats` | List saved chats with their ids. |
-| `./igor -chat <id>` | Continue a specific saved chat. |
-| `./igor -delete-chat <id>` | Delete a saved chat and its session logs, without asking first. |
-| `./igor -tasks` | List schedules and recent background tasks. |
-| `./igor -task <id>` | Show one task or schedule in full, with its result or error. |
-| `./igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
-| `./igor -cancel <id>` | Cancel a task, or remove a schedule. |
-| `./igor -unpause <id>` | Resume a paused schedule. |
-| `./igor -approve <plugin>` | Look at a plugin that uses a secret, and decide whether it may. See Secrets. |
-| `./igor -plugin-log <plugin>` | Show what a plugin has logged. |
-| `./igor -thinking` | Show the model's thinking as well. Goes with any kind of chat and with `-p`. |
-| `./igor -config path` | Use a config file other than `./igor.json`. |
+| `bin/igor` | Open igor on a new chat, using the whole terminal. See The screen. |
+| `bin/igor -plain` | Chat line by line instead. Ctrl-C stops the current turn, Ctrl-D quits. |
+| `bin/igor -p "..."` | Run one prompt, print the answer and exit. |
+| `bin/igor -profile <name>` | Use another model profile. Works with the other flags. See Model profiles. |
+| `bin/igor -task <id> -set-profile <name>` | Have a prompt run on another model profile from now on. |
+| `bin/igor -profiles` | List the model profiles in the config. |
+| `bin/igor -tools` | List the loaded tools and any plugins that failed to load. |
+| `bin/igor -resume` | Continue the most recent saved chat. |
+| `bin/igor -chats` | List saved chats with their ids. |
+| `bin/igor -chat <id>` | Continue a specific saved chat. |
+| `bin/igor -delete-chat <id>` | Delete a saved chat and its session logs, without asking first. |
+| `bin/igor -tasks` | List schedules and recent background tasks. |
+| `bin/igor -task <id>` | Show one task or schedule in full, with its result or error. |
+| `bin/igor -inbox` | Show what has happened since you were last told, and any paused schedules. |
+| `bin/igor -cancel <id>` | Cancel a task, or remove a schedule. |
+| `bin/igor -unpause <id>` | Resume a paused schedule. |
+| `bin/igor -approve <plugin>` | Look at a plugin that uses a secret, and decide whether it may. See Secrets. |
+| `bin/igor -plugin-log <plugin>` | Show what a plugin has logged. |
+| `bin/igor -thinking` | Show the model's thinking as well. Goes with any kind of chat and with `-p`. |
+| `bin/igor -config path` | Use a config file other than `./igor.json`. |
 
 While a turn runs, each step igor takes is shown in words, such as
 `-> Writing plugin haiku_writer`, with its result on a `<-` line below. Writing a
@@ -312,7 +314,7 @@ suit that model.
 ```
 
 `profile` names the one to use. To use another, start `igor`, `igor-server` or
-`igor-eval` with `-profile muse`. `./igor -profiles` lists them. The profile in use
+`igor-eval` with `-profile muse`. `bin/igor -profiles` lists them. The profile in use
 and the address of its server are shown when a chat starts and when `igor-server`
 starts, and the profile is in the bottom line of the screen.
 
@@ -360,7 +362,7 @@ schedule names the model and server. To change the profile afterwards, press `p`
 it in the Tasks or Schedules view and choose, or use:
 
 ```bash
-./igor -task <id> -set-profile muse
+bin/igor -task <id> -set-profile muse
 ```
 
 A task that is running cannot be changed. If a schedule has a run in progress, that
@@ -642,7 +644,7 @@ rules:
 | `http_get(url)` | Response body; fails unless the status is 2xx |
 | `http_request(method, url, body, headers, secret)` | `{"status", "body", "headers"}`; `body`, `headers` and `secret` are optional. `secret` is the name of one that igor adds to the address; see Secrets |
 | `secret(name)` | The value of a secret; see Secrets |
-| `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `./igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |
+| `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `bin/igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |
 | `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
 | `now()`, `now("utc")` | The current moment as text, such as `2026-12-24T19:36:03-05:00` |
 | `today()` | The local date, such as `2026-12-24` |
@@ -697,6 +699,7 @@ The name may have letters, digits and `_`. For each secret:
 | `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
 | `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
 | `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. It needs `hosts` as well. |
+| `send` | Set to `false` for a key that should never leave this computer, such as one for decoding a file. A plugin can still get it with `secret()`, but igor refuses any request that contains it, to any host. Not together with `hosts` or `query`. |
 
 igor does not start if there is a mistake in the file, or if the file is inside the
 workspace. It warns you if other users of the computer can read it. A change to the
@@ -756,7 +759,7 @@ run, the plugin does not run. The error says why, and the plugin is in your inbo
 you decide. Press Enter on it in the Inbox view, or use:
 
 ```bash
-./igor -approve <plugin>
+bin/igor -approve <plugin>
 ```
 
 This runs nothing. If you schedule a plugin that uses a secret, igor asks about the
@@ -772,7 +775,10 @@ delete its entry there.
 **What this does not do:**
 
 - A secret with no `hosts` can be sent anywhere by a plugin you approved, and a
-  redirect can take it to another host. List the hosts wherever you know them.
+  redirect can take it to another host. List the hosts wherever you know them, and
+  give a key that is never meant to be sent `"send": false`.
+- Plugins have no functions for decrypting or hashing yet, so a key for decoding is
+  only of use to a script that does the decoding itself.
 - A plugin you approved can still misuse a key on the key's own hosts, for example to
   delete something. Give igor keys that can do no more than they need to.
 - Blanking and the host check look for the exact text, and for it in base64,
@@ -789,9 +795,9 @@ delete its entry there.
 
 **Chats.** Each conversation is saved to `chats/` in the home folder after
 every completed turn, so quitting or a crash loses at most the turn in
-progress. `./igor -chats` lists them, most recently used first, with an id,
-the number of turns and how each one started. `./igor -resume` continues the
-latest and `./igor -chat <id>` a particular one, and the Chats view does all of
+progress. `bin/igor -chats` lists them, most recently used first, with an id,
+the number of turns and how each one started. `bin/igor -resume` continues the
+latest and `bin/igor -chat <id>` a particular one, and the Chats view does all of
 this without leaving igor. A resumed chat uses igor's
 current instructions, notes and list of plugins, not the ones it was saved with. A chat that
 was trimmed to fit the model's memory is saved in its trimmed form; the
@@ -825,7 +831,7 @@ tools.
 prompt. Leave it running in a terminal, with the same config file as `igor`:
 
 ```bash
-./igor-server
+bin/igor-server
 ```
 
 It prints a line for each thing it does. Ctrl-C stops it: a plugin that is
@@ -898,7 +904,7 @@ everything the plugin returned, and whatever it printed. `notify` must be `true`
 count, so a line in a log cannot silence the report.
 
 The record of a run keeps the first 50,000 characters of what was collected, also if
-the summary fails, and `./igor -task <id>` shows it below the summary. If that is too
+the summary fails, and `bin/igor -task <id>` shows it below the summary. If that is too
 much for `model.context_tokens`, the model gets the beginning, with a mark where it was
 cut, so a plugin should put what matters most first. The previous summary is cut in the
 same way if it is long.
@@ -980,13 +986,13 @@ chat begins. There is a line for each background task that finished, and one for
 each schedule that ran, with how many runs failed and the last error. Below that
 is the start of what its latest successful run produced: what the plugin
 returned, or the model's answer. So "tell me X every morning" puts X in the
-inbox. To read all of it, press Enter on the entry, or use `./igor -task` with
+inbox. To read all of it, press Enter on the entry, or use `bin/igor -task` with
 the id shown.
 
 Schedules that are paused are listed every time until you resume or remove them.
 You can also ask igor what happened while you were away.
 
-`./igor -inbox` shows the same at any time. Neither it nor `-p` counts as
+`bin/igor -inbox` shows the same at any time. Neither it nor `-p` counts as
 telling you, so it is all still news afterwards; only opening the Inbox view or
 starting a chat with `-plain` moves the inbox on. Cancelled tasks and removed
 schedules are left out.
@@ -1042,7 +1048,7 @@ put the plugin back or ask you to approve it. Resume it when the chat is done. A
 single run fails, and has to be set up again.
 
 **Resuming.** Once the cause is fixed, press `r` in the Schedules view, ask igor
-to resume the schedule, or use `./igor -unpause <id>`. If the plugin is not the
+to resume the schedule, or use `bin/igor -unpause <id>`. If the plugin is not the
 version you approved, you are shown what changed and asked what to do; see below.
 A prompt cannot change, so it resumes without asking. The failure count starts afresh, and the next run is
 at the schedule's next usual time; missed runs are not made up. Resuming also
@@ -1066,7 +1072,7 @@ plugins/sales_report.bas
     return "total " + str(total)
 ```
 
-To look without deciding, use `./igor -task <schedule id>`, or press Enter on the
+To look without deciding, use `bin/igor -task <schedule id>`, or press Enter on the
 schedule in the Schedules view. When you resume it, the same is part of the
 question, cut off after 200 lines, and you have three answers:
 
@@ -1088,7 +1094,7 @@ that prompt left it. For any other change igor can only say when the file was la
 changed, since it does not record what chats, plugins or people write.
 
 A single run that failed because its plugin had changed shows the same difference
-with `./igor -task <id>`. It cannot be resumed, as its moment has passed.
+with `bin/igor -task <id>`. It cannot be resumed, as its moment has passed.
 
 The copies are in `tasks/approved/` in the home folder, where plugins cannot reach
 them. One is deleted when no schedule or task needs it any more. No copy is kept of
@@ -1121,9 +1127,9 @@ What stays the same:
 
 You can always see what was accepted. The inbox tells you, with who changed the
 plugin where that is known, and the schedule says so in `-tasks` and the Schedules
-view until you deal with it. `./igor -task <id>` shows the differences. To approve
+view until you deal with it. `bin/igor -task <id>` shows the differences. To approve
 the new version yourself, or `restore` the one you approved before, press `r` in the
-Schedules view or use `./igor -unpause <id>`, although the schedule is not paused.
+Schedules view or use `bin/igor -unpause <id>`, although the schedule is not paused.
 
 igor keeps one earlier version: the last one you approved yourself, however many
 were accepted since. Versions in between are not kept, and the differences shown are
@@ -1235,8 +1241,7 @@ little. `igor-eval` runs a set of tasks several times each and reports how
 often igor got them right and how much trouble it had on the way.
 
 ```bash
-go build -o igor-eval ./cmd/igor-eval
-./igor-eval -runs 5
+bin/igor-eval -runs 5
 ```
 
 | Flag | Meaning |
@@ -1340,7 +1345,7 @@ files are in `eval/writing-fixtures`, which are too large to read in one tool
 result.
 
 ```bash
-./igor-eval -tasks eval/writing-tasks.json -fixtures eval/writing-fixtures
+bin/igor-eval -tasks eval/writing-tasks.json -fixtures eval/writing-fixtures
 ```
 
 Runs take three to four times as long as the standard tasks. In the report,
@@ -1355,28 +1360,24 @@ the right arguments. The rules are only in the plugins' code: `query_csv`, which
 the model otherwise prefers for CSV files, cannot answer them. The ten tasks in `eval/tasks.json` need none of them, and
 show what having them around costs.
 
-```bash
-go build -o igor-eval ./cmd/igor-eval
-```
-
 The tasks about the plugins, in each mode:
 
 ```bash
-./igor-eval -mode full -seed eval/plugins -tasks eval/plugin-tasks.json -runs 5 -out eval-results/plugins-full
+bin/igor-eval -mode full -seed eval/plugins -tasks eval/plugin-tasks.json -runs 5 -out eval-results/plugins-full
 ```
 
 ```bash
-./igor-eval -mode index -seed eval/plugins -tasks eval/plugin-tasks.json -runs 5 -out eval-results/plugins-index
+bin/igor-eval -mode index -seed eval/plugins -tasks eval/plugin-tasks.json -runs 5 -out eval-results/plugins-index
 ```
 
 The usual ten, with the same plugins in the workspace:
 
 ```bash
-./igor-eval -mode full -seed eval/plugins -runs 5 -out eval-results/tasks-full
+bin/igor-eval -mode full -seed eval/plugins -runs 5 -out eval-results/tasks-full
 ```
 
 ```bash
-./igor-eval -mode index -seed eval/plugins -runs 5 -out eval-results/tasks-index
+bin/igor-eval -mode index -seed eval/plugins -runs 5 -out eval-results/tasks-index
 ```
 
 A run that got round the plugins shows up under Used existing. To see whether

@@ -41,6 +41,9 @@ type Secret struct {
 	// Query is the query parameter that igor puts the value in, for a service
 	// that takes its key in the address. It is empty for the others.
 	Query string
+	// NoSend means the value may not be in any request at all. It is for a key
+	// that a plugin only works with itself, such as one for decoding a file.
+	NoSend bool
 }
 
 // Allows reports whether the value may be sent to the host and port of an
@@ -50,11 +53,17 @@ func (s *Secret) Allows(u *url.URL) bool {
 	if port == "" {
 		port = usualPorts[u.Scheme]
 	}
+	if s.NoSend {
+		return false
+	}
 	return len(s.Hosts) == 0 || slices.Contains(s.Hosts, Place(u)) || slices.Contains(s.Hosts, place(u.Hostname(), port))
 }
 
 // SentTo says in words where the value may go.
 func (s *Secret) SentTo() string {
+	if s.NoSend {
+		return "nowhere: it is never sent in a request"
+	}
 	if len(s.Hosts) == 0 {
 		return "any host"
 	}
@@ -222,6 +231,7 @@ func load(path, workspace string) (map[string]entry, error) {
 		Env         *string  `json:"env"`
 		Hosts       []string `json:"hosts"`
 		Query       string   `json:"query"`
+		Send        *bool    `json:"send"`
 	}
 	var all map[string]written
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -264,6 +274,12 @@ func load(path, workspace string) (map[string]entry, error) {
 		}
 		if w.Query != "" && !queryRE.MatchString(w.Query) {
 			return nil, wrong(`has a "query" that is not the name of a query parameter: %q`, w.Query)
+		}
+		if w.Send != nil && !*w.Send {
+			if len(w.Hosts) > 0 || w.Query != "" {
+				return nil, wrong(`has "send": false, which means it is never sent, together with "hosts" or "query". Take one or the other out`)
+			}
+			e.NoSend = true
 		}
 		for _, host := range w.Hosts {
 			plain, ok := readPlace(host)

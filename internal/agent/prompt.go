@@ -99,7 +99,7 @@ func secretsPrompt(plugins *plugin.Registry) string {
 			if inAddress == "" {
 				inAddress = s.Name
 			}
-		} else if inHeader == "" {
+		} else if inHeader == "" && !s.NoSend {
 			inHeader = s.Name
 		}
 		b.WriteByte('\n')

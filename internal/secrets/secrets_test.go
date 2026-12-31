@@ -275,3 +275,40 @@ func TestNoHostsIsAnyHost(t *testing.T) {
 		t.Error("a secret that was removed may go nowhere")
 	}
 }
+
+func TestSendFalseIsNowhere(t *testing.T) {
+	s, _ := open(t, `{"a": {"value": "12345678", "send": false}, "b": {"value": "abcdefgh", "send": true}}`)
+	if s.Err() != nil {
+		t.Fatal(s.Err())
+	}
+	for _, address := range []string{"https://x.com", "http://127.0.0.1:8080", "http://localhost"} {
+		err := s.Find("key 12345678").CheckHost(at(address))
+		if err == nil || !strings.Contains(err.Error(), "may not be sent anywhere") {
+			t.Errorf("%s: a secret with send false should be refused, got %v", address, err)
+		}
+		if err := s.Find("key abcdefgh").CheckHost(at(address)); err != nil {
+			t.Errorf("%s: send true with no hosts should go anywhere: %v", address, err)
+		}
+	}
+	for _, sec := range s.List() {
+		if want := sec.Name == "a"; sec.NoSend != want || strings.HasPrefix(sec.SentTo(), "nowhere") != want {
+			t.Errorf("%s: NoSend %v, SentTo %q", sec.Name, sec.NoSend, sec.SentTo())
+		}
+	}
+	for _, bad := range []string{
+		`{"a": {"value": "12345678", "send": false, "hosts": ["x.com"]}}`,
+		`{"a": {"value": "12345678", "send": false, "query": "key"}}`,
+	} {
+		if s, _ := open(t, bad); s.Err() == nil {
+			t.Errorf("accepted: %s", bad)
+		}
+	}
+	// The same value under a second name that may be sent is allowed there.
+	s, _ = open(t, `{"a": {"value": "12345678", "send": false}, "b": {"value": "12345678", "hosts": ["x.com"]}}`)
+	if err := s.Find("12345678").CheckHost(at("https://x.com")); err != nil {
+		t.Errorf("the second name allows x.com: %v", err)
+	}
+	if err := s.Find("12345678").CheckHost(at("https://y.com")); err == nil {
+		t.Error("y.com is allowed by neither name")
+	}
+}

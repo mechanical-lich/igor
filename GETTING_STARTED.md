@@ -26,12 +26,11 @@ reliably than small ones.
 From the root of this repository:
 
 ```bash
-go build -o igor ./cmd/igor
+make build
 ```
 
-```bash
-go build -o igor-server ./cmd/igor-server
-```
+This puts the programs in the `bin/` folder. Without Make, `go build -o bin/ ./cmd/...`
+does the same.
 
 `igor` is the assistant you talk to. `igor-server` is a second program that
 runs scheduled and background work; you only need it from step 7 onwards.
@@ -77,7 +76,7 @@ conversation and file contents leave your machine, and you pay per request.
 ## 3. Check it starts
 
 ```bash
-./igor -tools
+bin/igor -tools
 ```
 
 This lists the tools igor will offer the model, and does not contact the
@@ -111,7 +110,7 @@ mkdir -p igor-home/workspace/data && cp eval/fixtures/data/users.csv igor-home/w
 Now start igor:
 
 ```bash
-./igor
+bin/igor
 ```
 
 It opens on a new chat, using the whole terminal. Type a question and press
@@ -141,8 +140,8 @@ A few keys are worth knowing straight away. F1 lists the rest.
 | Ctrl-O | Pick a step to see exactly what a tool was given and what it returned |
 | Ctrl-D | Quit, when nothing is typed |
 
-If the screen does not suit your terminal, `./igor -plain` gives a simple
-line-by-line chat, and `./igor -p "your question"` answers one question and
+If the screen does not suit your terminal, `bin/igor -plain` gives a simple
+line-by-line chat, and `bin/igor -p "your question"` answers one question and
 exits.
 
 ## 5. Let it build a tool
@@ -163,7 +162,7 @@ will see as a "Fixing plugin" step.
 
 The plugin is now a permanent tool. It is an ordinary file in
 `igor-home/workspace/plugins/`, so you can read it, edit it or delete it. Run
-`./igor -tools` again and it is in the list.
+`bin/igor -tools` again and it is in the list.
 
 ## 6. Notes and past chats
 
@@ -171,7 +170,7 @@ The plugin is now a permanent tool. It is an ordinary file in
 to where you were:
 
 ```bash
-./igor -resume
+bin/igor -resume
 ```
 
 Inside igor, the Chats view (press Tab) lists every saved chat. Type to filter
@@ -195,7 +194,7 @@ For anything that should happen later, or repeatedly, start the server in a
 second terminal and leave it running:
 
 ```bash
-./igor-server
+bin/igor-server
 ```
 
 Then ask igor, in a chat, for what you want. Three examples, each a different
@@ -233,11 +232,11 @@ the latest output of each schedule. The Schedules and Tasks views show what is
 set to run and what has run. From the command line:
 
 ```bash
-./igor -inbox
+bin/igor -inbox
 ```
 
 ```bash
-./igor -tasks
+bin/igor -tasks
 ```
 
 To stop something, select it in the Schedules or Tasks view and press `x`, or
@@ -256,7 +255,7 @@ came due runs once when the server next starts.
 | A long pause with "waiting for the model" | The model is writing a plugin, or reading a long conversation | Wait; Esc stops the turn if you would rather not |
 | "No such file" for a file you can see | The file is outside the workspace | Put it under `igor-home/workspace/` |
 | A schedule never runs | `igor-server` is not running, or the schedule is paused | Start the server; the Schedules view says why a schedule is paused |
-| A scheduled script is late, and `./igor -tasks` says "held back" | A background prompt is changing that script | Wait for it to end. If the script is then different, the schedule is paused until you approve it |
+| A scheduled script is late, and `bin/igor -tasks` says "held back" | A background prompt is changing that script | Wait for it to end. If the script is then different, the schedule is paused until you approve it |
 | A schedule is paused because its script changed | A chat, a background prompt or you edited the script | Select it in the Schedules view: Enter shows what changed, and `r` lets you approve that or put the old version back |
 | igor refuses to start, naming a setting | A setting in `igor.json` is misspelt or not allowed with your `api` | The message says which one |
 

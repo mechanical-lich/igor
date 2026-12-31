@@ -165,6 +165,9 @@ func (f Found) CheckHost(u *url.URL) error {
 		if len(s.from) == 0 {
 			return fmt.Errorf("refused, because the request contains the secret %s, which is not in the user's secrets.json now", s.name)
 		}
+		if !slices.ContainsFunc(s.from, func(one Secret) bool { return !one.NoSend }) {
+			return fmt.Errorf(`refused, because the request contains the secret %s, which may not be sent anywhere: it has "send": false in secrets.json. Use it only inside the plugin. Only the user can change that`, s.name)
+		}
 		var places []string
 		for _, one := range s.from {
 			places = append(places, one.Hosts...)
