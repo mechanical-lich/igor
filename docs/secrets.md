@@ -39,6 +39,7 @@ The name may have letters, digits and `_`. For each secret:
 | `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
 | `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
 | `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. It needs `hosts` as well. |
+| `address` | Set to `true` if the value is a whole web address, such as that of a webhook, which anyone who has it can use. See [below](#a-secret-that-is-a-whole-address). |
 | `send` | Set to `false` for a key that should never leave this computer, such as one for decoding a file. A plugin can still get it with `secret()`, but igor refuses any request that contains it, to any host. Not together with `hosts` or `query`. |
 
 igor does not start if there is a mistake in the file, or if the file is inside the
@@ -66,6 +67,38 @@ adds it to the address. The script never holds the value:
 ```basic
 let reply = http_request("GET", "https://api.weather.example/now?city=Oslo", "", {}, "weather")
 ```
+
+### A secret that is a whole address
+
+Some services, such as Discord and Slack, give you an address to send to, and no key.
+Whoever has the address can use it, so all of it is the secret:
+
+```json
+{
+  "discord_alerts": {
+    "description": "Webhook of my alerts channel in Discord",
+    "value": "https://discord.com/api/webhooks/...",
+    "address": true
+  }
+}
+```
+
+The plugin leaves the address of its request empty and gives the name as the fifth
+argument. igor sends the request there, and the script never holds the address:
+
+```basic
+let reply = http_request("POST", "", body, {"Content-Type": "application/json"}, "discord_alerts")
+```
+
+`secret("discord_alerts")` is refused. The value has to begin with `https://`. Plain
+`http://` works only for a private address, and only if `http.allow_private` is on. It
+says itself where it goes, so it cannot have `hosts`, `query` or `"send": false`. A
+redirect to another host is not followed. You and the model are shown the host, and
+nothing after it.
+
+See [Notifications](notifications.md) for complete plugins that use one.
+
+### The name
 
 The name has to be written out in quotes, in the plugin or in a script it imports, so
 that igor can tell which secrets a plugin uses by reading it. Any other name is
@@ -109,7 +142,8 @@ bin/igor -approve <plugin>
 ```
 
 This runs nothing. If you schedule a plugin that uses a secret, igor asks about the
-secret then, and the question about the schedule names it as well.
+secret then, and the question about the schedule names it as well. The same goes for the
+[notification plugin](notifications.md) that its results are sent through.
 
 With `"secret_use"` in `tasks.auto_approve`, plugins may use secrets without asking
 you, and the inbox tells you which did. That gives up the first protection. A plugin
@@ -131,6 +165,8 @@ delete its entry there.
   URL-encoded and as written in JSON. A script that reverses the value or takes it
   apart gets past both, and may get past the check of the code. Your approval is what
   guards against that, so look at the code.
+- Of a secret that is a whole address, igor also looks for its parts, if they are at
+  least 16 characters long and not just a number. A shorter one, sent alone, is not found.
 - Only the secret itself is protected, not what a service answers. What a plugin
   fetches or decrypts with a key can be read by the model like anything else. With a
   summary on a schedule, it is sent to the model on every run, on the server of the

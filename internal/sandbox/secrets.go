@@ -60,6 +60,11 @@ func (s *Sandbox) maySecret(ctx context.Context, name string) (secrets.Secret, e
 	return about, nil
 }
 
+// addressUse shows how to use a secret that is a whole address.
+func addressUse(name string) string {
+	return fmt.Sprintf(`http_request("POST", "", body, headers, %q)`, name)
+}
+
 // addToAddress adds a secret to an address as the query parameter the user named
 // for it.
 func (s *Sandbox) addToAddress(ctx context.Context, u *url.URL, name string) error {
@@ -110,8 +115,12 @@ func (s *Sandbox) registerSecrets(r Registrar, ctx func() context.Context) {
 		if err != nil {
 			return nil, err
 		}
-		if _, err := s.maySecret(ctx(), name); err != nil {
+		about, err := s.maySecret(ctx(), name)
+		if err != nil {
 			return nil, err
+		}
+		if about.Address {
+			return nil, fmt.Errorf("the secret %s is a whole web address, which no script is given. Leave the address of the request empty and igor sends it there: %s", name, addressUse(name))
 		}
 		return s.secrets.Value(name)
 	})

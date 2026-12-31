@@ -75,7 +75,8 @@ path is shown by `-task`.
   ever read half written, but if two of them read, change and replace the same
   one, the last to write wins.
 - Results stay in the task's record, and in whatever files the task writes.
-  You are told what finished in the inbox, not by a notification at the time. A
+  You are told what finished in the inbox. To be told at the time, set up a
+  [notification plugin](notifications.md). A
   record keeps the first 50,000 characters of a result.
 - A prompt task, scheduled or not, and a chat share the model server. On a local model
   they slow each other down, because the server re-reads each conversation when

@@ -36,7 +36,7 @@ func open(t *testing.T, text string) (*Store, string) {
 		write(t, path, text)
 	}
 	os.Mkdir(filepath.Join(dir, "workspace"), 0o700)
-	return Open(path, filepath.Join(dir, "workspace")), path
+	return Open(path, filepath.Join(dir, "workspace"), false), path
 }
 
 func TestLoad(t *testing.T) {
@@ -115,7 +115,7 @@ func TestFileInsideTheWorkspace(t *testing.T) {
 	path := filepath.Join(dir, "deep", "secrets.json")
 	os.Mkdir(filepath.Dir(path), 0o700)
 	write(t, path, `{}`)
-	if err := Open(path, dir).Err(); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+	if err := Open(path, dir, false).Err(); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
 		t.Errorf("got %v", err)
 	}
 	// A link that leads into the workspace is no better.
@@ -124,7 +124,7 @@ func TestFileInsideTheWorkspace(t *testing.T) {
 	if err := os.Symlink(path, link); err != nil {
 		t.Skip(err)
 	}
-	if err := Open(link, dir).Err(); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
+	if err := Open(link, dir, false).Err(); err == nil || !strings.Contains(err.Error(), "inside the workspace") {
 		t.Errorf("symlink: %v", err)
 	}
 }
@@ -310,5 +310,63 @@ func TestSendFalseIsNowhere(t *testing.T) {
 	}
 	if err := s.Find("12345678").CheckHost(at("https://y.com")); err == nil {
 		t.Error("y.com is allowed by neither name")
+	}
+}
+
+func TestAddress(t *testing.T) {
+	t.Setenv("IGOR_TEST_HOOK", "https://Chat.example.com:8443/hooks/abcdefgh12345678")
+	s, _ := open(t, `{"hook": {"env": "IGOR_TEST_HOOK", "address": true}, "unset": {"env": "IGOR_TEST_NO_SUCH_KEY", "address": true}, "not": {"value": "https://example.com/hooks/x", "address": false}}`)
+	if err := s.Err(); err != nil {
+		t.Fatal(err)
+	}
+	all := s.List()
+	if !all[0].Address || all[0].SentTo() != "chat.example.com:8443" || !all[0].Allows(at("https://chat.example.com:8443/x")) || all[0].Allows(at("https://chat.example.com/x")) {
+		t.Errorf("got %+v", all[0])
+	}
+	if all[1].Address || all[1].SentTo() != "any host" || !strings.Contains(all[2].SentTo(), "not known") {
+		t.Errorf("got %+v", all[1:])
+	}
+	for text, want := range map[string]string{
+		"at https://Chat.example.com:8443/hooks/abcdefgh12345678.": "at [secret hook].",
+		"Chat.example.com:8443/hooks/abcdefgh12345678":             "[secret hook]",
+		"token abcdefgh12345678":                                   "token [secret hook]",
+		"POST to chat.example.com:8443, /hooks":                    "POST to chat.example.com:8443, /hooks",
+	} {
+		if got := s.Blank(text); got != want {
+			t.Errorf("%q became %q", text, got)
+		}
+	}
+	if err := s.Find("abcdefgh12345678").CheckHost(at("https://other.com")); err == nil || !strings.Contains(err.Error(), "may not be sent to other.com") {
+		t.Errorf("its token in another request: %v", err)
+	}
+}
+
+func TestAddressRejections(t *testing.T) {
+	for entry, want := range map[string]string{
+		`"value": "https://e.com/hooks/x", "hosts": ["e.com"]`: "Take one or the other out",
+		`"value": "https://e.com/hooks/x", "query": "k"`:       "Take one or the other out",
+		`"value": "https://e.com/hooks/x", "send": false`:      "Take one or the other out",
+		`"value": "just-a-token"`:                              "does not begin with https://|is not a web address",
+		`"value": "ftp://e.com/PRIVATE"`:                       "does not begin with https://",
+		`"value": "https://e.com/PRIVATE\n"`:                   "is not a web address",
+		`"value": "https:///hooks/PRIVATE"`:                    "is not a web address",
+		`"value": "https://me:PRIVATE@e.com/x"`:                "user name or password",
+		`"value": "https://e.com/x#PRIVATE"`:                   "has a # in it",
+		`"value": "https://example.com/"`:                      "only a host",
+		`"value": "http://10.0.0.1/PRIVATE"`:                   "http.allow_private",
+	} {
+		s, path := open(t, `{"a": {`+entry+`, "address": true}}`)
+		err := s.Err()
+		if err == nil || strings.Contains(err.Error(), "PRIVATE") || !slices.ContainsFunc(strings.Split(want, "|"), func(w string) bool { return strings.Contains(err.Error(), w) }) {
+			t.Errorf("%s: %v", entry, err)
+		}
+		_ = path
+	}
+	for address, ok := range map[string]bool{"http://10.0.0.1/hooks/x": true, "http://nas.local/hooks/x": true, "http://93.184.216.34/hooks/x": false} {
+		path := filepath.Join(t.TempDir(), "secrets.json")
+		write(t, path, `{"a": {"value": "`+address+`", "address": true}}`)
+		if err := Open(path, filepath.Join(filepath.Dir(path), "w"), true).Err(); (err == nil) != ok {
+			t.Errorf("%s with private addresses allowed: %v", address, err)
+		}
 	}
 }

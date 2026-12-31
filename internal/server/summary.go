@@ -22,6 +22,10 @@ type outcome struct {
 	// if there was nothing in it to report.
 	collected *tasks.Collected
 	quiet     bool
+	// say is what of the result to send to the user, if the work is sent anywhere,
+	// and silent is set if there is nothing in it to report.
+	say    string
+	silent bool
 }
 
 // laneOf says in which lane the next step of a task belongs. A file edited by
@@ -96,7 +100,7 @@ func (s *Server) summarize(ctx context.Context, t *tasks.Task, b *bench) (string
 		ContextTokens: b.cfg.Model.ContextTokens,
 		// What was collected has been through this already. That may have been
 		// before a secret was added to the file, and the rest has not.
-		Blank: secrets.Open(s.cfg.SecretsPath(), s.cfg.Workspace).Blank,
+		Blank: secrets.Open(s.cfg.SecretsPath(), s.cfg.Workspace, s.cfg.HTTP.AllowPrivate).Blank,
 	}
 	if t.ScheduleID != "" {
 		previous, at := s.store.Previous(t.ScheduleID)

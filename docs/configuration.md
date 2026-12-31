@@ -74,7 +74,8 @@ for the workspace.
     "auto_approve": [],
     "keep_finished": 200,
     "prompt_timeout_seconds": 7200,
-    "chat_idle_seconds": 0
+    "chat_idle_seconds": 0,
+    "notify": ""
   },
   "approved_servers": [],
   "profile": "",
@@ -146,3 +147,4 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see [The inbox](inbox.md). |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task, or the making of a summary, may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.chat_idle_seconds` | Hold prompt tasks, scheduled ones included, and summaries until no chat has been used for this long, such as `300`. `0`, the default, lets them start at any time. |
+| `tasks.notify` | The [notification plugin](notifications.md) that the outcome of schedules and background tasks is sent through, unless they name another or `none`. Empty by default: nothing is sent. `igor-server` reads it when it starts. |

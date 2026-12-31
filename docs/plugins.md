@@ -52,9 +52,16 @@ Shared code goes in `workspace/plugins/lib/<name>.bas` and is loaded with
 `import "name"`. Files there are not tools themselves. Editing one reloads the
 plugins that import it.
 
+## Notification plugins
+
+A plugin with `"notifier": true` in its manifest can be used by `igor-server` to send you
+the results of scheduled work, for example to a chat service. See
+[Notifications](notifications.md) for what it is given, and for two to copy.
+
 ## Next
 
 - [Functions for plugins](plugin-functions.md): what a script can call.
+- [Notifications](notifications.md): sending results to Discord, Slack or elsewhere.
 - [Secrets](secrets.md): using a key or token in a plugin.
 - [Commands](commands.md): running a program that you have defined.
 - [The sandbox](sandbox.md): what a script can and cannot reach.

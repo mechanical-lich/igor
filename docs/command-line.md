@@ -29,6 +29,8 @@ description: Every flag of igor and igor-server.
 | `bin/igor -cancel <id>` | Cancel a task, or remove a schedule. |
 | `bin/igor -unpause <id>` | Resume a paused schedule. |
 | `bin/igor -approve <plugin>` | Look at a plugin that uses a secret, and decide whether it may. See [Secrets](secrets.md). |
+| `bin/igor -notify-test <plugin>` | Send a test message through a notification plugin. See [Notifications](notifications.md). |
+| `bin/igor -task <id> -set-notify <plugin>` | Send the results of a schedule or task through this plugin from now on. `none` for nowhere, `default` for what the config says. |
 | `bin/igor -plugin-log <plugin>` | Show what a plugin has logged. |
 | `bin/igor -thinking` | Show the model's thinking as well. Goes with any kind of chat and with `-p`. |
 | `bin/igor -config path` | Use a config file other than `./igor.json`. |

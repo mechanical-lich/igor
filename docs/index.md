@@ -21,7 +21,8 @@ can write new ones for itself while it works.
 - **Builds its own tools.** When no tool fits, the model writes a plugin, tests it and
   keeps it for next time.
 - **Works while you are away.** `igor-server` runs plugins and prompts on a schedule, and
-  the results wait in your [inbox](inbox.md).
+  the results wait in your [inbox](inbox.md) or are [sent](notifications.md) to a service
+  such as Discord or Slack.
 - **Stays in its folder.** Plugins can read and write one folder, the workspace, and
   nothing else on disk. See [The sandbox](sandbox.md). The only way out is a
   [command](commands.md) that you define yourself.
@@ -67,6 +68,7 @@ bin/igor
 | Change a setting | [Configuration](configuration.md) |
 | Switch between models | [Model profiles](model-profiles.md) |
 | Have something run every morning | [Background work](background-work.md) |
+| Get results in Discord or Slack | [Notifications](notifications.md) |
 | Write a plugin myself | [Plugins](plugins.md) |
 | Give a plugin an API key | [Secrets](secrets.md) |
 | Let igor check on a server | [Commands](commands.md) |

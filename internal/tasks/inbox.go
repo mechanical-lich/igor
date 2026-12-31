@@ -134,7 +134,8 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 	in := &Inbox{upTo: Seen{At: s.now(), Runs: map[string]RunCount{}}}
 	var background []Entry
 	lastFailure, lastLate := map[string]*Task{}, map[string]*Task{}
-	for _, t := range s.byFinish() {
+	finished, schedules := s.byFinish(), s.Schedules()
+	for _, t := range finished {
 		if !unseen(t, since) {
 			continue
 		}
@@ -152,7 +153,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 	}
 
 	var ran, accepted, paused []Entry
-	for _, sch := range s.Schedules() {
+	for _, sch := range schedules {
 		count := RunCount{Total: sch.Runs, Failed: sch.FailedRuns}
 		in.upTo.Runs[sch.ID] = count
 		if before := since.Runs[sch.ID]; before.Total <= count.Total && before.Failed <= count.Failed {
@@ -222,8 +223,9 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 		}
 	}
 
+	unsent := s.notifyNews(since, finished, schedules, in)
 	allowed, waiting := s.secretNews(since, in)
-	in.Entries = slices.Concat(ran, background, accepted, allowed, held, paused, waiting)
+	in.Entries = slices.Concat(ran, background, unsent, accepted, allowed, held, paused, waiting)
 	return in, nil
 }
 
@@ -320,7 +322,7 @@ func (s *Store) Prune(keep int) {
 		}
 	}
 	finished := s.byFinish()
-	kept := map[string]int{}
+	kept, keptUnsent := map[string]int{}, map[string]int{}
 	for i := len(finished) - 1; i >= 0; i-- {
 		t := finished[i]
 		news, limit := unseen(t, seen), unseenTasksKept
@@ -335,7 +337,13 @@ func (s *Store) Prune(keep int) {
 		if remembered {
 			history[t.ScheduleID]--
 		}
-		if news || remembered || pointedTo[t.ID] || len(finished)-i <= keep {
+		// The record is where the inbox finds that something could not be sent.
+		unsent := t.Notification.failedSince(seen.At)
+		if unsent {
+			keptUnsent[t.ScheduleID]++
+			unsent = keptUnsent[t.ScheduleID] <= limit
+		}
+		if news || unsent || t.Notification.Pending() || remembered || pointedTo[t.ID] || len(finished)-i <= keep {
 			continue
 		}
 		if path, err := s.path(t.ID); err == nil {

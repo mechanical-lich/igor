@@ -107,7 +107,7 @@ func OpenProfile(configPath, profile string) (*App, error) {
 			home = plain.Model.BaseURL
 		}
 	}
-	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
+	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace, cfg.HTTP.AllowPrivate)
 	if err := kept.Err(); err != nil {
 		return nil, err
 	}
@@ -354,6 +354,33 @@ func (a *App) ApproveSecrets(ctx context.Context, plugin string) (string, error)
 	}
 	defer w.sandbox.Close()
 	return agent.ApproveSecrets(ctx, a.taskOptions(a.cfg), w.plugins, plugin)
+}
+
+// SetTaskNotify has the outcome of a schedule or task sent through another
+// notification plugin, or nowhere with "none", and says what that means. The user is
+// asked if the plugin uses a secret that they have not approved.
+func (a *App) SetTaskNotify(ctx context.Context, id, plugin string) (string, error) {
+	w, err := a.openWorkbench(a.cfg)
+	if err != nil {
+		return "", err
+	}
+	defer w.sandbox.Close()
+	return agent.SetNotify(ctx, a.taskOptions(a.cfg), w.plugins, id, plugin)
+}
+
+// TestNotify sends a test message through a notification plugin and returns what the
+// plugin answered. The user is asked first if it uses a secret that they have not
+// approved.
+func (a *App) TestNotify(ctx context.Context, name string) (string, error) {
+	w, err := a.openWorkbench(a.cfg)
+	if err != nil {
+		return "", err
+	}
+	defer w.sandbox.Close()
+	return w.plugins.Notify(ctx, name, plugin.Notice{
+		Title: "Test from igor", Text: "If you can read this, notifications through " + name + " work.",
+		Status: plugin.NoticeMessage, Time: a.tasks.Now(),
+	})
 }
 
 // PluginLog returns what a plugin has logged, or "" if that is nothing.

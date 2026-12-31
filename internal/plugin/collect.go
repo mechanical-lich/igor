@@ -28,6 +28,30 @@ func (r *Registry) Collect(ctx context.Context, name, argsJSON string) (text str
 	return strings.TrimSpace(r.asText(printed, pass)), report, nil
 }
 
+// CallReport is Call for a run whose result may be sent to the user. text is the
+// result. say is what of it to send, or "" if there is nothing to report, which the
+// plugin says in the same way as one with a summary does. Without a summary a plugin
+// can mean something else by "notify", so an odd value is not an error here.
+func (r *Registry) CallReport(ctx context.Context, name, argsJSON string) (text, say string, err error) {
+	printed, value, err := r.CallValue(ctx, name, argsJSON)
+	if err != nil {
+		return printed, "", err
+	}
+	text = r.asText(printed, value)
+	m, _ := value.(map[string]any)
+	if _, signal := m[NotifyKey].(bool); !signal {
+		if strings.TrimSpace(printed) == "" && empty(value) {
+			return text, "", nil
+		}
+		return text, text, nil
+	}
+	pass, report, err := toSummarize(printed, value)
+	if err != nil || !report {
+		return text, "", err
+	}
+	return text, r.asText(printed, pass), nil
+}
+
 // toSummarize picks what to pass on of what a plugin returned. It goes by the value that was returned and
 // not by its text: a script may return a line that somebody else wrote, and that
 // must not be able to pass for the signal.

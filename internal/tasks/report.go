@@ -203,6 +203,9 @@ func (w *Work) details(b *strings.Builder) {
 	if w.UsesModel() && w.Profile != nil {
 		line(b, "Profile", "%s", OneLine(w.Profile.Describe(), 300))
 	}
+	if w.Notify != "" {
+		line(b, "Notify", "%s", OneLine(w.Notify, 64))
+	}
 }
 
 // taskDetails describes a task. Under its schedule, what it was to do has been
@@ -251,6 +254,9 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	for _, a := range t.AllAccepted() {
 		line(&b, "Changed", "%s", s.AcceptedText(a))
 	}
+	if t.Notification != nil {
+		line(&b, "Notified", "%s", s.notified(t.Notification))
+	}
 	if t.Log != "" {
 		line(&b, "Log", "%s", t.Log)
 	}
@@ -280,6 +286,9 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	commandsLine(&b, sch.Commands)
 	if sch.Paused {
 		line(&b, "Paused", "%s", sch.PausedReason)
+		if sch.Notification != nil {
+			line(&b, "Notified", "that it was paused: %s", s.notified(sch.Notification))
+		}
 	} else {
 		line(&b, "Next run", "%s", s.NextRunText(sch))
 	}

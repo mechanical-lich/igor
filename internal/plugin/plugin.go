@@ -57,6 +57,8 @@ type Tool struct {
 	Description string
 	Params      []Param
 	Builtin     bool
+	// Notifier is set for a notification plugin; see notifier.go.
+	Notifier bool
 	// File is the plugin's path in the workspace; empty for a built-in.
 	File string
 	// Warnings are likely mistakes found when the plugin was loaded. The
@@ -468,6 +470,9 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 			tool.Params = append(tool.Params, p)
 		}
 	}
+	if err := tool.makeNotifier(manifest); err != nil {
+		return nil, err
+	}
 
 	tool.output.Reset()
 	return tool, nil
@@ -540,6 +545,12 @@ func (r *Registry) asText(printed string, value any) string {
 // makes text of the value uses asText. A plugin that uses secrets is run only if
 // the user has approved that.
 func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printed string, value any, err error) {
+	return r.callValue(ctx, name, argsJSON, false)
+}
+
+// callValue does that. notice says that the arguments are those that igor gives a
+// notification plugin.
+func (r *Registry) callValue(ctx context.Context, name, argsJSON string, notice bool) (printed string, value any, err error) {
 	tool := r.find(name)
 	if tool == nil {
 		return "", nil, fmt.Errorf("no tool named %q", name)
@@ -555,6 +566,10 @@ func (r *Registry) CallValue(ctx context.Context, name, argsJSON string) (printe
 	}
 	if err := tool.checkRequired(args); err != nil {
 		return "", nil, err
+	}
+
+	if tool.Notifier && !notice {
+		asMessage(args, time.Now())
 	}
 
 	// Before the time limit starts, as the user may take a while to answer.

@@ -54,14 +54,44 @@ func formsOf(value string) []string {
 	return forms
 }
 
+// minPart is the shortest piece of an address that is looked for by itself. A
+// webhook's token is longer, and an ordinary word such as "webhooks" is shorter.
+const minPart = 16
+
+// parts returns the value and, for an address, the pieces that would give it away
+// as well: a service can answer with the token alone, or quote the address without
+// its https.
+func (k known) parts() []string {
+	parts := []string{k.value}
+	u, err := url.Parse(k.value)
+	if !k.address || err != nil {
+		return parts
+	}
+	_, rest, _ := strings.Cut(k.value, "://")
+	parts = append(parts, rest)
+	pieces := append(strings.Split(u.Path, "/"), u.RequestURI())
+	for _, values := range u.Query() {
+		pieces = append(pieces, values...)
+	}
+	for _, piece := range pieces {
+		// A long number is an id, which other things may well mention.
+		if len(piece) >= minPart && strings.Trim(piece, "0123456789") != "" && !slices.Contains(parts, piece) {
+			parts = append(parts, piece)
+		}
+	}
+	return parts
+}
+
 var hexRE = regexp.MustCompile(`%[0-9A-F]{2}`)
 
 // prepare works out what to look for. Call it with the lock held.
 func (s *Store) prepare() {
 	s.forms = nil
 	for _, k := range s.known {
-		for _, text := range formsOf(k.value) {
-			s.forms = append(s.forms, form{k.name, k.value, text})
+		for _, part := range k.parts() {
+			for _, text := range formsOf(part) {
+				s.forms = append(s.forms, form{k.name, k.value, text})
+			}
 		}
 	}
 	// The longest first, so that a value which begins like another is not

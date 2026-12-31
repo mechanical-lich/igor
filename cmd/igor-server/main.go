@@ -42,7 +42,7 @@ func run() error {
 	if err := cfg.OpenCommands(); err != nil {
 		return err
 	}
-	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
+	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace, cfg.HTTP.AllowPrivate)
 	if err := kept.Err(); err != nil {
 		return err
 	}

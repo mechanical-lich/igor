@@ -17,24 +17,6 @@ import (
 	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
-// cgnat is the carrier-grade NAT range, which netip does not class as private.
-var cgnat = netip.MustParsePrefix("100.64.0.0/10")
-
-// isPublic reports whether addr is an ordinary internet address, as opposed
-// to loopback, private-network, link-local (which includes cloud metadata
-// endpoints) or other special ranges.
-func isPublic(addr netip.Addr) bool {
-	addr = addr.Unmap()
-	return addr.IsValid() &&
-		!addr.IsLoopback() &&
-		!addr.IsPrivate() &&
-		!addr.IsLinkLocalUnicast() &&
-		!addr.IsLinkLocalMulticast() &&
-		!addr.IsMulticast() &&
-		!addr.IsUnspecified() &&
-		!cgnat.Contains(addr)
-}
-
 func hostAllowed(cfg config.HTTP, host string) bool {
 	if len(cfg.AllowHosts) == 0 {
 		return true
@@ -107,13 +89,13 @@ func carriedBy(req *http.Request) secrets.Found {
 
 func newHTTPClient(cfg config.HTTP, kept *secrets.Store) *http.Client {
 	usual := newTransport(cfg, func(addr netip.Addr) error {
-		if !cfg.AllowPrivate && !isPublic(addr) {
+		if !cfg.AllowPrivate && secrets.IsPrivate(addr) {
 			return fmt.Errorf("refusing to connect to non-public address %s", addr)
 		}
 		return nil
 	})
 	private := newTransport(cfg, func(addr netip.Addr) error {
-		if !cfg.AllowPrivate || isPublic(addr) {
+		if !cfg.AllowPrivate || !secrets.IsPrivate(addr) {
 			return fmt.Errorf("refusing to send a secret over plain http to %s; use an https address", addr)
 		}
 		return nil
@@ -175,9 +157,40 @@ type httpResult struct {
 	headers map[string]any
 }
 
-// do makes a request. inAddress names a secret for igor to add to the address,
-// or is empty.
+// do makes a request. inAddress names a secret for igor to add to the address, or
+// one that is the whole address if rawURL is empty. Without either it is empty.
 func (s *Sandbox) do(ctx context.Context, method, rawURL, body string, headers map[string]any, inAddress string) (*httpResult, error) {
+	if inAddress == "" {
+		return s.send(ctx, method, rawURL, body, headers, "")
+	}
+	about, err := s.maySecret(ctx, inAddress)
+	if err != nil {
+		return nil, err
+	}
+	switch {
+	case !about.Address && rawURL == "":
+		return nil, fmt.Errorf("the request needs an address, as the secret %s is not a whole one: it has no \"address\": true in secrets.json", inAddress)
+	case !about.Address:
+		return s.send(ctx, method, rawURL, body, headers, inAddress)
+	case rawURL != "":
+		return nil, fmt.Errorf("the secret %s is a whole address, so leave the address empty: %s", inAddress, addressUse(inAddress))
+	}
+	address, err := s.secrets.Value(inAddress)
+	if err != nil {
+		return nil, err
+	}
+	res, err := s.send(ctx, method, address, body, headers, "")
+	// The script never holds this value, so nor may it find it in an error or in
+	// what the service answers.
+	if err != nil {
+		return nil, errors.New(s.secrets.Blank(err.Error()))
+	}
+	res.body = s.secrets.Blank(res.body)
+	res.headers = s.secrets.BlankAll(res.headers).(map[string]any)
+	return res, nil
+}
+
+func (s *Sandbox) send(ctx context.Context, method, rawURL, body string, headers map[string]any, inAddress string) (*httpResult, error) {
 	u, err := url.Parse(rawURL)
 	if err != nil {
 		return nil, fmt.Errorf("invalid URL: %v", err)

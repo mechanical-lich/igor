@@ -17,7 +17,7 @@ description: Files, HTTP, commands, dates, CSV and images from a plugin.
 | `file_delete(path)` | Removes one file or one empty folder |
 | `dir_create(path)` | Creates a folder and any missing parents |
 | `http_get(url)` | Response body; fails unless the status is 2xx |
-| `http_request(method, url, body, headers, secret)` | `{"status", "body", "headers"}`; `body`, `headers` and `secret` are optional. `secret` is the name of one that igor adds to the address; see [Secrets](secrets.md) |
+| `http_request(method, url, body, headers, secret)` | `{"status", "body", "headers"}`; `body`, `headers` and `secret` are optional. `secret` is the name of one that igor adds to the address, or that is the whole address if `url` is empty; see [Secrets](secrets.md) |
 | `secret(name)` | The value of a secret; see [Secrets](secrets.md) |
 | `command(name [, params])` | What one of your commands writes, as text; fails if the command does. `params` is a map. `name` has to be written out in quotes; see [Commands](commands.md) |
 | `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `bin/igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |

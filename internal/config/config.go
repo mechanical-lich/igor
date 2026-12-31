@@ -10,6 +10,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -211,7 +212,30 @@ type Tasks struct {
 	// chat it has read, so the chat's next turn has to wait while it is read
 	// again. 0, the default, lets tasks start at any time.
 	ChatIdleSeconds int `json:"chat_idle_seconds"`
+	// Notify names the notification plugin that the outcome of scheduled and
+	// background work is sent through if the work names none. Empty means that
+	// such work is not sent anywhere.
+	Notify string `json:"notify"`
 }
+
+// NoNotify is what work gives in place of a notification plugin so that nothing is
+// sent, whatever the default.
+const NoNotify = "none"
+
+// NotifyThrough returns the notification plugin for work that names this one, which
+// may be empty, or "" if nothing is to be sent.
+func (t *Tasks) NotifyThrough(named string) string {
+	if named == "" {
+		named = t.Notify
+	}
+	if named == NoNotify {
+		return ""
+	}
+	return named
+}
+
+// toolNameRE is the same as that for the names of plugins.
+var toolNameRE = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,64}$`)
 
 // TaskDir is where queued, running and finished tasks and schedules live.
 func (c *Config) TaskDir() string { return filepath.Join(c.Home, "tasks") }
@@ -237,6 +261,9 @@ func (t *Tasks) validate() error {
 		if s.value < s.min {
 			return fmt.Errorf("tasks.%s must be at least %d, got %d", s.name, s.min, s.value)
 		}
+	}
+	if t.Notify != "" && !toolNameRE.MatchString(t.Notify) {
+		return fmt.Errorf("tasks.notify must be the name of a notification plugin, got %q", t.Notify)
 	}
 	return nil
 }

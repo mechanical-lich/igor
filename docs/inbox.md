@@ -16,6 +16,9 @@ returned, or the model's answer. So "tell me X every morning" puts X in the
 inbox. To read all of it, press Enter on the entry, or use `bin/igor -task` with
 the id shown.
 
+To be told at the time, have results sent to a service such as Discord or Slack; see
+[Notifications](notifications.md). If one could not be sent, the inbox says so and why.
+
 Schedules that are paused are listed every time until you resume or remove them.
 You can also ask igor what happened while you were away.
 
@@ -25,7 +28,7 @@ starting a chat with `-plain` moves the inbox on. Cancelled tasks and removed
 schedules are left out.
 
 Records you have not been told about are kept beyond `tasks.keep_finished`: up
-to 500 background tasks, and the last 20 failed runs of each schedule. Past that
+to 500 background tasks, and the last 20 failed runs of each schedule, and as many whose notification could not be sent. Past that
 the oldest are deleted unseen, so that a chat you never open cannot fill the
 disk. Each schedule counts its own runs and failures, so those numbers are right
 even when the records have gone. The record of its latest run is always kept, and

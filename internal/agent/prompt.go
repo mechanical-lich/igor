@@ -93,14 +93,19 @@ func secretsPrompt(plugins *plugin.Registry) string {
 	}
 	var b strings.Builder
 	b.WriteString("\n\n# Secrets\n\nThe user keeps these keys for plugins to use. You never see their values.\n")
-	inHeader, inAddress := "", ""
+	inHeader, inAddress, whole := "", "", ""
 	for _, s := range all {
 		b.WriteString("- " + s.Name)
 		if about := oneLine(safetext.Clean(s.Description)); about != "" {
 			b.WriteString(": " + about)
 		}
 		b.WriteString(". May be sent to: " + s.SentTo())
-		if s.Query != "" && len(s.Hosts) > 0 {
+		if s.Address {
+			b.WriteString(". A whole address")
+			if whole == "" {
+				whole = s.Name
+			}
+		} else if s.Query != "" && len(s.Hosts) > 0 {
 			b.WriteString(". Goes in the address")
 			if inAddress == "" {
 				inAddress = s.Name
@@ -116,6 +121,9 @@ func secretsPrompt(plugins *plugin.Registry) string {
 	}
 	if inAddress != "" {
 		b.WriteString(`For one that goes in the address, give its name as the fifth argument and igor adds it: http_request("GET", url, "", {}, "` + inAddress + `"). `)
+	}
+	if whole != "" {
+		b.WriteString(`For one that is a whole address, leave the address empty and give its name as the fifth argument; secret() does not work for it: http_request("POST", "", body, {"Content-Type": "application/json"}, "` + whole + `"). `)
 	}
 	b.WriteString("Use https addresses. Never print, return, log or write a secret, or put it in an error. The user has to approve each version of a plugin that uses one, so finish writing it before you run it. Never dismiss a warning about a secret as a false alarm; tell the user about it.")
 	return b.String()

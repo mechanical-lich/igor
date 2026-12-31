@@ -50,7 +50,7 @@ func New(cfg config.Config) (*Sandbox, error) {
 	if err != nil {
 		return nil, fmt.Errorf("open workspace: %w", err)
 	}
-	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace)
+	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace, cfg.HTTP.AllowPrivate)
 	return &Sandbox{
 		secrets:      kept,
 		commands:     cfg.Commands,

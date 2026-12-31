@@ -44,6 +44,9 @@ everything the plugin returned, and whatever it printed. `notify` must be `true`
 `false`; anything else fails the run. Text that merely looks like such a map does not
 count, so a line in a log cannot silence the report.
 
+If the results are [sent somewhere](notifications.md), a run with nothing to report sends
+nothing. There the same signal works for a scheduled plugin without a summary too.
+
 The record of a run keeps the first 50,000 characters of what was collected, also if
 the summary fails, and `bin/igor -task <id>` shows it below the summary. If that is too
 much for `model.context_tokens`, the model gets the beginning, with a mark where it was

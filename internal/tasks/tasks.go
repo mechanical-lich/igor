@@ -21,6 +21,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -79,6 +80,9 @@ type Work struct {
 	// Profile is the model profile to use for either, and where it led when it was
 	// chosen. It is nil if the config had no profiles.
 	Profile *config.Target `json:"profile,omitempty"`
+	// Notify names the notification plugin that the outcome is sent through. Empty
+	// means the default in the config, and "none" that it is not sent.
+	Notify string `json:"notify,omitempty"`
 }
 
 // Validate checks that the work is complete enough to run.
@@ -214,6 +218,8 @@ type Task struct {
 	AcceptedProfile *Accepted `json:"accepted_profile,omitempty"`
 	// CancelRequested asks the server to stop a task that is running.
 	CancelRequested bool `json:"cancel_requested,omitempty"`
+	// Notification is what there was to send of the outcome, if anything.
+	Notification *Notification `json:"notification,omitempty"`
 }
 
 // Schedule creates a task every time it comes due.
@@ -228,6 +234,8 @@ type Schedule struct {
 	// paused it rather than a person.
 	Paused       bool   `json:"paused,omitempty"`
 	PausedReason string `json:"paused_reason,omitempty"`
+	// Notification is what there was to send about the latest pause.
+	Notification *Notification `json:"notification,omitempty"`
 	// Changes is what differed, if it was paused because its plugin was not the
 	// approved version.
 	Changes []Change `json:"changes,omitempty"`
@@ -302,10 +310,11 @@ type Store struct {
 	dir string
 	now func() time.Time
 
-	// finished remembers tasks already seen in a final state, which never
-	// change again, so polling for work does not re-read all of them.
-	mu       sync.Mutex
-	finished map[string]bool
+	// settled remembers tasks already seen in a final state and with nothing left
+	// to send, which never change again, so polling for work does not re-read all
+	// of them.
+	mu      sync.Mutex
+	settled map[string]bool
 }
 
 // Open returns a store for dir. Folders are created on first write.
@@ -580,24 +589,28 @@ func (s *Store) Tasks() []*Task { return s.tasks(func(string) bool { return true
 
 // Unfinished returns the tasks that are queued or running, oldest first.
 func (s *Store) Unfinished() []*Task {
+	return slices.DeleteFunc(s.unsettled(), func(t *Task) bool { return t.Status.Finished() })
+}
+
+func (s *Store) unsettled() []*Task {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	finished := map[string]bool{}
+	settled := map[string]bool{}
 	var out []*Task
 	for _, t := range s.tasks(func(id string) bool {
-		if s.finished[id] {
-			finished[id] = true
+		if s.settled[id] {
+			settled[id] = true
 			return false
 		}
 		return true
 	}) {
-		if t.Status.Finished() {
-			finished[t.ID] = true
+		if t.Status.Finished() && !t.Notification.Pending() {
+			settled[t.ID] = true
 		} else {
 			out = append(out, t)
 		}
 	}
-	s.finished = finished
+	s.settled = settled
 	return out
 }
 
@@ -717,6 +730,7 @@ func (s *Store) resume(id string, approved plugin.Version, seen bool) (*Schedule
 			return err
 		}
 		sch.Paused, sch.PausedReason, sch.Changes, sch.Failures = false, "", nil, 0
+		sch.Notification = nil // the user knows
 		if seen || sch.Kind == KindPlugin && approved.Fingerprint == sch.Yours() {
 			sch.Accepted = nil
 		}
