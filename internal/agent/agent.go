@@ -17,6 +17,7 @@ import (
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
 // Observer is told what happens during a turn as it happens, so a front end
@@ -62,6 +63,9 @@ type Agent struct {
 	base     string
 	sections []string
 	index    pluginIndex
+	// secrets are the user's when base was made, and secretsText what it says of them.
+	secrets     []secrets.Secret
+	secretsText string
 	// noWriting is set if the model may not write plugins.
 	noWriting bool
 
@@ -175,16 +179,15 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 	// In both modes, so that switching does not stop a plugin from loading.
 	plugins.Reserve(DescribePluginTool)
 	plugins.Reserve(DescribeLibraryTool)
-	base := systemPrompt(plugins, false, true)
 	a := &Agent{
 		meter:    newMeter(),
 		model:    model,
 		plugins:  plugins,
 		limits:   limits,
 		observer: observer,
-		messages: []llm.Message{{Role: llm.RoleSystem, Content: base}},
-		base:     base,
 	}
+	a.setBase()
+	a.messages = []llm.Message{{Role: llm.RoleSystem, Content: a.base}}
 	a.useCommands()
 	return a
 }

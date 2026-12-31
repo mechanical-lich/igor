@@ -64,7 +64,7 @@ Ruled out for now: choosing the most relevant plugins per turn, or promoting rec
 
 Done: libraries as things in their own right. A manifest beside the code, versions, `requires`, a check for names that clash, lines and a tool for the model, names of secrets passed to a library, and `-libraries`. Discord and Slack are a library each. See [Libraries](docs/libraries.md). Still open:
 
-- Whether a real model uses a library that fits, and writes a good manifest for one of its own. Not measured
+- Whether a real model uses a library that fits, and writes a good manifest for one of its own. With only a description on its line, qwen4 wrote the request itself 3 times out of 3 on 2026-12-31. Its functions are now on the line, using it is a rule, and the section about secrets points to it. If that is not enough: a warning when a plugin sends to a secret by hand that a library has a function for
 - For the installer: the lowest version of igor that a library needs, a licence and where it comes from. The manifest has no fields for them. Unknown fields draw a warning and no error, so they can be added. A plugin's `requires` can be read without running it only if it is written out in `manifest()`, and a plugin has no version
 - Showing the libraries on the screen. Today only `-libraries` lists them
 

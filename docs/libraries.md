@@ -47,10 +47,15 @@ endfunction
 `import` goes at the top of the plugin, outside the functions. `requires` is explained
 [below](#requirements).
 
-You need not do this yourself. The model has a line about each library with a manifest in
-its instructions, looks up the functions with a tool, `describe_library`, and uses them
-when it writes a plugin. Without such a library it has neither. They cost about 180 tokens
-in every request, and some 13 more for each library.
+You need not do this yourself. The model's instructions tell it to use a library that does
+part of the job. They have a line for each one with a manifest, which shows how its
+functions are called, up to five of them, and a tool, `describe_library`, gives the
+details. Without such a library there is none of this. It costs about 310 tokens in every
+request, and some 20 more for each small library.
+
+If a [secret](secrets.md) is for a library, name the library in what you write about the
+secret, as in "Webhook of my alerts channel in Discord". The model is then shown the
+function to use with that secret, as long as only one library fits.
 
 ## Writing one
 

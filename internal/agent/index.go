@@ -78,6 +78,7 @@ type pluginIndex struct {
 
 	// In both modes; see libraries.go. Both are empty if no library has a manifest.
 	libraryText string
+	secretsText string            // goes in place of the section about secrets
 	libraries   map[string]string // what was told of each
 }
 
@@ -88,7 +89,7 @@ type toldPlugin struct{ file, args string }
 // config.PluginsIndex. Call it before the first Send.
 func (a *Agent) SetPluginMode(mode string) {
 	a.index = pluginIndex{on: mode == config.PluginsIndex}
-	a.base = systemPrompt(a.plugins, a.index.on, !a.noWriting)
+	a.setBase()
 	a.index = a.freshIndex()
 	a.messages = a.withInstructions(a.index)
 	a.toolChars = 0
@@ -100,9 +101,18 @@ func (a *Agent) SetPluginMode(mode string) {
 // before SetPluginMode and UseTasks.
 func (a *Agent) SetWritePlugins(may bool) {
 	a.noWriting = !may
-	a.base = systemPrompt(a.plugins, a.index.on, may)
+	a.setBase()
 	a.messages = a.withInstructions(a.index)
 	a.toolChars = 0
+}
+
+// setBase makes the part of the instructions that does not change during a chat. The
+// secrets are kept with it, so that the section about them can be worded for the
+// libraries there are without also bringing in new secrets.
+func (a *Agent) setBase() {
+	a.base = systemPrompt(a.plugins, a.index.on, !a.noWriting)
+	a.secrets = a.plugins.Sandbox().Secrets().List()
+	a.secretsText = secretsSection(a.secrets, nil)
 }
 
 // withInstructions returns the conversation with the system prompt as it is
@@ -110,6 +120,9 @@ func (a *Agent) SetWritePlugins(may bool) {
 // turn goes back to the messages it started from.
 func (a *Agent) withInstructions(index pluginIndex) []llm.Message {
 	text := a.base
+	if index.secretsText != "" {
+		text = strings.Replace(text, a.secretsText, index.secretsText, 1)
+	}
 	for _, section := range a.sections {
 		text += "\n\n" + section
 	}
@@ -132,7 +145,7 @@ func (a *Agent) withInstructions(index pluginIndex) []llm.Message {
 // freshIndex describes the plugins, in index mode, and the libraries as they are now.
 func (a *Agent) freshIndex() pluginIndex {
 	fresh := pluginIndex{on: a.index.on, told: map[string]toldPlugin{}, asked: a.index.asked}
-	fresh.libraryText, fresh.libraries = a.freshLibraries()
+	fresh.libraryText, fresh.secretsText, fresh.libraries = a.freshLibraries()
 	if !fresh.on {
 		return fresh
 	}

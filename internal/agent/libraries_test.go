@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,8 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
+	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/secrets"
 )
 
 const (
@@ -51,11 +54,8 @@ func TestLibrariesInTheInstructions(t *testing.T) {
 			t.Errorf("%s: libraries are mentioned though none has a manifest", mode)
 		}
 		with, more := open(func(w string) { addLibrary(t, w) }, true)
-		section := libraryHeader
-		for _, fill := range []string{"mail", "mail", "1.3"} {
-			section = strings.Replace(section, "%s", fill, 1)
-		}
-		section = "\n\n" + section + "\n- mail 1.3.1: \"Send mail.\""
+		line := `- mail 1.3.1: "Send mail." mail_send("SECRET", text)`
+		section := "\n\n" + fmt.Sprintf(libraryHeader, "mail", "1.3", `mail_send("SECRET", text)`) + "\n" + line
 		if !strings.Contains(with, section) || strings.Replace(with, section, "", 1) != without {
 			t.Errorf("%s: more has changed than the section:\n%s", mode, with)
 		}
@@ -63,7 +63,7 @@ func TestLibrariesInTheInstructions(t *testing.T) {
 		if more != strings.TrimSuffix(tools, "]")+","+string(def)+"]" {
 			t.Errorf("%s: tools: %s", mode, more)
 		}
-		if size := len(section) + len(def); size > 850 {
+		if size := len(section) + len(def) - len(line); size > 1550 {
 			t.Errorf("%s: %d characters is too much to pay for on every request", mode, size)
 		}
 
@@ -75,6 +75,96 @@ func TestLibrariesInTheInstructions(t *testing.T) {
 		if same, also := open(func(w string) { addLibrary(t, w) }, false); same != reader || also != list {
 			t.Errorf("%s: a model that writes no plugins has no use for this", mode)
 		}
+	}
+}
+
+func TestLibraryLines(t *testing.T) {
+	ag, _ := setup(t, &scriptedModel{}, nil)
+	lib := func(functions int, param string) *plugin.Library {
+		m := &plugin.Manifest{Name: "lib", Version: "1.0", Description: "D."}
+		for i := range functions {
+			m.Functions = append(m.Functions, plugin.Function{Name: fmt.Sprintf("lib_f%d", i), Params: []plugin.Argument{{Name: param}}})
+		}
+		return &plugin.Library{Name: "lib", Manifest: m}
+	}
+	for what, c := range map[string]struct {
+		lib  *plugin.Library
+		want string
+	}{
+		"few":      {lib(2, "x"), `- lib 1.0: "D." lib_f0(x), lib_f1(x)`},
+		"many":     {lib(9, "x"), `- lib 1.0: "D." lib_f0(x), lib_f1(x), lib_f2(x), lib_f3(x), lib_f4(x), and 4 more in describe_library`},
+		"long":     {lib(3, strings.Repeat("x", 100)), `- lib 1.0: "D." lib_f0(` + strings.Repeat("x", 100) + `), lib_f1(` + strings.Repeat("x", 100) + `), and 1 more in describe_library`},
+		"too long": {lib(1, strings.Repeat("x", 300)), `- lib 1.0: "D." and 1 more in describe_library`},
+	} {
+		if got := ag.libraryLine(c.lib); got != c.want {
+			t.Errorf("%s: %s", what, got)
+		}
+	}
+}
+
+// The section about secrets offers a request to copy, which a model takes sooner than
+// a library if nothing there speaks of one.
+func TestSecretsPointToTheLibraries(t *testing.T) {
+	const (
+		hook  = `"hook": {"description": "Where my mail box is", "value": "https://example.com/abcdefgh", "address": true}`
+		other = `"other": {"description": "The door bell", "value": "https://example.com/ijklmnop", "address": true}`
+		token = `"token": {"description": "Mail list", "value": "token-value"}`
+	)
+	own := func(name string) string {
+		return `http_request("POST", "", body, {"Content-Type": "application/json"}, "` + name + `")`
+	}
+	const rule = "If a function under Libraries does the job, call that with the secret's name, and write no request yourself. Only if none does: "
+	address := strings.Replace(mailManifest, `"role": "box",`, `"role": "box", "address": true,`, 1)
+	unmarked := strings.Replace(mailManifest, `, "secret": true`, "", 1)
+	for what, c := range map[string]struct {
+		secrets, manifest string
+		want, not         []string
+	}{
+		"it fits": {hook + "," + token, address,
+			[]string{`A whole address. Use it with mail_send("hook", text) from the library mail` + "\n", rule, own("SECRET"), `secret("token")`}, []string{own("hook"), `mail_send("token"`}},
+		"another is left to show": {hook + "," + other, address, []string{`mail_send("hook", text)`, rule, own("other")}, []string{own("hook"), own("SECRET"), `mail_send("other"`}},
+		"none fits":               {other, address, []string{rule, own("other")}, []string{"Use it with"}},
+		"another kind":            {token, address, []string{rule, `"Bearer " + secret("token")`}, []string{"Use it with"}},
+		"takes no secret":         {hook, unmarked, []string{own("hook")}, []string{rule, "Use it with"}},
+	} {
+		for _, mode := range []string{config.PluginsFull, config.PluginsIndex} {
+			home := t.TempDir()
+			os.WriteFile(filepath.Join(home, "secrets.json"), []byte("{"+c.secrets+"}"), 0o600)
+			model := &scriptedModel{replies: []llm.Message{say("ok")}}
+			ag, workspace := setup(t, model, func(cfg *config.Config) { cfg.Home = home })
+			ag.SetPluginMode(mode)
+			without := ag.Messages()[0].Content
+			if without != ag.base || strings.Contains(without, "ibrar") || !strings.Contains(without, ag.secretsText) {
+				t.Errorf("%s, %s: something about libraries is there without one", what, mode)
+			}
+			addPlugin(t, workspace, "lib/mail.bas", mailCode)
+			addPlugin(t, workspace, "lib/mail.json", c.manifest)
+			send(t, ag, "x")
+			_, text, _ := strings.Cut(model.seen[0][0].Content, "# Secrets")
+			text, _, _ = strings.Cut(text, "\n# ")
+			for _, want := range append(c.want, "Never print, return, log or write a secret") {
+				if !strings.Contains(text, want) {
+					t.Errorf("%s, %s: %q is not in:\n%s", what, mode, want, text)
+				}
+			}
+			for _, not := range c.not {
+				if strings.Contains(text, not) {
+					t.Errorf("%s, %s: %q is in:\n%s", what, mode, not, text)
+				}
+			}
+		}
+	}
+
+	// With two libraries of that name in the description there is no telling which.
+	s := secrets.Secret{Name: "x", Description: "Slack, not Discord", Address: true}
+	lib := func(name string) *plugin.Library {
+		return &plugin.Library{Name: name, Manifest: &plugin.Manifest{Name: name, Functions: []plugin.Function{{Name: name + "_send", Params: []plugin.Argument{{Name: "a", Secret: true}}}}}}
+	}
+	if use, _ := functionFor(s, []*plugin.Library{lib("discord"), lib("slack")}); use != "" {
+		t.Errorf("a guess: %s", use)
+	}
+	if use, from := functionFor(s, []*plugin.Library{lib("disc"), lib("slack")}); use != `slack_send("x")` || from != "slack" {
+		t.Errorf("%q from %q", use, from)
 	}
 }
 
@@ -133,7 +223,7 @@ func TestLibraryNews(t *testing.T) {
 		}
 		for request, want := range map[int]string{
 			2: LibraryProblemHeader + "\n- mail: plugins/lib/mail.json: the function send has to begin with mail_",
-			3: NewLibraryHeader + "\n- mail 1.3.1: mail_send(box, text)",
+			3: NewLibraryHeader + "\n- mail 1.3.1: \"Send mail.\" mail_send(\"SECRET\", text)",
 			5: `it imports the library mail, but its manifest does not say so. Add "requires": {"mail": "1.3"}`,
 			6: NoLibraryHeader + "\n- mail",
 			7: NewLibraryHeader + "\n- mail 1.3.1",

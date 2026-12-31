@@ -34,7 +34,7 @@ The name may have letters, digits and `_`. For each secret:
 
 | Setting | Meaning |
 |---|---|
-| `description` | What it is for. You and the model see this. |
+| `description` | What it is for. You and the model see this. Name the service: if there is a [library](libraries.md#using-one) for it, the model is then told to use that. |
 | `value` | The secret itself, at least 8 characters. |
 | `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
 | `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
