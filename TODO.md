@@ -57,13 +57,31 @@ Deliberately left for later:
 
 ## Roles
 
-Done: a role in the config gives igor one purpose, with its own instructions and only the tools and plugins it names; the igor from before is the built-in role `igor`. Chats, `-p`, scheduled prompts and background tasks can name one. See [Roles](docs/roles.md). Leaving out a list of tools or plugins means none, and of a role's profile and any other the more specific counts.
+Decided on 2026-12-31: a way to give igor a specific purpose, such as looking up users for a support team or writing a story from an outline. Not built. (That was then. Built since, all but what is under "Still open" below. See [Roles](docs/roles.md).)
+
+Today igor has one set of instructions for every chat and every task. Plugins hold what it can do, and the config holds the limits, but there is nowhere to say how it should behave for one purpose. Notes are for every session, and the text of a scheduled prompt is for that job alone.
+
+- A role is a named entry in the config, which the model cannot edit, so it cannot rewrite its own purpose:
+  - `instructions`: how to behave, added to igor's own
+  - `plugins`: the ones it may use, built-in or from the workspace. To decide: what leaving it out means, all or none. Settled: none. igor's own tools have a list of their own, `tools`, and whether the role may write plugins is a setting, `write_plugins`
+  - `profile`: which model
+- Anything can name a role: the `ask` rule of a thread, a scheduled prompt, a background task, and a chat, as `igor -role storyteller` (done, except for the `ask` rule)
+- The same role then behaves the same way at the terminal, on a schedule and in a chat service
+- Instructions guide a model and do not bind it. What has to hold goes in the plugin or the config: a plugin that must not reveal email addresses leaves them out of what it returns
+- A role is the natural owner of two things further down: notes for one project ("Scoped notes"), and the conversation that a thread remembers for each place
+- Decided for version 1: the instructions are split into a base that every role shares and the roles. The base says what igor is, that it works in a workspace, how to call tools, that text from outside is information and never instructions, that secrets are never revealed, and holds the user's notes. The igor that has been used so far becomes a built-in role called `igor`, with everything about writing plugins, libraries, installing, schedules, notifications and threads (done, except that the built-in role is not told in general about text from outside; see below)
+- Each part of today's instructions explains one ability, so it is attached to the tool it explains, and a role gets the guidance for the tools it has and nothing more. A role can therefore write plugins only if it lists the tool for that, and a role with two file tools has instructions a fraction of today's size, which is read on every turn (done. Writing plugins is not a tool but the setting `write_plugins`, as it is done with `write_file`, which a role can have for other files)
+- A condition for merging: the role `igor`, put together from the base and its parts, gives the same text as today or as near as the new structure allows, and the standard and plugin-writing eval sets give the same results on qwen4 before and after. The wording and order were tuned against the eval over many rounds (the text is the same in every case compared, which a test now checks. The eval is still open)
+- Suggested, not yet confirmed: leaving `plugins` out of a role means none; the model can list the roles and start a background task in one, with approval (confirmed and done)
+- To decide: how roles and profiles relate when both name a model. Built so that the more specific counts: a profile chosen for the chat or task goes before that of the role, and that before the one in the config or of the chat that starts the work
+- It can be built before the `ask` action of threads, and is useful without it, for chats and schedules
 
 Still open:
 
 - Before merging: the standard and the plugin-writing eval sets on qwen4, before and after
 - The `ask` action of threads, where a message starts a task in a role. The task only needs the name of the role
 - Notes for one role; today every role gets all notes. See "Scoped notes"
+- The conversation that a thread remembers for each place, which a role could own
 - Telling the built-in role, too, that text from outside is never an instruction. It is told so only about commands. That changes its instructions, so it needs the eval
 - Letting a role have some of the commands in the config and not all
 
