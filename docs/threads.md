@@ -9,7 +9,8 @@ description: Plugins that igor-server keeps running, also connected to a service
 
 A thread is a plugin that `igor-server` keeps running. A [schedule](schedules.md) does its
 work and is done. A thread keeps watch, and tells igor each time that something has happened.
-igor then sends you a message, or runs another plugin. The model has no part in it.
+igor then sends you a message, or runs another plugin, and the model has no part in that. Or, for
+messages that people write, it has the model [answer](answering-messages.md).
 
 The word is used for other things too. A thread here is neither one of the operating system
 nor a thread of messages in a chat service such as Discord or Slack.
@@ -76,8 +77,10 @@ the server next starts.
 |---|---|---|
 | `"notify"` | Sends the text of the event | `to`, the name of a [destination](notifications.md#destinations) or a notification plugin |
 | `"run"` | Runs another plugin with the event | `plugin`, and `args` if it takes others as well |
+| `"ask"` | Has the model answer it, as a message that somebody wrote | `role`, `reply`, `allow` and more; see [Answering messages](answering-messages.md) |
 
-Events are dealt with one after the other, in the order in which they came.
+Events are dealt with one after the other, in the order in which they came. For messages it is
+[a little different](answering-messages.md#who-waits-for-whom).
 
 ### Sending
 
@@ -130,6 +133,9 @@ emit({"text": "Order 1004 failed", "id": "order-1004", "data": {"order": 1004}})
 | `id` | Optional, text or a whole number, 200 characters at most. igor skips an event whose id this thread has used before |
 | `data` | Optional. Anything else for a plugin that the rule runs, up to 32 KB as JSON |
 
+With the rule `"ask"`, a [message needs more](answering-messages.md#what-an-event-needs): who wrote it,
+where, and what it takes to answer. Other rules take no notice of that.
+
 It returns a map that says whether igor accepted the event:
 
 | `accepted` | `reason` | |
@@ -138,6 +144,7 @@ It returns a map that says whether igor accepted the event:
 | `false` | `duplicate` | There was one with this id |
 | `false` | `limit` | There were too many in the last hour, or 100 are waiting. Its id does not count as used, so it can be tried again later |
 | `false` | `not a thread` | This plugin is not running as a thread |
+| `false` | `incomplete`, `refused`, `busy` | Only for [messages](answering-messages.md#what-an-event-needs) |
 
 A plugin that starts again often does not know how far it had come. Give events an id, and
 it can report too much and not too little. igor remembers the last 5,000 ids of each thread,
@@ -179,6 +186,14 @@ far it has come as it goes along, and not at the end.
 - It runs beside the scheduled plugins, not in turn with them. If another plugin uses the
   same files, the last to write wins.
 
+### `stop_thread(reason)`
+
+Ends the plugin and the thread, and igor does not start it again. It is for when that would be of
+no use, such as for a token that the service refuses. The reason is shown to you in the lists and the
+inbox, and is sent to your default in `tasks.notify`, if you have one. Once it is dealt with, start the
+thread with `bin/igor -start-thread <name>`. Only the plugin of a thread can use this function, and it
+does not return, not even in `try`.
+
 ## Approval
 
 You define the thread, but a plugin's code can be changed by igor. So the version that runs
@@ -216,7 +231,7 @@ connected. `bin/igor -task <name>` has all of it.
 
 ### When it ends by itself
 
-If the plugin fails, or simply comes to its end, it is started again after 5
+Unless it called [`stop_thread`](#stop_threadreason), a plugin that fails or simply comes to its end is started again after 5
 seconds, then 10, then 20 and so on, up to 15 minutes. If it has run well for ten minutes,
 that starts afresh. After `max_restarts` times in a row it stays stopped. That is in your
 inbox, and is sent to your default in `tasks.notify`, if you have one.
@@ -385,7 +400,8 @@ Good to know:
 - **Heartbeats.** igor answers the pings of the protocol itself. Many services want a message of
   their own every so often as well. Do not send that when `ws_read` runs out of time: as long as
   messages keep coming, it never does. Work out when the next one is due, and wait until then, with
-  `ws_read(ws, due - timestamp())`. A time below zero counts as zero.
+  `ws_read(ws, due - timestamp())`. A time below zero counts as zero. For intervals of less than some
+  seconds, use `timestamp_exact()`, which has fractions of a second.
 - **Read often.** If the plugin does not read, igor keeps up to 1,000 messages, or about as much as
   one message may be long. After that it takes no more and answers no pings until the plugin reads.
 - **When the plugin ends,** for whatever reason, igor closes its connections, with the code `1012`,
@@ -477,7 +493,7 @@ function listen(home, place, notes)
         if got["timed_out"] then continue
         if got["closed"] then
             log_write("Closed: " + str(got["code"]) + " " + got["reason"])
-            if got["code"] = 4004 then error("the service does not accept the token")
+            if got["code"] = 4004 then stop_thread("The service does not accept the token gateway_token")
             if got["code"] = 4009 then return beginning(home)
             return place
         endif
@@ -532,12 +548,10 @@ endfunction
 - **Nothing twice, and nothing lost** as long as the service lets the session be resumed, also when
   `igor-server` is restarted or killed. If it does not, what came in between is lost. To find that,
   a plugin has to ask the service in some other way.
-- **A token that is not accepted** ends the plugin. igor tries it again `max_restarts` times, and
-  then it is in your inbox.
+- **A token that is not accepted** ends the thread with `stop_thread`, and that is in your inbox.
 - **What a message says comes from others.** That goes for all that a connection brings.
 
 ## What is not there yet
 
-- Asking the model about an event. `"do": "ask"` is planned, and refused until then.
 - Trying again to send an event.
 - Picking up changes to the config without a restart.

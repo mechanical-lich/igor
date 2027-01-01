@@ -98,6 +98,14 @@ config, the next run uses it as it is then. If you remove it, the run fails and 
 A background task or scheduled prompt cannot start other work, whatever its role: nobody is
 there to approve it. The tools for that only count in chats.
 
+### Answering messages
+
+The rule of a [thread](threads.md) can have the model [answer messages](answering-messages.md) that
+people write, and names the role for that. Whatever the role has, such a message cannot use
+`remember`, `forget`, any tool for schedules and tasks, `search_plugins` or `install_plugin`, and cannot
+write plugins. Your notes are not shown to the model then. It is best to make a role for it that has only
+what those people may use.
+
 [Summaries](summaries.md) and notification plugins do not use roles.
 
 ## Which profile counts
@@ -151,7 +159,8 @@ In this order:
    revealed.
 3. The role's own instructions.
 4. What explains the tools that the role has.
-5. Your [notes](chats-and-notes.md#notes), which every role gets.
+5. Your [notes](chats-and-notes.md#notes), which every role gets, except when it
+   [answers messages](#answering-messages).
 
 The role's text comes early because that is where a model learns who it is. The built-in role
 does not have the second part: its instructions say this where they explain commands and

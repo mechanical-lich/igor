@@ -42,6 +42,8 @@ type EventRule struct {
 	// it gets besides.
 	Plugin string
 	Args   json.RawMessage
+	// Ask is there for DoAsk.
+	Ask *AskRule
 }
 
 // EventAction is a kind of rule. A new one needs a constant here, a case in check and
@@ -51,10 +53,8 @@ type EventAction string
 const (
 	DoNotify EventAction = "notify" // send its text
 	DoRun    EventAction = "run"    // call a plugin with it
+	DoAsk    EventAction = "ask"    // have the model answer it; see ask.go
 )
-
-// laterActions are planned. A config that uses one is refused with that reason.
-var laterActions = []EventAction{"ask"}
 
 // EventArg is the argument in which the plugin of a DoRun rule gets the event.
 const EventArg = "event"
@@ -157,6 +157,16 @@ func readThread(name string, data []byte) (Thread, error) {
 	if len(given.Events) == 0 {
 		return s, errors.New(`it needs "events", which says what comes of them, such as {"do": "notify", "to": "ops"}`)
 	}
+	var what struct {
+		Do EventAction `json:"do"`
+	}
+	if json.Unmarshal(given.Events, &what) == nil && what.Do == DoAsk {
+		if s.Rule.Ask, err = readAskRule(given.Events); err != nil {
+			return s, fmt.Errorf(`"events": %w`, err)
+		}
+		s.Rule.Do = DoAsk
+		return s, nil
+	}
 	rule := struct {
 		Do     EventAction     `json:"do"`
 		To     string          `json:"to"`
@@ -164,14 +174,6 @@ func readThread(name string, data []byte) (Thread, error) {
 		Args   json.RawMessage `json:"args"`
 	}{}
 	if err := readStrictly(given.Events, &rule); err != nil {
-		// What a later version knows can have settings of its own. That it is not
-		// there yet is the better thing to say.
-		var only struct {
-			Do EventAction `json:"do"`
-		}
-		if json.Unmarshal(given.Events, &only) == nil && slices.Contains(laterActions, only.Do) {
-			return s, only.Do.unknown()
-		}
 		return s, fmt.Errorf(`"events": %w`, err)
 	}
 	s.Rule = EventRule{Do: rule.Do, To: rule.To, Plugin: rule.Plugin}
@@ -216,12 +218,9 @@ func readArgs(what string, raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func (a EventAction) unknown() error {
-	knows := fmt.Sprintf("This version of igor knows %q, which sends the text of an event, and %q, which gives it to a plugin", DoNotify, DoRun)
-	switch {
-	case a == "":
+	knows := fmt.Sprintf("This version of igor knows %q, which sends the text of an event, %q, which gives it to a plugin, and %q, which has the model answer it", DoNotify, DoRun, DoAsk)
+	if a == "" {
 		return errors.New(`"events" needs a "do". ` + knows)
-	case slices.Contains(laterActions, a):
-		return fmt.Errorf(`"do": %q is planned, but not available yet. %s`, a, knows)
 	}
 	return fmt.Errorf(`"do": %q is not something that can be done with an event. %s`, a, knows)
 }
@@ -275,6 +274,10 @@ func (c *Config) checkThread(s Thread) error {
 			if eventArgRE.MatchString(m.name) {
 				return fmt.Errorf(`"events": "args" cannot have %q, in which igor gives the plugin the event`, m.name)
 			}
+		}
+	case DoAsk:
+		if err := c.checkAsk(s, rule.Ask); err != nil {
+			return fmt.Errorf(`"events": %w`, err)
 		}
 	default:
 		return rule.Do.unknown()

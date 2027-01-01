@@ -33,6 +33,9 @@ func run() error {
 	listTools := flag.Bool("tools", false, "list the available tools and exit")
 	listChats := flag.Bool("chats", false, "list saved chats and exit")
 	deleteChat := flag.String("delete-chat", "", "delete the saved chat with this id, and its session logs, and exit")
+	listTalks := flag.Bool("conversations", false, "list the conversations with people who write to igor through a thread, and exit")
+	readTalk := flag.String("conversation", "", "show what was said in the conversation with this id (see -conversations) and exit")
+	deleteTalk := flag.String("delete-conversation", "", "delete the conversation with this id, with its logs and the records of its tasks, and exit")
 	resume := flag.Bool("resume", false, "continue the most recent saved chat")
 	chatID := flag.String("chat", "", "continue the saved chat with this id (see -chats)")
 	listTasks := flag.Bool("tasks", false, "list schedules and recent background tasks and exit")
@@ -120,6 +123,22 @@ func run() error {
 		return printChats(a)
 	case *deleteChat != "":
 		return removeChat(a, *deleteChat)
+	case *listTalks:
+		return printConversations(a)
+	case *readTalk != "":
+		text, err := a.ConversationText(*readTalk)
+		if err != nil {
+			return err
+		}
+		fmt.Print(safetext.Clean(text))
+		return nil
+	case *deleteTalk != "":
+		logs, err := a.DeleteConversation(*deleteTalk)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Deleted the conversation %s and %s.\n", *deleteTalk, app.CountLogs(logs))
+		return nil
 	case *listProfiles:
 		printProfiles(a)
 		return nil
@@ -224,6 +243,24 @@ func printChats(a *app.App) error {
 		fmt.Printf("%-17s  %-16s  %5d  %s\n", c.ID, c.Updated.Format("2006-01-02 15:04"), c.Turns, c.Title)
 	}
 	fmt.Println("\nContinue one with: igor -chat <ID>    or the most recent with: igor -resume")
+	return nil
+}
+
+// printConversations carries out -conversations.
+func printConversations(a *app.App) error {
+	all, err := a.Conversations()
+	if err != nil {
+		return err
+	}
+	if len(all) == 0 {
+		fmt.Println("There are no conversations. Those with people who write to igor through a thread are listed here, and not your own chats.")
+		return nil
+	}
+	fmt.Printf("%-32s  %-16s  %5s  %s\n", "ID", "LAST USED", "TURNS", "STARTED WITH")
+	for _, c := range all {
+		fmt.Printf("%-32s  %-16s  %5d  %s\n", c.ID, c.Updated.Format("2006-01-02 15:04"), c.Turns, oneLine(c.Title, 80))
+	}
+	fmt.Println("\nRead one with: igor -conversation <ID>    or delete it with: igor -delete-conversation <ID>")
 	return nil
 }
 

@@ -39,6 +39,9 @@ const (
 	// RoleHandler is the plugin that gets the events. A run of it is a task like that of
 	// a schedule, but it is an event that brings it about and not the time.
 	RoleHandler Role = "handler"
+	// RoleReply is the plugin that sends the answers to messages. It takes the place of a
+	// handler. Its runs are no tasks.
+	RoleReply Role = "reply"
 )
 
 // InWords says when it runs.
@@ -48,6 +51,8 @@ func (s *Schedule) InWords() string {
 		return "continuously"
 	case RoleHandler:
 		return "for each event of the thread " + s.Thread
+	case RoleReply:
+		return "for each message of the thread " + s.Thread + " that is answered"
 	}
 	return s.Timing.InWords()
 }
@@ -73,8 +78,8 @@ type TaskEvent struct {
 // Thread is what there is about one thread.
 type Thread struct {
 	Name string
-	// Main is the record of its plugin, and Handler that of the plugin its rule runs, or
-	// nil.
+	// Main is the record of its plugin, and Handler that of the plugin its rule runs or
+	// answers with, or nil.
 	Main, Handler *Schedule
 	State         *ThreadState
 }
@@ -103,10 +108,10 @@ func (s *Store) ThreadRecords() map[string]*Thread {
 			th = &Thread{Name: sch.Thread}
 			byName[sch.Thread] = th
 		}
-		if sch.Role == RoleHandler {
-			th.Handler = sch
-		} else {
+		if sch.Role == RoleThread {
 			th.Main = sch
+		} else {
+			th.Handler = sch
 		}
 	}
 	maps.DeleteFunc(byName, func(_ string, th *Thread) bool { return th.Main == nil })
@@ -152,24 +157,28 @@ func (s *Store) SyncThread(th config.Thread) (*Thread, error) {
 		wanted = append(wanted, Schedule{Role: RoleHandler, Work: Work{Kind: KindPlugin, Title: th.Name + ": " + th.Rule.Plugin, Plugin: th.Rule.Plugin, Args: th.Rule.Args}})
 	}
 
+	if th.Rule.Do == config.DoAsk {
+		wanted = append(wanted, Schedule{Role: RoleReply, Work: Work{Kind: KindPlugin, Title: th.Name + ": " + th.Rule.Ask.Reply, Plugin: th.Rule.Ask.Reply}})
+	}
+
 	release, err := s.lock()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	there := map[bool]*Schedule{} // by whether it is the handler
+	there := map[bool]*Schedule{} // by whether it is that of the thread itself
 	for _, sch := range s.Schedules() {
 		if sch.Thread == th.Name {
-			there[sch.Role == RoleHandler] = sch
+			there[sch.Role == RoleThread] = sch
 		}
 	}
 	for _, want := range wanted {
-		sch := there[want.Role == RoleHandler]
-		delete(there, want.Role == RoleHandler)
+		sch := there[want.Role == RoleThread]
+		delete(there, want.Role == RoleThread)
 		before, _ := json.Marshal(sch)
 		if sch == nil {
 			sch = &Schedule{ID: s.unusedID("s"), Thread: th.Name, Created: s.now(), Paused: true, PausedAt: s.now(), PausedReason: notYetApproved(want.Plugin)}
-		} else if sch.Plugin != want.Plugin {
+		} else if sch.Plugin != want.Plugin || sch.Role != want.Role { // or approved for something else
 			sch.Paused, sch.PausedAt, sch.PausedReason = true, s.now(), notYetApproved(want.Plugin)+". Before, the config named "+OneLine(sch.Plugin, 64)
 			sch.Fingerprint, sch.Commands, sch.Changes, sch.Accepted, sch.Failures = "", nil, nil, nil, 0
 		}
@@ -299,6 +308,8 @@ type Event struct {
 	Text   string          `json:"text"`
 	Data   json.RawMessage `json:"data,omitempty"`
 	At     time.Time       `json:"at"`
+	// Message is there if somebody wrote it, for the model to answer.
+	Message *Message `json:"message,omitempty"`
 	// TaskID is the task that deals with it, if there is one.
 	TaskID string `json:"task_id,omitempty"`
 	// Notice is set for one of igor's own: that events were dropped.
@@ -333,6 +344,10 @@ type EventCount struct {
 	Minute   time.Time `json:"minute"`
 	Accepted int       `json:"accepted,omitempty"`
 	Dropped  int       `json:"dropped,omitempty"`
+	// The rest is about messages for the model; see ask.go.
+	Refused int `json:"refused,omitempty"`
+	Busy    int `json:"busy,omitempty"`
+	Failed  int `json:"failed,omitempty"`
 }
 
 // SendFailure is one event whose text could not be sent.
@@ -374,6 +389,13 @@ type ThreadState struct {
 	Pending  []Event       `json:"pending,omitempty"`
 	Failures []SendFailure `json:"failures,omitempty"`
 	Seen     []string      `json:"seen,omitempty"` // of the ids, a hash
+
+	// The rest is for a thread whose messages the model answers; see ask.go. Senders are by
+	// a hash of who they are. RefusedRow is for refusals what Dropped is for drops.
+	Senders     map[string]*SenderHour `json:"senders,omitempty"`
+	Outbox      []Delivery             `json:"outbox,omitempty"`
+	RefusedRow  int                    `json:"refused_row,omitempty"`
+	LastRefused time.Time              `json:"last_refused,omitzero"`
 }
 
 // Connection is a websocket that the plugin of a thread has open.
@@ -491,7 +513,11 @@ func (s *ThreadState) LastHour(now time.Time) (accepted, dropped int) {
 func (s *ThreadState) Clone() *ThreadState {
 	c := *s
 	c.Hour, c.Pending, c.Failures, c.Seen = slices.Clone(s.Hour), slices.Clone(s.Pending), slices.Clone(s.Failures), slices.Clone(s.Seen)
-	c.Connections = slices.Clone(s.Connections)
+	c.Connections, c.Outbox = slices.Clone(s.Connections), slices.Clone(s.Outbox)
+	c.Senders = maps.Clone(s.Senders)
+	for who, one := range c.Senders {
+		c.Senders[who] = &SenderHour{slices.Clone(one.Messages), one.Told}
+	}
 	return &c
 }
 
@@ -601,6 +627,9 @@ func (s *Store) Connected(th *Thread) string {
 
 // Counts says how many events there were.
 func (s *Store) Counts(th *Thread) string {
+	if th.Asks() {
+		return s.askCounts(th)
+	}
 	accepted, dropped := th.State.LastHour(s.now())
 	text := fmt.Sprintf("%d accepted and %d dropped in the last hour", accepted, dropped)
 	if n := len(th.State.Pending); n > 0 {
@@ -622,12 +651,19 @@ func (s *Store) threadListing(b *strings.Builder, all []*Thread) {
 			last = s.when(at)
 		}
 		accepted, dropped := th.State.LastHour(s.now())
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d accepted, %d dropped\t%d\n", th.Name, th.Main.ID, OneLine(th.Main.Plugin, 64), s.How(th, false), last, accepted, dropped, th.State.Restarts)
+		hour := fmt.Sprintf("%d accepted, %d dropped", accepted, dropped)
+		if th.Asks() {
+			hour = s.askHour(th)
+		}
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\t%d\n", th.Name, th.Main.ID, OneLine(th.Main.Plugin, 64), s.How(th, false), last, hour, th.State.Restarts)
 	}
 	w.Flush()
 	for _, th := range all {
 		if text := s.Connected(th); text != "" {
 			fmt.Fprintf(b, "  %s is %s\n", th.Name, text)
+		}
+		if th.Asks() {
+			fmt.Fprintf(b, "  %s is answered by the model: %s\n", th.Name, s.askNow(th))
 		}
 		if waits := th.Waits(); waits != nil && !th.Main.Stopped {
 			fmt.Fprintf(b, "  %s: %s\n    To look at it and decide: %s\n", th.Name, OneLine(waits.PausedReason, 600), waits.ToResume())
@@ -658,7 +694,11 @@ func (s *Store) threadDetails(b *strings.Builder, sch *Schedule) {
 		line(b, "Not sent", "the latest failure, on %s, %s: %s", s.when(f.At), Through(f.To, f.Plugin), OneLine(f.Error, 600))
 	}
 	if th.Handler != nil && th.Handler.ID != sch.ID {
-		line(b, "Handler", "%s gets each event; see igor -task %s", OneLine(th.Handler.Plugin, 64), th.Handler.ID)
+		does := "gets each event"
+		if th.Asks() {
+			does = "sends the answers of the model"
+		}
+		line(b, "Handler", "%s %s; see igor -task %s", OneLine(th.Handler.Plugin, 64), does, th.Handler.ID)
 	}
 	line(b, "Log", "igor -plugin-log %s", OneLine(sch.Plugin, 64))
 }
@@ -681,9 +721,14 @@ func (s *Store) threadNews(since Seen, in *Inbox) (out []Entry) {
 		}
 		if state := th.State; state.LastDrop.After(since.At) {
 			in.News++
+			what := "events were dropped"
+			if th.Asks() {
+				what = "messages were turned away"
+			}
 			dropped = append(dropped, Entry{Heading: "Threads that reported more than they may:", ID: "dropped " + th.Name, About: th.Main.ID,
-				Text: fmt.Sprintf("%s (%s): %d of its events were dropped, the latest on %s. Its limit is max_per_hour in the config", th.Name, th.Main.ID, state.Dropped, s.Show(state.LastDrop))})
+				Text: fmt.Sprintf("%s (%s): %d of its %s, the latest on %s. Its limit is max_per_hour in the config", th.Name, th.Main.ID, state.Dropped, what, s.Show(state.LastDrop))})
 		}
+		dropped = append(dropped, s.refusedNews(th, since, in)...)
 		count := 0
 		for _, f := range th.State.Failures {
 			if f.At.After(since.At) {
@@ -700,8 +745,13 @@ func (s *Store) threadNews(since Seen, in *Inbox) (out []Entry) {
 					text = fmt.Sprintf("%d events; the latest", count)
 				}
 			}
+			try := "To try sending: igor -notify-test " + OneLine(f.To, 64)
+			if th.Asks() {
+				text = strings.ReplaceAll(text, "event", "notice")
+				try = "These say how far a message is, such as that it was accepted. Answers are told of apart"
+			}
 			unsent = append(unsent, Entry{Heading: "Events that could not be sent:", ID: "unsent " + th.Name, About: th.Main.ID,
-				Text: fmt.Sprintf("%s (%s): %s could not be sent %s on %s: %s\n  It is not sent again. To try sending: igor -notify-test %s", th.Name, th.Main.ID, text, Through(f.To, f.Plugin), s.Show(f.At), OneLine(f.Error, 600), OneLine(f.To, 64))})
+				Text: fmt.Sprintf("%s (%s): %s could not be sent %s on %s: %s\n  It is not sent again. %s", th.Name, th.Main.ID, text, Through(f.To, f.Plugin), s.Show(f.At), OneLine(f.Error, 600), try)})
 		}
 	}
 	return slices.Concat(unsent, dropped, waiting)

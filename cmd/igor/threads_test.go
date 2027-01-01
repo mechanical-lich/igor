@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/mechanical-lich/igor/internal/chat"
+	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -15,7 +17,7 @@ func TestThreadsFromTheCommandLine(t *testing.T) {
 		c.write("igor.json", strings.TrimSuffix(string(raw), "}")+`, "threads": `+threads+`}`)
 	}
 	with(`{"feed": {"plugin": "greet", "events": {"do": "ask"}}}`)
-	if _, stderr, code := c.run("", "-tasks"); code != 1 || !strings.Contains(stderr, `threads: "feed": "do": "ask" is planned, but not available yet`) {
+	if _, stderr, code := c.run("", "-tasks"); code != 1 || !strings.Contains(stderr, `threads: "feed": "events": "do": "ask" needs a "role"`) {
 		t.Errorf("exit %d, %q", code, stderr)
 	}
 	with(`{"feed": {"plugin": "greet", "run": "5m", "events": {"do": "notify", "to": "post"}}}`)
@@ -74,5 +76,45 @@ func TestThreadsFromTheCommandLine(t *testing.T) {
 	}
 	if _, stderr, _ := c.run("no\n", "-start-thread", "feed"); !strings.Contains(stderr, "+ ' changed") {
 		t.Errorf("asked %q", stderr)
+	}
+}
+
+func TestConversationsFromTheCommandLine(t *testing.T) {
+	c := newCommand(t)
+	raw, _ := os.ReadFile(c.path("igor.json"))
+	c.write("igor.json", strings.TrimSuffix(string(raw), "}")+`, "threads": {"chat": {"plugin": "greet", "events": {"do": "ask", "role": "igor", "reply": "answer", "allow": {"senders": ["*"]}}}}}`)
+	_, stderr, _ := c.run("", "-p", "x")
+	for _, want := range []string{"in the role igor, but without cancel_task", "write_plugins: no message from outside may use those", "use every plugin there is", "answers nobody yet", "answers ANYONE who writes, nowhere", "there is none named answer yet"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("no warning with %q:\n%s", want, stderr)
+		}
+	}
+	if stdout, _, _ := c.run("", "-conversations"); !strings.Contains(stdout, "There are no conversations") {
+		t.Errorf("printed %q", stdout)
+	}
+	of := chat.OpenThread(c.path("home/conversations/chat"), "chat")
+	talk := of.New("m")
+	talk.Conversation = "k"
+	if err := of.Save(talk, []llm.Message{{Role: "system", Content: "S"}, {Role: "user", Content: "[Message from u1, in p]\nhi\x1b[1m"}, {Role: "assistant", Content: "hello"}}); err != nil {
+		t.Fatal(err)
+	}
+	id := "chat/" + talk.ID
+	if stdout, _, _ := c.run("", "-conversations"); !strings.Contains(stdout, id) {
+		t.Errorf("printed %q", stdout)
+	}
+	if stdout, _, _ := c.run("", "-chats"); strings.Contains(stdout, talk.ID) {
+		t.Errorf("it is among the chats: %q", stdout)
+	}
+	if stdout, _, _ := c.run("", "-conversation", id); !strings.Contains(stdout, "hi␛[1m\n\nigor: hello") {
+		t.Errorf("printed %q", stdout)
+	}
+	if _, stderr, code := c.run("", "-delete-conversation", "../chats/x"); code != 1 || !strings.Contains(stderr, "is not the id of a conversation") {
+		t.Errorf("exit %d, %q", code, stderr)
+	}
+	if stdout, _, code := c.run("", "-delete-conversation", id); code != 0 || !strings.Contains(stdout, "Deleted the conversation "+id) {
+		t.Errorf("exit %d, %q", code, stdout)
+	}
+	if stdout, _, _ := c.run("", "-conversations"); strings.Contains(stdout, id) {
+		t.Errorf("printed %q", stdout)
 	}
 }

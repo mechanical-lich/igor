@@ -282,6 +282,12 @@ const notResumed = "the schedule was not resumed: "
 
 func (t *taskTools) checkArgs(sch *tasks.Schedule, tool *plugin.Tool) error {
 	args := sch.Args
+	if sch.Role == tasks.RoleReply && !tool.Replier {
+		return plugin.NoReplier(tool.Name)
+	}
+	if sch.Role != tasks.RoleReply && tool.Replier {
+		return plugin.OnlyForReplies(tool.Name)
+	}
 	if sch.Role == tasks.RoleHandler {
 		args = withEvent(args)
 	}

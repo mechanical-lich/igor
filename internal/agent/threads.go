@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/plugin"
+	"github.com/mechanical-lich/igor/internal/sandbox"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -117,6 +119,8 @@ func (t *taskTools) threadQuestion(sch *tasks.Schedule, file string, same bool) 
 		intro = "igor wants to run a thread in your config. Its plugin is the version you approved, but a command that it uses is not defined as it was then:"
 	case sch.Fingerprint == "" && sch.Role == tasks.RoleHandler:
 		intro = "Your config gives the events of a thread to a plugin that you have not approved for this yet:"
+	case sch.Fingerprint == "" && sch.Role == tasks.RoleReply:
+		intro = "Your config has the answers to messages sent by a plugin that you have not approved for this yet:"
 	case sch.Fingerprint == "":
 		intro = "Your config has a thread with a plugin that you have not approved for this yet:"
 	default:
@@ -129,12 +133,21 @@ func (t *taskTools) threadQuestion(sch *tasks.Schedule, file string, same bool) 
 	after := "It does so from now on, whenever igor-server is running, until you stop the thread or take it out of the config. If the code changes, igor stops the thread and asks you again."
 	if conf, ok := t.plugins.Threads().Find(sch.Thread); ok {
 		what += "\n  Events:     "
-		if conf.Rule.Do == config.DoNotify {
+		switch conf.Rule.Do {
+		case config.DoNotify:
 			what += "the text of each is sent " + ruleTo(t.plugins.Destinations(), conf.Rule.To)
-		} else {
+		case config.DoRun:
 			what += "each is given to the plugin " + conf.Rule.Plugin
+		case config.DoAsk:
+			what += "each is a message that the model answers in the role " + conf.Rule.Ask.InRole + ", with nobody watching"
 		}
 		what += fmt.Sprintf(", at most %d an hour", conf.MaxPerHour)
+		if conf.Rule.Do == config.DoAsk {
+			what += t.askLines(conf.Rule.Ask)
+		}
+	}
+	if sch.Role == tasks.RoleReply {
+		what += "\n  NOTE:       it sends what the model answers, and igor does not see where to. That is up to its code."
 	}
 	if sch.Role == tasks.RoleHandler {
 		what += "\n  NOTE:       an event can hold text from outsiders, such as a line of a log. The plugin gets it as the argument " + config.EventArg + "."
@@ -144,6 +157,16 @@ func (t *taskTools) threadQuestion(sch *tasks.Schedule, file string, same bool) 
 		used = secretLines(t.plugins, t.plugins.ReadSecretUse(v)) + commandLines(t.plugins, plugin.CommandsOf(v))
 	}
 	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, used+what, after)
+}
+
+// askLines say who may ask, what the model may use for them, and who sends the answers.
+func (t *taskTools) askLines(rule *config.AskRule) string {
+	text := "\n  Allowed:    " + tasks.OneLine(rule.Who(), 2000)
+	if i := slices.IndexFunc(t.Roles, func(r config.Role) bool { return r.Name == rule.InRole }); i >= 0 {
+		limited, _ := t.Roles[i].ForMessages()
+		text += "\n  Can use:    " + tasks.OneLine(limited.May(), 2000)
+	}
+	return text + "\n  Answers:    are sent by the plugin " + rule.Reply
 }
 
 func ruleTo(destinations config.Destinations, to string) string {
@@ -158,6 +181,10 @@ func ruleTo(destinations config.Destinations, to string) string {
 func ThreadWarnings(cfg config.Config, store *tasks.Store) []string {
 	var out []string
 	for _, th := range cfg.Threads {
+		if th.Rule.Do == config.DoAsk {
+			out = append(out, askWarnings(cfg, th)...)
+			continue
+		}
 		if th.Rule.Do != config.DoNotify {
 			continue
 		}
@@ -172,6 +199,47 @@ func ThreadWarnings(cfg config.Config, store *tasks.Store) []string {
 			out = append(out, fmt.Sprintf("the events of the thread %s cannot be sent: %s", th.Name, err))
 		}
 		plugins.Sandbox().Close()
+	}
+	return out
+}
+
+// askWarnings are those about a thread whose messages the model answers. The reply plugin is
+// read and not run, as it may not be approved.
+func askWarnings(cfg config.Config, th config.Thread) []string {
+	var out []string
+	rule := th.Rule.Ask
+	say := func(format string, args ...any) {
+		out = append(out, "the thread "+th.Name+" "+fmt.Sprintf(format, args...))
+	}
+	role, err := cfg.FindRole(rule.InRole)
+	if err != nil {
+		return []string{err.Error()}
+	}
+	limited, without := role.ForMessages()
+	if len(without) > 0 {
+		say("answers messages in the role %s, but without %s: no message from outside may use those", role.Name, strings.Join(without, ", "))
+	}
+	if limited.EveryPlugin() {
+		say("lets those who write to it use every plugin there is, now and later, also those that send notifications, as the role %s does. A role that names its plugins is safer", role.Name)
+	}
+	if limited.Has(config.RunCommandTool) && len(cfg.Commands.List()) > 0 {
+		say("lets those who write to it have your commands run, as the role %s has %s", role.Name, config.RunCommandTool)
+	}
+	if len(rule.Senders) == 0 || len(rule.Places) == 0 {
+		say(`answers nobody yet: "allow" in its rule needs both "senders" and "places". What igor-server prints about a message that it refuses names both`)
+	}
+	if slices.Contains(rule.Senders, config.Everything) {
+		say("answers ANYONE who writes, %s", strings.TrimPrefix(rule.Who(), "ANYONE, "))
+	}
+	sb, err := sandbox.New(cfg)
+	if err != nil {
+		return append(out, "the threads in the config could not be checked: "+err.Error())
+	}
+	defer sb.Close()
+	if v, ok := plugin.Read(sb, rule.Reply, ""); !ok {
+		say("has no plugin to answer with: there is none named %s yet", rule.Reply)
+	} else if !strings.Contains(v.Scripts[0].Text, `"`+plugin.ReplierKey+`"`) {
+		say("cannot answer: %s", plugin.NoReplier(rule.Reply))
 	}
 	return out
 }

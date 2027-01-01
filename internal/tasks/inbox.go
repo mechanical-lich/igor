@@ -139,7 +139,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 	lastFailure, lastLate := map[string]*Task{}, map[string]*Task{}
 	finished, schedules := s.byFinish(), s.Schedules()
 	for _, t := range finished {
-		if !unseen(t, since) {
+		if !unseen(t, since) || t.Message != nil { // for those see messageNews
 			continue
 		}
 		if t.ScheduleID == "" {
@@ -228,7 +228,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 
 	unsent := s.notifyNews(since, finished, schedules, in)
 	allowed, waiting := s.secretNews(since, in)
-	in.Entries = slices.Concat(ran, background, unsent, accepted, allowed, held, paused, s.threadNews(since, in), waiting)
+	in.Entries = slices.Concat(ran, background, s.messageNews(since, finished, in), unsent, accepted, allowed, held, paused, s.threadNews(since, in), waiting)
 	return in, nil
 }
 
@@ -332,9 +332,13 @@ func (s *Store) Prune(keep int) {
 		if t.ScheduleID != "" {
 			news, limit = news && t.Status == Failed, unseenFailuresKept
 		}
+		key := t.ScheduleID
+		if t.Message != nil { // that one was answered is no news
+			key, news, limit = "message", news && t.Status == Failed, unseenFailuresKept
+		}
 		if news {
-			kept[t.ScheduleID]++
-			news = kept[t.ScheduleID] <= limit
+			kept[key]++
+			news = kept[key] <= limit
 		}
 		remembered := history[t.ScheduleID] > 0 && isRunOf(t, t.ScheduleID) && !t.Quiet
 		if remembered {
@@ -343,8 +347,8 @@ func (s *Store) Prune(keep int) {
 		// The record is where the inbox finds that something could not be sent.
 		unsent := t.Notification.failedSince(seen.At) || t.progressFailedSince(seen.At)
 		if unsent {
-			keptUnsent[t.ScheduleID]++
-			unsent = keptUnsent[t.ScheduleID] <= limit
+			keptUnsent[key]++
+			unsent = keptUnsent[key] <= limit
 		}
 		if news || unsent || t.Notification.Pending() || remembered || pointedTo[t.ID] || len(finished)-i <= keep {
 			continue

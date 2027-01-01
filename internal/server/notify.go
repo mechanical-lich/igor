@@ -47,6 +47,9 @@ func (s *Server) serves(to string) string {
 // outcomeNotification is that for a task that has just ended, whose record is filled
 // in but for this.
 func (s *Server) outcomeNotification(t *tasks.Task, out outcome) *tasks.Notification {
+	if t.Message != nil { // whoever wrote it waits to hear, whatever came of it
+		return t.Answered(s.store.Now())
+	}
 	if t.Status != tasks.Failed && (t.Status != tasks.Done || out.quiet || out.silent || strings.TrimSpace(t.Result) == "") {
 		return nil
 	}
@@ -120,6 +123,9 @@ func changeNotification(now *tasks.Notification, was *notice, change func(*tasks
 func (s *Server) notices() []*notice {
 	var out []*notice
 	for _, t := range s.store.ToNotify() {
+		if t.Message != nil {
+			continue // it goes by its thread; see ask.go
+		}
 		out = append(out, s.taskNotice(t))
 	}
 	for _, sch := range s.store.Schedules() {

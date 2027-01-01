@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -318,6 +319,82 @@ func (a *App) Chats() ([]chat.Summary, error) { return a.chats.Summaries() }
 // would save it again.
 func (a *App) DeleteChat(id string) (logs int, err error) {
 	return a.chats.Delete(id, a.cfg.LogDir)
+}
+
+// Conversation is one with somebody who writes to igor through a thread.
+type Conversation struct {
+	chat.Summary
+	ID string // with the name of the thread before it
+}
+
+// Conversations lists them, by thread and then the most recently used first. They are not
+// among the user's own chats.
+func (a *App) Conversations() ([]Conversation, error) {
+	folders, err := os.ReadDir(filepath.Dir(a.cfg.ConversationDir("x")))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Conversation
+	for _, f := range folders {
+		if !config.ValidThreadName(f.Name()) {
+			continue
+		}
+		of := chat.OpenThread(a.cfg.ConversationDir(f.Name()), f.Name())
+		all, err := of.Summaries()
+		if err != nil {
+			return nil, err
+		}
+		for _, one := range all {
+			out = append(out, Conversation{one, of.LogID(one.ID)})
+		}
+	}
+	return out, nil
+}
+
+func (a *App) conversation(id string) (of *chat.Store, c *chat.Chat, err error) {
+	thread, own, ok := strings.Cut(id, "/")
+	if !ok || !config.ValidThreadName(thread) {
+		return nil, nil, fmt.Errorf("%q is not the id of a conversation; they look like chat/20261224-093015, and -conversations lists them", id)
+	}
+	of = chat.OpenThread(a.cfg.ConversationDir(thread), thread)
+	c, err = of.Load(own)
+	return of, c, err
+}
+
+// ConversationText is what was said in a conversation, without what the tools did.
+func (a *App) ConversationText(id string) (string, error) {
+	_, c, err := a.conversation(id)
+	if err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "Conversation %s, begun on %s, last used on %s\n", id, a.ShowTime(c.Started), a.ShowTime(c.Updated))
+	for _, m := range c.Messages {
+		switch {
+		case m.Role == llm.RoleUser:
+			b.WriteString("\n" + m.Content + "\n")
+		case m.Role == llm.RoleAssistant && m.Content != "":
+			b.WriteString("\nigor: " + m.Content + "\n")
+		}
+	}
+	return b.String(), nil
+}
+
+// DeleteConversation removes a conversation with its session logs and the records of its
+// tasks, which hold the same.
+func (a *App) DeleteConversation(id string) (logs int, err error) {
+	of, c, err := a.conversation(id)
+	if err != nil {
+		return 0, err
+	}
+	thread, _, _ := strings.Cut(id, "/")
+	if err := a.tasks.ForgetMessages(thread, c.Conversation); err != nil {
+		return 0, err
+	}
+	return of.Delete(c.ID, a.cfg.LogDir)
 }
 
 // -----------------------------------------------------------------------------

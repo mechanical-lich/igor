@@ -598,6 +598,12 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 // ChatDir is where saved conversations are kept.
 func (c *Config) ChatDir() string { return filepath.Join(c.Home, "chats") }
 
+// ConversationDir is where the conversations of one thread are kept, with the people who
+// write to igor through it. They are not among the user's own chats.
+func (c *Config) ConversationDir(thread string) string {
+	return filepath.Join(c.Home, "conversations", thread)
+}
+
 // NotesPath is the file holding what the user has asked igor to remember.
 func (c *Config) NotesPath() string { return filepath.Join(c.Home, "notes.md") }
 
@@ -657,6 +663,10 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	// below it: a plugin that could write a schedule could approve itself.
 	if inside(c.Workspace, c.TaskDir()) || inside(c.TaskDir(), c.Workspace) {
 		return fmt.Errorf("the workspace %s overlaps the tasks folder %s; plugins could schedule work there", c.Workspace, c.TaskDir())
+	}
+	// And what people write to igor through a chat service is not for plugins to change.
+	if all := filepath.Dir(c.ConversationDir("x")); inside(c.Workspace, all) || inside(all, c.Workspace) {
+		return fmt.Errorf("the workspace %s overlaps the folder %s, where igor keeps what people write to it; plugins could change that there", c.Workspace, all)
 	}
 	// And for the record of what was installed from where.
 	if inside(c.Workspace, c.SourceDir()) || inside(c.SourceDir(), c.Workspace) {

@@ -305,6 +305,9 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 		}
 		return "", fmt.Errorf("there is no plugin named %q to schedule; write it first and run it once with run_plugin", req.Plugin)
 	}
+	if tool.Replier {
+		return "", fmt.Errorf("the schedule was not created: %w", plugin.OnlyForReplies(tool.Name))
+	}
 	args, given, err := objectArg(req.Args)
 	if err != nil {
 		return "", err

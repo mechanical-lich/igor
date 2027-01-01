@@ -47,6 +47,9 @@ func (s *Store) SetTimeLimit(id, limit string) (note string, err error) {
 		if sch.Role == RoleThread {
 			return fmt.Errorf("the thread %s runs until it is stopped, so its plugin has no time limit", sch.Thread)
 		}
+		if sch.Role == RoleReply {
+			return fmt.Errorf("the plugin that sends the answers of the thread %s has the time limit of a tool, limits.tool_timeout_seconds in the config", sch.Thread)
+		}
 		if err := set(&sch.Work); err != nil {
 			return err
 		}

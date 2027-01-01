@@ -84,7 +84,7 @@ func (s *Server) putBack(t *tasks.Task) bool {
 func (s *Server) summarize(ctx context.Context, t *tasks.Task, b *bench) (string, error) {
 	ctx, over := s.limitTime(ctx)
 	defer over.cancel()
-	log, err := s.openLog(t, b)
+	log, err := s.openLog(t, b, "")
 	if err != nil {
 		return "", err
 	}
