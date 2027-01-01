@@ -336,14 +336,14 @@ func (m *model) setOverview(o app.Overview) {
 // greet says that there is news, once, without showing it: the Inbox does.
 func (m *model) greet() {
 	var news []string
-	if n := m.overview.Unseen - m.overview.Inbox.NewUnapproved - m.overview.Inbox.NewWaitingSources; n > 0 {
+	if n := m.overview.Unseen - m.overview.Inbox.NewUnapproved - m.overview.Inbox.NewWaitingThreads; n > 0 {
 		news = append(news, plural(n, "schedule or task has", "schedules or tasks have")+" news")
 	}
 	if n := m.overview.Inbox.Paused; n > 0 {
 		news = append(news, plural(n, "schedule is", "schedules are")+" paused")
 	}
-	if n := m.overview.Inbox.WaitingSources; n > 0 {
-		news = append(news, plural(n, "plugin of a source needs", "plugins of sources need")+" you")
+	if n := m.overview.Inbox.WaitingThreads; n > 0 {
+		news = append(news, plural(n, "plugin of a thread needs", "plugins of threads need")+" you")
 	}
 	if n := m.overview.Inbox.Unapproved; n > 0 {
 		news = append(news, plural(n, "plugin needs", "plugins need")+" your approval to use a secret")

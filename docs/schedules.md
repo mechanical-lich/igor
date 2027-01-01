@@ -9,7 +9,7 @@ description: Times, intervals, single runs and approval.
 
 A schedule runs a plugin or a prompt again and again, or once at a later time. For a plugin
 that keeps watch without end, or reports events for igor to act on, see
-[Sources of events](sources.md).
+[Threads](threads.md).
 
 ## Approving a schedule
 

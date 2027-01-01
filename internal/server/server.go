@@ -10,8 +10,8 @@
 // came of a run can be sent to the user, which happens in the plugin lane after the
 // run is over. See notify.go.
 //
-// The plugins of continuous sources run beside the lanes, each in a place of its own. See
-// sources.go.
+// The plugins of threads run beside the lanes, each in a place of its own. See
+// threads.go.
 //
 // The core is Step, which looks at the tasks folder once and starts whatever is
 // due in each lane that is free. Run calls Step on a timer and when a task
@@ -92,7 +92,7 @@ type Server struct {
 	batch     string
 	batchFrom time.Time
 
-	sources sources
+	threads threads
 }
 
 // lane is where tasks of one kind run, one after the other.
@@ -129,7 +129,7 @@ func New(cfg config.Config, store *tasks.Store, newModel func(config.Config) llm
 		poll: time.Second, cancelPoll: 500 * time.Millisecond,
 		plugins: lane{kind: tasks.KindPlugin}, prompts: lane{kind: tasks.KindPrompt},
 		ended:   make(chan struct{}, 1),
-		sources: sources{pace: usualPace},
+		threads: threads{pace: usualPace},
 	}
 }
 
@@ -194,7 +194,7 @@ func (s *Server) Run(ctx context.Context) {
 		case <-time.After(s.poll):
 		}
 	}
-	s.stopSources()
+	s.stopThreads()
 	s.sayWaiting()
 	s.plugins.wait()
 	s.prompts.wait()
@@ -290,7 +290,7 @@ func (s *Server) Recover() {
 // few for each run. It does not wait for them.
 // It reports whether it started anything.
 func (s *Server) Step(ctx context.Context) bool {
-	s.stepSources(ctx)
+	s.stepThreads(ctx)
 	s.fireSchedules()
 	started := false
 	for _, l := range []*lane{&s.plugins, &s.prompts} {
@@ -408,7 +408,7 @@ func (s *Server) fireSchedules() {
 	now := s.store.Now()
 	var due []*tasks.Schedule
 	for _, sch := range s.store.Schedules() {
-		if sch.Paused || !s.mayFire(sch) || s.replanned(sch, now) || sch.NextRun.After(now) {
+		if sch.Paused || sch.Thread != "" || s.replanned(sch, now) || sch.NextRun.After(now) {
 			continue
 		}
 		due = append(due, sch)
@@ -774,11 +774,7 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	}
 	agent.ReserveTaskTools(b.plugins)
 	agent.GuardSecrets(b.plugins, agent.TaskOptions{Store: s.store, Limits: s.cfg.Tasks}, t.ID)
-	if src := s.timedSource(t); src != nil {
-		b.plugins.OnEmit(src.take) // and what it has to say goes by the rule, not through notify()
-	} else {
-		b.progress = s.sendProgress(t, b)
-	}
+	b.progress = s.sendProgress(t, b)
 	b.plugins.LimitJobs(s.jobLimit(t))
 	if t.Kind == tasks.KindPlugin {
 		s.loadPlugin(t, b)
@@ -794,14 +790,14 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 // approved to run at this moment.
 func (s *Server) loadPlugin(t *tasks.Task, b *bench) {
 	b.approved, b.yours = t.Fingerprint, t.Fingerprint
-	ofSource := false
+	ofThread := false
 	if t.ScheduleID != "" {
 		sch, err := s.store.Schedule(t.ScheduleID)
 		if err != nil || sch.Paused {
 			return // checkSchedule says what is wrong
 		}
 		b.approved, b.yours = sch.Fingerprint, sch.Yours()
-		if ofSource = sch.Source != ""; ofSource && b.approved == "" {
+		if ofThread = sch.Thread != ""; ofThread && b.approved == "" {
 			return // no version of it is approved, and it is not taken as it is
 		}
 	}
@@ -836,7 +832,7 @@ func (s *Server) loadPlugin(t *tasks.Task, b *bench) {
 		held, heldBy = s.edits.changingAny()
 	}
 	b.held, b.heldBy = held, heldBy
-	if b.held == "" && !ofSource && s.cfg.Tasks.AutoApproves(config.PluginChanges) {
+	if b.held == "" && !ofThread && s.cfg.Tasks.AutoApproves(config.PluginChanges) {
 		s.loadChanged(t, b)
 	}
 }
@@ -971,7 +967,7 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			notRun = "its schedule was approved again just as this run was starting"
 			return errSkip
 		}
-		if sch.Fingerprint == "" && sch.Source == "" {
+		if sch.Fingerprint == "" && sch.Thread == "" {
 			// Written by hand, by someone who could not be expected to work the
 			// fingerprint out. Hold the schedule to the plugin as it is now.
 			if tool, ok := b.plugins.Lookup(t.Plugin); ok {
@@ -1034,7 +1030,7 @@ func (s *Server) checkSchedule(t *tasks.Task, b *bench) (notRun string) {
 			paused += " The run was held back because " + t.Held + "."
 		}
 		how := "resume the schedule."
-		if sch.Source != "" {
+		if sch.Thread != "" {
 			how = "run: " + sch.ToResume()
 		}
 		paused += hint + " To see what is different: igor -task " + t.ScheduleID + ". To carry on, " + how

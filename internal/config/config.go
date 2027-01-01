@@ -74,9 +74,9 @@ type Config struct {
 	// Destinations are the places that notifications can be sent to by name.
 	Destinations Destinations `json:"destinations"`
 
-	// EventSources are plugins that report events, with what is done about those. The
-	// section is called "sources"; PluginSources above are something else.
-	EventSources EventSources `json:"sources"`
+	// Threads are plugins that report events, with what is done about those. The
+	// section is called "threads"; PluginSources above are something else.
+	Threads Threads `json:"threads"`
 
 	baseDir string // the folder of the config file, which relative paths start from
 
@@ -520,6 +520,9 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 		return cfg, false, err
 	}
 
+	if err := checkOldSections(data); err != nil {
+		return cfg, true, fmt.Errorf("%s: %w", path, err)
+	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&cfg); err != nil {
@@ -571,10 +574,10 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	if len(cfg.Destinations) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
 		return cfg, true, fmt.Errorf("destinations cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
 	}
-	// And for event sources: a plugin could have itself run without end, or choose what
+	// And for event threads: a plugin could have itself run without end, or choose what
 	// its events do.
-	if len(cfg.EventSources) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
-		return cfg, true, fmt.Errorf("sources cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	if len(cfg.Threads) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
+		return cfg, true, fmt.Errorf("threads cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
 	}
 	return cfg, true, nil
 }
@@ -664,7 +667,7 @@ func (c *Config) resolve(baseDir string, logDirSet bool) error {
 	if err := c.checkDestinations(); err != nil {
 		return err
 	}
-	if err := c.checkEventSources(); err != nil {
+	if err := c.checkThreads(); err != nil {
 		return err
 	}
 	if !logDirSet && c.LogDir == "" {

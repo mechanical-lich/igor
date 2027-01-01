@@ -145,7 +145,7 @@ type Registry struct {
 	onNotify func(ctx context.Context, p Progress) error
 
 	// The rest is for plugins that report events; see events.go.
-	sources config.EventSources
+	threads config.Threads
 	onEmit  func(ctx context.Context, e Event) (Verdict, error)
 	life    *Life // of a plugin that runs without end, while it does
 }
@@ -190,7 +190,7 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.destinations, r.sources = cfg.Destinations, cfg.EventSources
+	r.destinations, r.threads = cfg.Destinations, cfg.Threads
 	r.jobsLonger = cfg.Tasks.MaxPluginTimeoutSeconds > cfg.Limits.ToolTimeoutSeconds
 	if len(cfg.Commands.List()) > 0 {
 		r.Reserve(config.RunCommandTool)

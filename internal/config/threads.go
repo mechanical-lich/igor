@@ -10,39 +10,27 @@ import (
 	"strings"
 )
 
-// An event source is a plugin that tells igor when something has happened, by calling
-// emit(), and a rule that says what comes of that. The plugin runs without end or on a
-// timer. In the config this is the section "sources"; the type is called EventSource
-// because Sources are the places that plugins are installed from.
+// A thread is a plugin that igor-server keeps running, and that tells igor when something
+// has happened, by calling emit(), with a rule that says what comes of that. It has nothing
+// to do with threads of the operating system, or with those of a conversation in a chat
+// service.
 //
 // Both halves are the user's. A model can write the plugin, so nothing that decides
 // what an event may do is left to the plugin.
 
-// EventSource is one of them.
-type EventSource struct {
+// Thread is one of them.
+type Thread struct {
 	Name        string
 	Description string
 	Plugin      string
 	// Args are the arguments of the plugin, a JSON object, or empty.
 	Args json.RawMessage
-	Run  SourceRun
 	Rule EventRule
 	// MaxPerHour is how many events are accepted in any hour.
 	MaxPerHour int
-	// MaxRestarts is how many times in a row a continuous plugin is started again
-	// after it has ended.
+	// MaxRestarts is how many times in a row the plugin is started again after it
+	// has ended.
 	MaxRestarts int
-}
-
-// SourceRun says when the plugin runs. Unless it is continuous, package tasks reads the
-// rest, as it does for schedules; see tasks.SourceTiming.
-type SourceRun struct {
-	Continuous bool
-	Text       string // such as "30m" or "08:00", if it was given as text
-	// Every, At and Days are there if it was given as an object.
-	Every string
-	At    string
-	Days  json.RawMessage
 }
 
 // EventRule says what igor does with an event.
@@ -78,20 +66,32 @@ const (
 	maxRestarts          = 1000
 )
 
-// EventSources are those that the config defines, in its order.
-type EventSources []EventSource
+// Threads are those that the config defines, in its order.
+type Threads []Thread
 
-// Find returns the source with a name.
-func (all EventSources) Find(name string) (EventSource, bool) {
-	i := slices.IndexFunc(all, func(one EventSource) bool { return one.Name == name })
+// checkOldSections says what to write in place of a section that has another name now. Any
+// other mistake is left for the decoder to find.
+func checkOldSections(data []byte) error {
+	members, _ := membersOf(data)
+	for _, m := range members {
+		if strings.EqualFold(m.name, "sources") {
+			return errors.New(`there is no "sources" section. For plugins that report events it is called "threads", and has no "run". For places to install plugins from it is "plugin_sources"`)
+		}
+	}
+	return nil
+}
+
+// Find returns the thread with a name.
+func (all Threads) Find(name string) (Thread, bool) {
+	i := slices.IndexFunc(all, func(one Thread) bool { return one.Name == name })
 	if i < 0 {
-		return EventSource{}, false
+		return Thread{}, false
 	}
 	return all[i], true
 }
 
 // Names lists them.
-func (all EventSources) Names() []string {
+func (all Threads) Names() []string {
 	names := make([]string, len(all))
 	for i, one := range all {
 		names[i] = one.Name
@@ -99,47 +99,52 @@ func (all EventSources) Names() []string {
 	return names
 }
 
-// ValidSourceName reports whether a source can have this name.
-func ValidSourceName(name string) bool { return destinationNameRE.MatchString(name) }
+// ValidThreadName reports whether a thread can have this name.
+func ValidThreadName(name string) bool { return destinationNameRE.MatchString(name) }
 
-const sourceExample = `{"plugin": "watch_lines", "run": "continuous", "events": {"do": "notify", "to": "ops"}}`
+const threadExample = `{"plugin": "watch_lines", "events": {"do": "notify", "to": "ops"}}`
 
-// UnmarshalJSON reads an object of names and sources, as that of Destinations does.
-func (all *EventSources) UnmarshalJSON(data []byte) error {
+// UnmarshalJSON reads an object of names and threads, as that of Destinations does.
+func (all *Threads) UnmarshalJSON(data []byte) error {
 	if string(bytes.TrimSpace(data)) == "null" {
 		return nil
 	}
 	members, err := membersOf(data)
 	if err != nil {
-		return errors.New(`sources has to be an object of names and sources, such as {"errors": ` + sourceExample + `}`)
+		return errors.New(`threads has to be an object of names and threads, such as {"errors": ` + threadExample + `}`)
 	}
 	*all = nil
 	for _, m := range members {
 		if _, twice := all.Find(m.name); twice {
-			return fmt.Errorf("sources has %q twice", m.name)
+			return fmt.Errorf("threads has %q twice", m.name)
 		}
-		one, err := readEventSource(m.name, data[m.value:m.end])
+		one, err := readThread(m.name, data[m.value:m.end])
 		if err != nil {
-			return fmt.Errorf("sources: %q: %w", m.name, err)
+			return fmt.Errorf("threads: %q: %w", m.name, err)
 		}
 		*all = append(*all, one)
 	}
 	return nil
 }
 
-func readEventSource(name string, data []byte) (EventSource, error) {
-	s := EventSource{Name: name}
+func readThread(name string, data []byte) (Thread, error) {
+	s := Thread{Name: name}
 	given := struct {
 		Description string          `json:"description"`
 		Plugin      string          `json:"plugin"`
 		Args        json.RawMessage `json:"args"`
-		Run         json.RawMessage `json:"run"`
 		Events      json.RawMessage `json:"events"`
 		MaxPerHour  int             `json:"max_per_hour"`
 		MaxRestarts *int            `json:"max_restarts"`
 	}{MaxPerHour: defaultEventsPerHour}
+	members, _ := membersOf(data)
+	for _, m := range members {
+		if strings.EqualFold(m.name, "run") {
+			return s, errors.New(`there is no "run" in a thread: take it out, as every thread runs without end. For a plugin that is to look now and then, have it do so in a loop with wait(), such as wait(300) for every five minutes. For one that runs at set times, use a schedule`)
+		}
+	}
 	if err := readStrictly(data, &given); err != nil {
-		return s, fmt.Errorf("%w. It has to be an object such as %s", err, sourceExample)
+		return s, fmt.Errorf("%w. It has to be an object such as %s", err, threadExample)
 	}
 	s.Description, s.Plugin, s.MaxPerHour, s.MaxRestarts = given.Description, given.Plugin, given.MaxPerHour, defaultRestarts
 	if given.MaxRestarts != nil {
@@ -148,12 +153,6 @@ func readEventSource(name string, data []byte) (EventSource, error) {
 	var err error
 	if s.Args, err = readArgs("args", given.Args); err != nil {
 		return s, err
-	}
-	if s.Run, err = readSourceRun(given.Run); err != nil {
-		return s, err
-	}
-	if given.Run != nil && !s.Run.Continuous && given.MaxRestarts != nil {
-		return s, errors.New(`"max_restarts" is only for a source with "run": "continuous". One on a timer is paused after tasks.max_failures failed runs, as any schedule is`)
 	}
 	if len(given.Events) == 0 {
 		return s, errors.New(`it needs "events", which says what comes of them, such as {"do": "notify", "to": "ops"}`)
@@ -178,32 +177,6 @@ func readEventSource(name string, data []byte) (EventSource, error) {
 	s.Rule = EventRule{Do: rule.Do, To: rule.To, Plugin: rule.Plugin}
 	s.Rule.Args, err = readArgs("args of events", rule.Args)
 	return s, err
-}
-
-func readSourceRun(raw json.RawMessage) (SourceRun, error) {
-	wrong := errors.New(`it needs "run": "continuous" for a plugin that runs without end, or when to run it, such as "5m", "08:00" or {"at": "08:00", "days": ["mon", "thu"]}`)
-	if len(raw) == 0 {
-		return SourceRun{}, wrong
-	}
-	var run SourceRun
-	if json.Unmarshal(raw, &run.Text) == nil {
-		if run.Text = strings.TrimSpace(run.Text); run.Text == "" {
-			return run, wrong
-		}
-		if run.Text == "continuous" {
-			return SourceRun{Continuous: true}, nil
-		}
-		return run, nil
-	}
-	timing := struct {
-		Every string          `json:"every"`
-		At    string          `json:"at"`
-		Days  json.RawMessage `json:"days"`
-	}{}
-	if err := readStrictly(raw, &timing); err != nil {
-		return run, fmt.Errorf(`"run": %w; %w`, err, wrong)
-	}
-	return SourceRun{Every: timing.Every, At: timing.At, Days: timing.Days}, nil
 }
 
 func readStrictly(data []byte, into any) error {
@@ -255,23 +228,23 @@ func (a EventAction) unknown() error {
 
 var eventArgRE = regexp.MustCompile(`(?i)^` + EventArg + `$`)
 
-func (c *Config) checkEventSources() error {
-	for _, s := range c.EventSources {
-		if err := c.checkEventSource(s); err != nil {
-			return fmt.Errorf("sources: %q: %w", s.Name, err)
+func (c *Config) checkThreads() error {
+	for _, s := range c.Threads {
+		if err := c.checkThread(s); err != nil {
+			return fmt.Errorf("threads: %q: %w", s.Name, err)
 		}
 	}
 	return nil
 }
 
-func (c *Config) checkEventSource(s EventSource) error {
-	if !ValidSourceName(s.Name) {
-		return errors.New("this cannot be the name of a source: use small letters, digits, - and _, 40 at most, beginning with a letter or a digit")
+func (c *Config) checkThread(s Thread) error {
+	if !ValidThreadName(s.Name) {
+		return errors.New("this cannot be the name of a thread: use small letters, digits, - and _, 40 at most, beginning with a letter or a digit")
 	}
 	if n := len([]rune(s.Description)); n > maxDestinationText {
 		return fmt.Errorf("the description is longer than %d characters", maxDestinationText)
 	}
-	if err := c.pluginOfSource("plugin", s.Plugin, "the plugin that produces the events"); err != nil {
+	if err := c.pluginOfThread("plugin", s.Plugin, "the plugin that produces the events"); err != nil {
 		return err
 	}
 	if s.MaxPerHour < 1 || s.MaxPerHour > maxEventsPerHour {
@@ -294,7 +267,7 @@ func (c *Config) checkEventSource(s EventSource) error {
 		if rule.To != "" {
 			return fmt.Errorf(`"events": "to" goes with "do": %q. With %q, say which plugin gets the event with "plugin"`, DoNotify, DoRun)
 		}
-		if err := c.pluginOfSource("plugin", rule.Plugin, "the plugin that gets each event"); err != nil {
+		if err := c.pluginOfThread("plugin", rule.Plugin, "the plugin that gets each event"); err != nil {
 			return fmt.Errorf(`"events": %w`, err)
 		}
 		members, _ := membersOf(rule.Args)
@@ -309,7 +282,7 @@ func (c *Config) checkEventSource(s EventSource) error {
 	return nil
 }
 
-func (c *Config) pluginOfSource(setting, name, what string) error {
+func (c *Config) pluginOfThread(setting, name, what string) error {
 	_, builtin := builtinTools[name]
 	_, destination := c.Destinations.Find(name)
 	switch {

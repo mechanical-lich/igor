@@ -27,8 +27,8 @@ There are two kinds of task, and a plugin can have a summary added:
 | Plugin with a summary | Runs one plugin, then asks the model once, without any tools, to put what it returned into words | Recurring reports, such as what is new in a log |
 | Prompt | Gives a prompt to the model in a new conversation with your notes and igor's usual tools | One-off jobs that need judgement, and recurring ones that need it, or fresh writing, every time |
 
-Besides these, `igor-server` runs the [sources](sources.md) in your config: plugins that
-keep watch without end, or on a timer, and report events that igor then acts on.
+Besides these, `igor-server` runs the [threads](threads.md) in your config: plugins that
+keep watch without end, and report events that igor then acts on.
 
 ## Asking for a task
 
@@ -55,7 +55,7 @@ queue further work.
 ## What runs at the same time
 
 At most one plugin task and one prompt task, where a
-summary being written counts as a prompt. Continuous [sources](sources.md) run beside
+summary being written counts as a prompt. [Threads](threads.md) run beside
 both, each by itself. The
 two kinds do not wait for each other, so your 8am report is on time even if a
 prompt has been running for an hour. Within a kind, tasks run one at a time, oldest

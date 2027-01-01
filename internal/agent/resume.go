@@ -46,9 +46,9 @@ const (
 	// AskInstallCode: the same with it there to read, or a change to what is
 	// installed, where there is nothing more to see.
 	AskInstallCode
-	// AskSource: approve a plugin of a source in the config, all of whose code is there to
+	// AskThread: approve a plugin of a thread in the config, all of whose code is there to
 	// read.
-	AskSource
+	AskThread
 )
 
 // Question is one that needs more than Confirm: about a schedule whose plugin is
@@ -174,8 +174,8 @@ func (t *taskTools) resume(id string, version plugin.Version, seen bool) (string
 	if err != nil {
 		return "", err
 	}
-	if sch.Source != "" {
-		return approvedOfSource(sch), nil
+	if sch.Thread != "" {
+		return approvedOfThread(sch), nil
 	}
 	return fmt.Sprintf("Schedule %s is active. Its next run is at %s.", id, t.Store.Show(sch.NextRun)), nil
 }
@@ -212,9 +212,9 @@ func (t *taskTools) resumeScript(ctx context.Context, sch *tasks.Schedule) (stri
 	// if a change was accepted automatically since.
 	look := review.Look(t.Store, t.plugins.Sandbox(), sch.ID, sch.Plugin, sch.Yours(), known)
 	now := look.Now()
-	// A plugin of a source is never taken without a look. With the setting off, a model
+	// A plugin of a thread is never taken without a look. With the setting off, a model
 	// could otherwise have its own code run without end.
-	confirm := t.Limits.ConfirmSchedules || sch.Source != ""
+	confirm := t.Limits.ConfirmSchedules || sch.Thread != ""
 	changed := !look.Same(sch.Fingerprint)
 	different := !look.Same(sch.Yours())
 	_, kept := look.Approved()
@@ -284,8 +284,8 @@ func (t *taskTools) checkArgs(sch *tasks.Schedule, tool *plugin.Tool) error {
 		args = withEvent(args)
 	}
 	if err := CheckArgs(tool, args); err != nil {
-		if sch.Source != "" {
-			return fmt.Errorf("%w. The arguments are in the config, under sources", err)
+		if sch.Thread != "" {
+			return fmt.Errorf("%w. The arguments are in the config, under threads", err)
 		}
 		return fmt.Errorf("%w. The arguments of a schedule cannot be changed, so cancel it and make a new one", err)
 	}
@@ -344,8 +344,8 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string, same bool) 
 	if same {
 		intro = "igor wants to resume a recurring job. Its plugin is the version you approved, but a command that it uses is not defined as it was then:"
 	}
-	if sch.Source != "" {
-		return t.sourceQuestion(sch, file, same)
+	if sch.Thread != "" {
+		return t.threadQuestion(sch, file, same)
 	}
 	next, err := sch.Upcoming(t.Store.Now())
 	when := "unknown"
@@ -360,12 +360,12 @@ func (t *taskTools) resumeQuestion(sch *tasks.Schedule, file string, same bool) 
 	return pluginQuestion(intro, sch.Plugin, file, &sch.Work, messageLine(t.plugins.Destinations(), &sch.Work)+secrets+commands+whenLines(sch.Timing, "Next run", when)+secretsNote(secrets, &sch.Work)+resumeNotify(t.plugins.Destinations(), t.Limits, &sch.Work), keepsRunning)
 }
 
-// approveFor is approve for the record of a schedule or of a source.
+// approveFor is approve for the record of a schedule or of a thread.
 func (t *taskTools) approveFor(ctx context.Context, sch *tasks.Schedule, text, refused string) error {
-	if sch.Source == "" || t.Ask == nil {
+	if sch.Thread == "" || t.Ask == nil {
 		return t.approve(ctx, text, refused)
 	}
-	answer, err := t.Ask(ctx, Question{AskSource, text})
+	answer, err := t.Ask(ctx, Question{AskThread, text})
 	return refusal(answer == Approve, err, refused)
 }
 
@@ -373,7 +373,7 @@ func (t *taskTools) approveFor(ctx context.Context, sch *tasks.Schedule, text, r
 // error if they refuse. problem is set if the plugin could not be approved.
 func (t *taskTools) askChanged(ctx context.Context, sch *tasks.Schedule, look *review.Review, commandNews string, problem error) (Answer, error) {
 	differs := look.Text(review.QuestionLines)
-	if sch.Source != "" && sch.Fingerprint == "" {
+	if sch.Thread != "" && sch.Fingerprint == "" {
 		// There is nothing to compare it with, so commandNews has nothing to say either.
 		commandNews, differs = "", "This is all of it:\n\n"+review.Code(look.Now())
 	}
@@ -474,8 +474,8 @@ func (t *taskTools) restore(ctx context.Context, sch *tasks.Schedule, look *revi
 	if len(libs) > 0 {
 		text += " Every other plugin that imports " + strings.Join(libs, " or ") + " will get the old version of it too."
 	}
-	if sch.Source != "" {
-		text += "\n\nThe source " + sch.Source + " then carries on with the version you approved."
+	if sch.Thread != "" {
+		text += "\n\nThe thread " + sch.Thread + " then carries on with the version you approved."
 	} else {
 		text += "\n\nThe schedule then carries on with the version you approved."
 	}

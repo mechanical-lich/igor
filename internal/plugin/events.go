@@ -16,12 +16,12 @@ import (
 	"github.com/mechanical-lich/igor/internal/sandbox"
 )
 
-// A plugin that the user's config names as a source tells igor with emit(event) that
+// A plugin that the user's config names as a thread tells igor with emit(event) that
 // something has happened. What comes of it is for the rule in the config. The plugin is
 // only told whether the event was accepted.
 //
-// emit is there in every plugin, so that one can be tried out before it is a source. But
-// igor-server alone sets OnEmit, for the run of a source. Anywhere else nothing accepts
+// emit is there in every plugin, so that one can be tried out before it is a thread. But
+// igor-server alone sets OnEmit, for the run of a thread. Anywhere else nothing accepts
 // the event, so no plugin that a model runs can set off a rule.
 //
 // wait(seconds) is for a plugin that runs without end. It is known everywhere too, so
@@ -40,7 +40,7 @@ const (
 	maxDataItems = 10_000    // in all
 	maxWait      = 60 * 60   // seconds
 	forever      = 1 << 62   // as long as a time limit can be
-	maxUnheard   = maxUnsent // events listed in the result of a run that is no source's
+	maxUnheard   = maxUnsent // events listed in the result of a run that is no thread's
 	neverWaits   = 1<<63 - 1 // see Life
 )
 
@@ -55,22 +55,22 @@ type Event struct {
 // Verdict is what the script is told.
 type Verdict struct {
 	Accepted bool
-	Reason   string // why not: "duplicate", "limit" or "not a source"
+	Reason   string // why not: "duplicate", "limit" or "not a thread"
 }
 
 // Why an event is not accepted.
 const (
 	Duplicate = "duplicate"
 	OverLimit = "limit"
-	NoSource  = "not a source"
+	NoThread  = "not a thread"
 )
 
 // OnEmit sets what takes the events. An error ends the script: the event may be lost, and
-// the script has to know. Without it the plugins are no source.
+// the script has to know. Without it the plugins are no thread.
 func (r *Registry) OnEmit(take func(ctx context.Context, e Event) (Verdict, error)) { r.onEmit = take }
 
-// EventSources are those in the config.
-func (r *Registry) EventSources() config.EventSources { return r.sources }
+// Threads are those in the config.
+func (r *Registry) Threads() config.Threads { return r.threads }
 
 // Life is how a plugin that runs without end is doing. It can be read while that runs.
 type Life struct{ busySince atomic.Int64 }
@@ -115,7 +115,7 @@ func (r *Registry) registerEvents(to sandbox.Registrar) {
 		if err != nil {
 			return nil, err
 		}
-		v := Verdict{Reason: NoSource}
+		v := Verdict{Reason: NoThread}
 		if r.onEmit != nil {
 			if v, err = r.onEmit(r.callCtx, e); err != nil {
 				return nil, fmt.Errorf("the event could not be taken: %w", err)
@@ -138,7 +138,7 @@ func (r *Registry) registerEvents(to sandbox.Registrar) {
 		}
 		life := r.life
 		if r.running == nil || life == nil {
-			return nil, errors.New(`wait can only be used in a plugin that igor-server runs without end, which only the user can set up, as a source with "run": "continuous" in the config. Anywhere else a plugin has to finish. Up to here this one worked`)
+			return nil, errors.New(`wait can only be used in a plugin that igor-server runs without end, which only the user can set up, under "threads" in the config. Anywhere else a plugin has to finish. Up to here this one worked`)
 		}
 		life.waits()
 		defer life.busy()
@@ -260,7 +260,7 @@ func unheardNote(c *running) string {
 		return ""
 	}
 	var b strings.Builder
-	b.WriteString("Events of this plugin. Nothing came of them, as only igor-server, running it as a source in the user's config, acts on events:\n")
+	b.WriteString("Events of this plugin. Nothing came of them, as only igor-server, running it as a thread in the user's config, acts on events:\n")
 	for _, e := range c.unheard {
 		id := ""
 		if e.ID != "" {

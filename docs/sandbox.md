@@ -47,7 +47,7 @@ out.
 Each tool call is stopped at the timeout or the
 iteration limit, whichever comes first. A script cannot catch either.
 
-The one exception is the plugin of a continuous [source](sources.md), which only the config
+The one exception is the plugin of a [thread](threads.md), which only the config
 can start. It has neither limit. It is stopped when you stop it or `igor-server`, and when
 its code changes, and it cannot catch that either.
 

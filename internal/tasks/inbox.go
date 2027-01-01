@@ -49,9 +49,9 @@ type Inbox struct {
 	// too are listed until that is settled. NewUnapproved of them are counted in
 	// News.
 	Unapproved, NewUnapproved int
-	// WaitingSources is the same for sources that do not run until the user has looked
+	// WaitingThreads is the same for threads that do not run until the user has looked
 	// at them.
-	WaitingSources, NewWaitingSources int
+	WaitingThreads, NewWaitingThreads int
 }
 
 // Entry is one thing the inbox tells the user.
@@ -202,7 +202,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 				Text: fmt.Sprintf("%s (%s): the new version was accepted on %s and runs from now on\n%s  To see what is different: igor -task %s\n  To put back the version you approved: igor -unpause %s",
 					OneLine(sch.Name(), 60), sch.ID, s.Show(a.At), s.Summary(a.Changes), sch.ID, sch.ID)})
 		}
-		if sch.Paused && sch.Source == "" { // for the others see sourceNews
+		if sch.Paused && sch.Thread == "" { // for the others see threadNews
 			reason := OneLine(sch.PausedReason, 600)
 			if reason == "" {
 				reason = "no reason was recorded"
@@ -228,7 +228,7 @@ func (s *Store) Inbox(since Seen) (*Inbox, error) {
 
 	unsent := s.notifyNews(since, finished, schedules, in)
 	allowed, waiting := s.secretNews(since, in)
-	in.Entries = slices.Concat(ran, background, unsent, accepted, allowed, held, paused, s.sourceNews(since, in), waiting)
+	in.Entries = slices.Concat(ran, background, unsent, accepted, allowed, held, paused, s.threadNews(since, in), waiting)
 	return in, nil
 }
 

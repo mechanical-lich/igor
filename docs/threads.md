@@ -1,26 +1,26 @@
 ---
-title: Sources of events
+title: Threads
 parent: Background work
 nav_order: 6
-description: Plugins that run without end or on a timer, and what igor does when they report something.
+description: Plugins that igor-server keeps running, and what igor does when they report something.
 ---
 
-# Sources of events
+# Threads
 
-A [schedule](schedules.md) does its work and is done. A source keeps watch: a plugin that
-tells igor each time that something has happened, for as long as `igor-server` runs. igor
-then sends you a message, or runs another plugin. The model has no part in it.
+A thread is a plugin that `igor-server` keeps running. A [schedule](schedules.md) does its
+work and is done. A thread keeps watch, and tells igor each time that something has happened.
+igor then sends you a message, or runs another plugin. The model has no part in it.
+
+The word is used for other things too. A thread here is neither one of the operating system
+nor a thread of messages in a chat service such as Discord or Slack.
 
 There are two halves, and you decide about both in `igor.json`:
 
-- **The plugin** reports events, by calling `emit()`. It may run without end, or on a timer.
+- **The plugin** reports events, by calling `emit()`. It runs without end.
 - **The rule** says what comes of an event. igor carries it out, not the plugin.
 
 They are apart for a reason. igor can write and change plugins, so nothing that a plugin
 says or does can change what its events may do.
-
-(This has nothing to do with the [places that plugins are installed from](installing.md),
-which are also called sources, and are under `plugin_sources` in the config.)
 
 ## Setting one up
 
@@ -31,14 +31,13 @@ the workspace.
    [destination](notifications.md#destinations) called `ops`.
 2. Save the [plugin below](#a-plugin-that-watches-a-file) as
    `workspace/plugins/watch_lines.bas` in the home folder.
-3. Add the source to `igor.json`:
+3. Add the thread to `igor.json`:
 
    ```json
    {
-     "sources": {
+     "threads": {
        "errors": {
          "plugin": "watch_lines",
-         "run": "continuous",
          "args": {"path": "app.log", "word": "ERROR"},
          "events": {"do": "notify", "to": "ops"}
        }
@@ -49,7 +48,7 @@ the workspace.
 4. Look at the plugin and approve it:
 
    ```bash
-   bin/igor -start-source errors
+   bin/igor -start-thread errors
    ```
 
 5. Start `igor-server`, or restart it, as it reads the config when it starts.
@@ -60,16 +59,15 @@ the workspace.
 |---|---|
 | The name | Small letters, digits, `-` and `_`, 40 at most |
 | `plugin` | The plugin that reports the events. It needs no mark in its manifest |
-| `run` | `"continuous"`, or when to run it: a gap such as `"5m"`, a time of day such as `"08:00"`, or `{"at": "08:00", "days": ["mon", "thu"]}` |
 | `args` | Optional. The arguments for the plugin |
 | `events` | The [rule](#the-rule) |
 | `max_per_hour` | How many events are accepted in an hour: 60 by default, 3,600 at most |
-| `max_restarts` | For a continuous one: how many times in a row it is [started again](#when-it-ends-by-itself). 10 by default, 1,000 at most, and `0` for never |
+| `max_restarts` | How many times in a row it is [started again](#when-it-ends-by-itself). 10 by default, 1,000 at most, and `0` for never |
 | `description` | Optional. A few words for the lists, 200 characters at most |
 
-Only the config makes a source, and the config file cannot be inside the workspace then.
+Only the config makes a thread, and the config file cannot be inside the workspace then.
 igor can write the plugin for you, but cannot make it run. Restart `igor-server` after a
-change. If you take a source out, its approval and the ids of its events are deleted when
+change. If you take a thread out, its approval and the ids of its events are deleted when
 the server next starts.
 
 ## The rule
@@ -83,7 +81,7 @@ Events are dealt with one after the other, in the order in which they came.
 
 ### Sending
 
-The message has the name of the source as its `title` and `job`, and `event` as its
+The message has the name of the thread as its `title` and `job`, and `event` as its
 `status`. It is sent at once, also while a long job is running. Like any other notification
 it is sent once: if that [fails](notifications.md#if-sending-fails), it is not tried again,
 and the inbox says so.
@@ -98,13 +96,13 @@ The plugin gets the event as an argument called `event`, beside those in `args`:
     "text": "ERROR disk full",
     "id": "app.log 1798761600 2210",
     "data": null,
-    "source": "errors",
+    "thread": "errors",
     "time": "2026-12-31T19:20:00-05:00"
   }
 }
 ```
 
-`id` is empty and `data` is `null` if the source gave none. So a plugin might begin with
+`id` is empty and `data` is `null` if the thread gave none. So a plugin might begin with
 `let event = args["event"]`, and use `event["text"]`. If it lists `event` in its manifest,
 the type is `object`.
 
@@ -112,7 +110,7 @@ It is a task like any other: it waits its turn with the scheduled plugins, has t
 [time limit](schedules.md#how-long-a-run-may-take), and is in the Tasks view and the inbox.
 What it returns is sent where the results of your tasks go. To change that for this plugin,
 use `-set-notify` with the id that `bin/igor -task errors` gives for it. If it fails
-`tasks.max_failures` times in a row, the source stops and waits for you.
+`tasks.max_failures` times in a row, the thread stops and waits for you.
 
 An event can hold text from others, such as a line of a log that strangers can write to.
 The plugin has to treat it as such.
@@ -129,7 +127,7 @@ emit({"text": "Order 1004 failed", "id": "order-1004", "data": {"order": 1004}})
 | Part | What it is |
 |---|---|
 | `text` | What happened. Secrets are blanked in it, characters that could upset a terminal are made visible, and it is cut off after 8,000 characters |
-| `id` | Optional, text or a whole number, 200 characters at most. igor skips an event whose id this source has used before |
+| `id` | Optional, text or a whole number, 200 characters at most. igor skips an event whose id this thread has used before |
 | `data` | Optional. Anything else for a plugin that the rule runs, up to 32 KB as JSON |
 
 It returns a map that says whether igor accepted the event:
@@ -139,10 +137,10 @@ It returns a map that says whether igor accepted the event:
 | `true` | empty | It is written down, and is dealt with even if `igor-server` is killed the next moment |
 | `false` | `duplicate` | There was one with this id |
 | `false` | `limit` | There were too many in the last hour, or 100 are waiting. Its id does not count as used, so it can be tried again later |
-| `false` | `not a source` | This plugin is not running as a source |
+| `false` | `not a thread` | This plugin is not running as a thread |
 
 A plugin that starts again often does not know how far it had come. Give events an id, and
-it can report too much and not too little. igor remembers the last 5,000 ids of each source,
+it can report too much and not too little. igor remembers the last 5,000 ids of each thread,
 also when it is restarted.
 
 `emit` raises an error if it is not given an event, or if the event could not be written
@@ -153,8 +151,8 @@ result says what they would have been.
 
 ### `wait(seconds)`
 
-Only a continuous plugin has this. It takes up to 3,600 seconds, and fractions such as
-`0.5`. A continuous plugin is a loop with a `wait` in it:
+Only the plugin of a thread has this. It takes up to 3,600 seconds, and fractions such as
+`0.5`. Such a plugin is a loop with a `wait` in it:
 
 ```basic
 function run(args)
@@ -165,7 +163,11 @@ function run(args)
 endfunction
 ```
 
-When the source is stopped, the plugin ends there and then, wherever it is. So write down how
+How long it waits is how often it looks: `wait(30)` for every half a minute, `wait(300)` for
+every five minutes. For something that is to run at a set time, and then be done, use a
+[schedule](schedules.md).
+
+When the thread is stopped, the plugin ends there and then, wherever it is. So write down how
 far it has come as it goes along, and not at the end.
 
 - It has no limit on its time or its loops. If it has not called `wait` for ten minutes, the
@@ -173,37 +175,27 @@ far it has come as it goes along, and not at the end.
 - What it prints goes to its log, as with `log_write`. To read it:
   `bin/igor -plugin-log watch_lines`. The log is kept to 512 KB.
 - Its variables stay for as long as it runs. A list that only ever grows will fill the memory.
-- `notify()` does nothing in the plugin of a source. What it has to say goes by the rule.
+- `notify()` does nothing in the plugin of a thread. What it has to say goes by the rule.
 - It runs beside the scheduled plugins, not in turn with them. If another plugin uses the
   same files, the last to write wins.
 
-### On a timer
-
-With `"run": "5m"` the plugin is run every five minutes, looks once, emits what is new, and
-ends. It cannot `wait`. It is a schedule in every way but where it comes from: it takes its
-turn with the others, may take ten minutes, and is paused after three failures in a row.
-What it returns is not sent anywhere, as events are what it is for. A failure is.
-
-Choose this if it is enough to look now and then. A continuous plugin is for what has to be
-quick, or stay connected.
-
 ## Approval
 
-You define the source, but a plugin's code can be changed by igor. So the version that runs
+You define the thread, but a plugin's code can be changed by igor. So the version that runs
 is always one you have seen:
 
-- **A new source does not run.** It is in your inbox until you have looked at its plugin and
-  said yes, with `bin/igor -start-source <name>`, or with `r` in the Tasks view or the Inbox.
+- **A new thread does not run.** It is in your inbox until you have looked at its plugin and
+  said yes, with `bin/igor -start-thread <name>`, or with `r` in the Tasks view or the Inbox.
 - **If the code changes, it stops,** within a second or so, and waits for you in the same way.
   You are shown what is different, and can approve it or put the old version back. If a
   background prompt is changing the plugin, the approved version goes on until that is done.
-- **The plugin that a `run` rule names** is treated the same. The source does not run
+- **The plugin that a `run` rule names** is treated the same. The thread does not run
   while that one waits for you.
 - If a plugin uses a [secret](secrets.md) or a [command](commands.md), the question says so,
   and the rules for those apply.
 
 You are asked even with `tasks.confirm_schedules` turned off, and `plugin_changes` in
-`tasks.auto_approve` does not count for sources. igor itself can neither start nor approve
+`tasks.auto_approve` does not count for threads. igor itself can neither start nor approve
 one.
 
 As with schedules, the notification plugin that a `notify` rule sends through is not asked
@@ -211,18 +203,18 @@ about when its code changes, unless it uses a secret.
 
 ## Watching over it
 
-The Tasks view and `bin/igor -tasks` show each source: whether it runs and since when, or why
+The Tasks view and `bin/igor -tasks` show each thread: whether it runs and since when, or why
 not, its last event, how many were accepted and dropped in the last hour, and how often it
 was started again. `bin/igor -task <name>` has all of it.
 
 | Command | What it does |
 |---|---|
-| `bin/igor -stop-source <name>` | Stops it, within a second or so. A run of one on a timer that has begun is allowed to finish. It stays stopped when the server restarts, and events that are waiting stay where they are |
-| `bin/igor -start-source <name>` | Starts it again, after asking you if there is something to approve |
+| `bin/igor -stop-thread <name>` | Stops it, within a second or so. It stays stopped when the server restarts, and events that are waiting stay where they are |
+| `bin/igor -start-thread <name>` | Starts it again, after asking you if there is something to approve |
 
 ### When it ends by itself
 
-If a continuous plugin fails, or simply comes to its end, it is started again after 5
+If the plugin fails, or simply comes to its end, it is started again after 5
 seconds, then 10, then 20 and so on, up to 15 minutes. If it has run well for ten minutes,
 that starts afresh. After `max_restarts` times in a row it stays stopped. That is in your
 inbox, and is sent to your default in `tasks.notify`, if you have one.
@@ -235,11 +227,11 @@ in which none were dropped.
 
 ### Stopping and starting igor-server
 
-- When you stop `igor-server`, continuous plugins are stopped at once, also in `wait`.
-  When it starts, so do they.
+- When you stop `igor-server`, threads are stopped at once, also in `wait`. When it
+  starts, so do they.
 - If it is killed, no event that was accepted is lost, and none is dealt with twice. If one
   was on its way, nobody can tell whether it arrived: it counts as failed, and is not sent again.
-- Only one `igor-server` can run for a home folder, so a source never runs twice.
+- Only one `igor-server` can run for a home folder, so a thread never runs twice.
 
 ## A plugin that watches a file
 
@@ -251,7 +243,7 @@ It emits each new line of a file in the workspace that contains a certain word.
 function manifest()
     return {
         "name": "watch_lines",
-        "description": "Report each new line of a file that contains a word. Runs without end, as a source.",
+        "description": "Report each new line of a file that contains a word. Runs without end, as a thread.",
         "params": [
             {"name": "path", "description": "The file", "required": true},
             {"name": "word", "description": "What a line has to contain", "required": true},
@@ -338,7 +330,7 @@ endfunction
   after the events, so if everything is cut off in between, the ids keep them from coming twice.
 - The file can be no larger than `limits.max_file_bytes`, 1 MB by default. Over that the
   plugin fails, and in the end stays stopped.
-- To watch two files, or for two words, make two sources with the same plugin.
+- To watch two files, or for two words, make two threads with the same plugin.
 
 ## What is not there yet
 

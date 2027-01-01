@@ -41,7 +41,7 @@ for the workspace.
   "official_source": true,
   "plugin_sources": {},
   "destinations": {},
-  "sources": {},
+  "threads": {},
   "model": {
     "api": "openai",
     "base_url": "http://localhost:11434/v1",
@@ -106,7 +106,7 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `commands` | Programs outside the workspace that plugins and the model may run by name, such as `ssh` with fixed arguments. None by default. Not possible with a config file inside the workspace. See [Commands](commands.md) for the settings of each. |
 | `official_source`, `plugin_sources` | Where plugins can be installed from. See [below](#plugin-sources). |
 | `destinations` | Places that notifications can be sent to, by name. See [below](#destinations). |
-| `sources` | Plugins that report events, and what comes of those. See [below](#sources-of-events). Not to be confused with `plugin_sources`. |
+| `threads` | Plugins that report events, and what comes of those. See [below](#threads). |
 | `profile`, `profiles` | Several models to choose from, and which one to use. See [Model profiles](model-profiles.md). |
 | `approved_servers` | Addresses of model servers that chats and prompts may move to without asking you. See [Model profiles](model-profiles.md). |
 
@@ -147,14 +147,13 @@ config file inside the workspace. `igor-server` reads them when it starts, so re
 after a change. See [Notifications](notifications.md#destinations) for the rules, and for what
 not to put here.
 
-### Sources of events
+### Threads
 
 ```json
 {
-  "sources": {
+  "threads": {
     "errors": {
       "plugin": "watch_lines",
-      "run": "continuous",
       "args": { "path": "app.log", "word": "ERROR" },
       "events": { "do": "notify", "to": "ops" },
       "max_per_hour": 60,
@@ -162,19 +161,17 @@ not to put here.
     },
     "orders": {
       "plugin": "new_orders",
-      "run": "5m",
       "events": { "do": "run", "plugin": "file_order", "args": { "folder": "orders" } }
     }
   }
 }
 ```
 
-Each has a name, a `plugin` that reports events, when to `run` it, and in `events` what igor
-does with them. `args`, `max_per_hour`, `max_restarts`, which is for continuous ones only,
-and `description` can be left out. None by default. Not possible with a config file inside
+Each has a name, a `plugin` that `igor-server` keeps running and that reports events, and in
+`events` what igor does with them. `args`, `max_per_hour`, `max_restarts` and `description` can be left out. None by default. Not possible with a config file inside
 the workspace. A new one does not run until you have approved its plugin with
-`igor -start-source <name>`. `igor-server` reads them when it starts, so restart it after a
-change. See [Sources of events](sources.md#settings).
+`igor -start-thread <name>`. `igor-server` reads them when it starts, so restart it after a
+change. See [Threads](threads.md#settings).
 
 ## Model settings
 
@@ -206,7 +203,7 @@ change. See [Sources of events](sources.md#settings).
 |---|---|
 | `limits.max_steps` | Model round trips allowed per message before the turn is stopped. |
 | `limits.tool_timeout_seconds` | Wall-clock limit for one tool call, so for a plugin that the model runs in a chat or while it works on a prompt, and for a [notification plugin](notifications.md). A plugin that `igor-server` runs as a job has `tasks.plugin_timeout_seconds` instead. |
-| `limits.max_iterations` | Loop iterations a plugin may run in one call, as a job too. Not for a [continuous source](sources.md), which has no limit. |
+| `limits.max_iterations` | Loop iterations a plugin may run in one call, as a job too. Not for a [thread](threads.md), which has no limit. |
 | `limits.max_tool_output` | Characters of a tool result passed to the model; the rest is cut off. |
 | `limits.max_file_bytes` | Largest file a plugin may read or write. |
 
@@ -220,7 +217,7 @@ change. See [Sources of events](sources.md#settings).
 | `tasks.min_prompt_interval_seconds` | Shortest interval igor may schedule a prompt, or a plugin with a summary, at. It is longer, 15 minutes by default, because every run uses the model server. |
 | `tasks.max_failures` | Failed runs in a row before a schedule is paused. |
 | `tasks.confirm_schedules` | Ask you before igor creates a schedule. With `false`, igor can create them without asking, including with `-p`. |
-| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read [Accepting changes automatically](schedule-changes.md#accepting-changes-automatically) before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see [Model profiles](model-profiles.md). `"secret_use"`: a plugin uses a secret; see [Secrets](secrets.md). Creating a schedule still asks, and so does a change to a plugin of a [source](sources.md). |
+| `tasks.auto_approve` | A list of the kinds of change to something you approved that are accepted without asking you again. Empty by default. `"plugin_changes"`: a scheduled plugin, or a script it imports, was changed; read [Accepting changes automatically](schedule-changes.md#accepting-changes-automatically) before you use it. `"profile_changes"`: the model profile of a scheduled prompt was changed; see [Model profiles](model-profiles.md). `"secret_use"`: a plugin uses a secret; see [Secrets](secrets.md). Creating a schedule still asks, and so does a change to a plugin of a [thread](threads.md). |
 | `tasks.keep_finished` | How many finished task records to keep. `igor-server` deletes older ones, apart from some you have not been told about yet; see [The inbox](inbox.md). |
 | `tasks.prompt_timeout_seconds` | How long a background prompt task, or the making of a summary, may run in all before it is stopped. Raise it for long jobs on a slow model. |
 | `tasks.plugin_timeout_seconds` | How long a plugin may run that `igor-server` runs as a job: a scheduled plugin, a single run, and the plugin that collects for a summary. A schedule can have [another limit](schedules.md#how-long-a-run-may-take). 600, ten minutes, by default; if you leave it out and `limits.tool_timeout_seconds` is longer, that counts. 86400, a day, at most. The time that messages with `notify()` take to send is not counted. **Only one plugin job runs at a time, so a long one holds up all other scheduled plugins**, and those whose turn comes meanwhile run late. |

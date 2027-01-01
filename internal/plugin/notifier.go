@@ -39,7 +39,7 @@ const (
 	NoticePaused = "paused" // a schedule was paused, and the text is why
 	// NoticeProgress is for a message that a plugin sent while its run goes on.
 	NoticeProgress = "progress"
-	NoticeEvent    = "event"   // a source reported something, and the text is what
+	NoticeEvent    = "event"   // a thread reported something, and the text is what
 	NoticeMessage  = "message" // no run, but something the user asked to have sent
 )
 

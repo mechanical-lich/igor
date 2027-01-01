@@ -18,7 +18,7 @@ move between the views:
 |---|---|
 | Chat | Talk to igor. Steps appear as they happen, one line each, and the answer as it is written. |
 | Chats | Your saved chats, most recently used first. Type to find one by its title. Open or delete one, or start another with New chat at the top. |
-| Tasks | The [sources](sources.md) in your config, if there are any, and how they are doing. Below them background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
+| Tasks | The [threads](threads.md) in your config, if there are any, and how they are doing. Below them background tasks, newest first, with their status. Open one for its result or error and the path of its log. |
 | Schedules | What is set to run, repeatedly or once. When each one runs in words, its next run, how it has gone so far, and why it is paused if it is. The chosen one also shows the start of its latest output. |
 | Inbox | What has happened since you were last told, with the latest output of each schedule. Enter opens the run or task for all of it. Opening the view counts as telling you. |
 | Notes | What you have asked igor to remember. |
@@ -45,8 +45,8 @@ up by itself.
 | Page Up, Page Down | Scroll |
 | Ctrl-O | Choose a tool step with Up and Down; Enter opens it to show the tool's name, its arguments and its result in full, `a` opens all |
 | Ctrl-R | Show or hide the model's thinking |
-| `x` or Ctrl-X | Delete a note, cancel a task, remove a schedule or stop a source, after asking. In Chats, Ctrl-X only |
-| `r` | Resume a paused schedule, or start a source and approve its plugin |
+| `x` or Ctrl-X | Delete a note, cancel a task, remove a schedule or stop a thread, after asking. In Chats, Ctrl-X only |
+| `r` | Resume a paused schedule, or start a thread and approve its plugin |
 | `p` | In Tasks and Schedules: choose the model profile a prompt runs on |
 
 ## While igor works

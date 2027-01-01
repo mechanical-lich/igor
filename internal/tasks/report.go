@@ -20,7 +20,7 @@ func (s *Store) Listing() string {
 	now := s.now()
 	fmt.Fprintf(&b, "It is now %s.\n\nSchedules:\n", s.Show(now))
 
-	schedules := slices.DeleteFunc(s.Schedules(), func(sch *Schedule) bool { return sch.Source != "" })
+	schedules := slices.DeleteFunc(s.Schedules(), func(sch *Schedule) bool { return sch.Thread != "" })
 	if len(schedules) == 0 {
 		b.WriteString("  none\n")
 	} else {
@@ -50,8 +50,8 @@ func (s *Store) Listing() string {
 		}
 	}
 
-	if sources := s.Sources(); len(sources) > 0 {
-		s.sourceListing(&b, sources)
+	if threads := s.Threads(); len(threads) > 0 {
+		s.threadListing(&b, threads)
 	}
 
 	b.WriteString("\nTasks, newest first:\n")
@@ -229,7 +229,7 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	if work {
 		args := ""
 		if t.Event != nil && !collected {
-			args = "one event of the source " + t.Event.Source + ", which is not shown to you because it can hold text from outsiders. The user can read it with: igor -task " + t.ID
+			args = "one event of the thread " + t.Event.Thread + ", which is not shown to you because it can hold text from outsiders. The user can read it with: igor -task " + t.ID
 		}
 		t.Work.details(&b, args)
 	}
@@ -303,8 +303,8 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	line(&b, "Schedule", "%s", sch.ID)
 	sch.Work.details(&b, "")
 	line(&b, "Runs", "%s", sch.InWords())
-	if sch.Source != "" {
-		s.sourceDetails(&b, sch)
+	if sch.Thread != "" {
+		s.threadDetails(&b, sch)
 	}
 	commandsLine(&b, sch.Commands)
 	if sch.Paused {
@@ -312,7 +312,7 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 		if sch.Notification != nil {
 			line(&b, "Notified", "that it was paused: %s", s.notified(sch.Notification))
 		}
-	} else if sch.Timed() {
+	} else if sch.Thread == "" {
 		line(&b, "Next run", "%s", s.NextRunText(sch))
 	}
 	for _, a := range sch.AllAccepted() {
@@ -323,7 +323,7 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	if sch.Failures > 0 {
 		inARow = fmt.Sprintf(" (%d in a row, most recently)", sch.Failures)
 	}
-	if sch.Role == RoleContinuous {
+	if sch.Role == RoleThread {
 		return b.String() // it has no runs that end up as tasks
 	}
 	line(&b, "So far", "%d finished, %d failed%s", sch.Runs, sch.FailedRuns, inARow)

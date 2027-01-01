@@ -21,7 +21,7 @@ To be told at the time, have results sent to a service such as Discord or Slack;
 [Notifications](notifications.md). If one could not be sent, the inbox says so and why.
 
 Schedules that are paused are listed every time until you resume or remove them.
-So are [sources](sources.md) that wait for you to approve a plugin.
+So are [threads](threads.md) that wait for you to approve a plugin.
 You can also ask igor what happened while you were away.
 
 `bin/igor -inbox` shows the same at any time. Neither it nor `-p` counts as

@@ -43,9 +43,6 @@ func run() error {
 	if err := cfg.OpenCommands(); err != nil {
 		return err
 	}
-	if err := tasks.CheckSources(cfg.EventSources); err != nil {
-		return err
-	}
 	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace, cfg.HTTP.AllowPrivate)
 	if err := kept.Err(); err != nil {
 		return err
@@ -83,15 +80,15 @@ func run() error {
 			say("warning: " + tasks.OneLine(warning, 1000))
 		}
 	}
-	if len(cfg.EventSources) > 0 {
-		say("sources in the config: " + strings.Join(cfg.EventSources.Names(), ", ") + ". Restart igor-server when you change them")
-		for _, warning := range agent.SourceWarnings(cfg, store) {
+	if len(cfg.Threads) > 0 {
+		say("threads in the config: " + strings.Join(cfg.Threads.Names(), ", ") + ". Restart igor-server when you change them")
+		for _, warning := range agent.ThreadWarnings(cfg, store) {
 			say("warning: " + tasks.OneLine(warning, 1000))
 		}
 	}
 	schedules := 0
 	for _, sch := range store.Schedules() {
-		if sch.Source == "" {
+		if sch.Thread == "" {
 			schedules++
 		}
 	}

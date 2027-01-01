@@ -94,7 +94,7 @@ func TestEmitTellsTheScript(t *testing.T) {
 	if _, err := r.Continue(context.Background(), "p", "", &Life{}); err == nil || !strings.Contains(err.Error(), "the event could not be taken: disk full") {
 		t.Errorf("%v", err)
 	}
-	// Not a source: the reader of the result is told.
+	// Not a thread: the reader of the result is told.
 	r = eventRig(t, "for i = 1 to 12\nemit(\"e\" + str(i))\nnext\nreturn \"done\"")
 	got, err := r.Call(context.Background(), "p", "")
 	if err != nil || !strings.HasPrefix(got, "Events of this plugin. Nothing came of them") || !strings.Contains(got, `- "e10"`) || !strings.Contains(got, "- and 2 more\n") || !strings.HasSuffix(got, "done") {

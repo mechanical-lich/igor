@@ -16,7 +16,7 @@ workspace that sends a text to one service. igor comes with none. Copy one of th
 [below](#a-plugin-for-discord), or ask igor to write one for the service you use.
 
 To be told of something the moment it happens, and not when a run is over, see
-[Sources of events](sources.md), which send through the same plugins.
+[Threads](threads.md), which send through the same plugins.
 
 ## Setting one up
 
@@ -207,9 +207,9 @@ these arguments, which it does not declare. All are text and always there:
 |---|---|
 | `title` | A heading, such as `Sales report` or `Sales report failed` |
 | `text` | What there is to say |
-| `status` | `done`, `failed`, `paused`, `progress` for a [message during a run](#messages-during-a-long-job), `event` for one from a [source](sources.md), or `message` if it is not about a run |
-| `id` | The id of the task, or of the schedule if it was paused, or of the source. Empty in a chat |
-| `job` | The title of the task or schedule, or the name of the source. Empty in a chat |
+| `status` | `done`, `failed`, `paused`, `progress` for a [message during a run](#messages-during-a-long-job), `event` for one from a [thread](threads.md), or `message` if it is not about a run |
+| `id` | The id of the task, or of the schedule if it was paused, or of the thread. Empty in a chat |
+| `job` | The title of the task or schedule, or the name of the thread. Empty in a chat |
 | `time` | When it happened, such as `2026-12-24T08:00:03-05:00` |
 
 If the message goes to a [destination](#destinations), there are two more. Otherwise

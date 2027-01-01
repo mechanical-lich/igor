@@ -64,7 +64,7 @@ const (
 	AskInstall     = agent.AskInstall
 	AskInstallCode = agent.AskInstallCode
 
-	AskSource = agent.AskSource
+	AskThread = agent.AskThread
 )
 
 // App is igor for one config file and home folder.
@@ -94,7 +94,7 @@ type App struct {
 // starts.
 func (a *App) Warnings() []string {
 	out := append(a.secrets.Warnings(), a.cfg.CommandWarnings()...)
-	for _, warning := range append(agent.DestinationWarnings(a.cfg, a.tasks), agent.SourceWarnings(a.cfg, a.tasks)...) {
+	for _, warning := range append(agent.DestinationWarnings(a.cfg, a.tasks), agent.ThreadWarnings(a.cfg, a.tasks)...) {
 		out = append(out, tasks.OneLine(warning, 1000))
 	}
 	return out
@@ -111,9 +111,6 @@ func OpenProfile(configPath, profile string) (*App, error) {
 		return nil, err
 	}
 	if err := cfg.OpenCommands(); err != nil {
-		return nil, err
-	}
-	if err := tasks.CheckSources(cfg.EventSources); err != nil {
 		return nil, err
 	}
 	home := cfg.Model.BaseURL
@@ -285,10 +282,10 @@ func (a *App) TaskListing() string { return a.tasks.Listing() }
 // TaskDetails describes one task or schedule in full, by id. If its plugin is
 // not the version that was approved, that includes what is different.
 //
-// The name of a source stands for the record of its plugin.
+// The name of a thread stands for the record of its plugin.
 func (a *App) TaskDetails(id string) (string, error) {
-	if src, ok := a.tasks.Source(id); ok {
-		id = src.Main.ID
+	if th, ok := a.tasks.Thread(id); ok {
+		id = th.Main.ID
 	}
 	text, err := a.tasks.Details(id)
 	if err != nil {
@@ -369,10 +366,10 @@ func (a *App) Cancel(id string) (string, error) { return a.tasks.Cancel(id) }
 // first and ErrDeclined is returned if they refuse. It may be called while a
 // chat is in the middle of a turn.
 //
-// For a record of a source, it starts the source.
+// For a record of a thread, it starts the thread.
 func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
-	if sch, err := a.tasks.Schedule(id); err == nil && sch.Source != "" {
-		return a.StartSource(ctx, sch.Source)
+	if sch, err := a.tasks.Schedule(id); err == nil && sch.Thread != "" {
+		return a.StartThread(ctx, sch.Thread)
 	}
 	w, err := a.openTools(a.cfg)
 	if err != nil {
@@ -382,20 +379,20 @@ func (a *App) ResumeSchedule(ctx context.Context, id string) (string, error) {
 	return agent.ResumeSchedule(ctx, a.taskOptions(a.cfg), w.plugins, id)
 }
 
-// StartSource has a source in the config run from now on, and says what that means. The
+// StartThread has a thread in the config run from now on, and says what that means. The
 // approver is asked about a plugin of it that is new or was changed. ErrDeclined is
 // returned if they refuse. It may be called while a chat is in the middle of a turn.
-func (a *App) StartSource(ctx context.Context, name string) (string, error) {
-	conf, ok := a.cfg.EventSources.Find(name)
+func (a *App) StartThread(ctx context.Context, name string) (string, error) {
+	conf, ok := a.cfg.Threads.Find(name)
 	if !ok {
 		names := "there are none in it"
-		if len(a.cfg.EventSources) > 0 {
-			names = "those in it are: " + strings.Join(a.cfg.EventSources.Names(), ", ")
+		if len(a.cfg.Threads) > 0 {
+			names = "those in it are: " + strings.Join(a.cfg.Threads.Names(), ", ")
 		}
-		return "", fmt.Errorf("the config has no source named %q; %s", tasks.OneLine(name, 64), names)
+		return "", fmt.Errorf("the config has no thread named %q; %s", tasks.OneLine(name, 64), names)
 	}
 	// igor-server need not have seen it yet.
-	if _, err := a.tasks.SyncSource(conf); err != nil {
+	if _, err := a.tasks.SyncThread(conf); err != nil {
 		return "", err
 	}
 	w, err := a.openTools(a.cfg)
@@ -403,11 +400,11 @@ func (a *App) StartSource(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	defer w.sandbox.Close()
-	return agent.StartSource(ctx, a.taskOptions(a.cfg), w.plugins, name)
+	return agent.StartThread(ctx, a.taskOptions(a.cfg), w.plugins, name)
 }
 
-// StopSource stops a source until the user starts it again.
-func (a *App) StopSource(name string) (string, error) { return a.tasks.StopSource(name) }
+// StopThread stops a thread until the user starts it again.
+func (a *App) StopThread(name string) (string, error) { return a.tasks.StopThread(name) }
 
 // ApproveSecrets shows the user a plugin that uses secrets and asks whether it may.
 // It runs nothing. ErrDeclined is returned if they refuse.
@@ -507,9 +504,9 @@ type Schedule struct {
 	Next string // "paused" if it will not run
 }
 
-// Source is a source of the config with how it is doing in words.
-type Source struct {
-	*tasks.Source
+// Thread is a thread of the config with how it is doing in words.
+type Thread struct {
+	*tasks.Thread
 	How, Counts string
 }
 
@@ -518,7 +515,7 @@ type Overview struct {
 	Chats     []chat.Summary
 	Tasks     []*tasks.Task // newest first
 	Schedules []Schedule    // oldest first
-	Sources   []Source      // by name
+	Threads   []Thread      // by name
 	// Inbox is what happened since before this program started. Unseen is how
 	// much of that the user has not been shown yet.
 	Inbox         *tasks.Inbox
@@ -540,11 +537,11 @@ func (a *App) Overview() Overview {
 	o.Chats, chatErr = a.chats.Summaries()
 	o.Tasks = a.tasks.Tasks()
 	slices.Reverse(o.Tasks)
-	for _, src := range a.tasks.Sources() {
-		o.Sources = append(o.Sources, Source{src, a.tasks.How(src, true), a.tasks.Counts(src)})
+	for _, th := range a.tasks.Threads() {
+		o.Threads = append(o.Threads, Thread{th, a.tasks.How(th, true), a.tasks.Counts(th)})
 	}
 	for _, sch := range a.tasks.Schedules() {
-		if sch.Source != "" {
+		if sch.Thread != "" {
 			continue
 		}
 		next := "paused"

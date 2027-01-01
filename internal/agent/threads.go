@@ -12,24 +12,24 @@ import (
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
-// This file is about the sources in the user's config, as far as the user is asked about
-// them. The plugins of a source have records like those of schedules, so approving one is
+// This file is about the threads in the user's config, as far as the user is asked about
+// them. The plugins of a thread have records like those of schedules, so approving one is
 // resuming that record, with questions of its own. No tool of the model's does that.
 
-// StartSource shows the user what they have not approved yet of a source, and has it run
+// StartThread shows the user what they have not approved yet of a thread, and has it run
 // from now on. It is also for one that they had stopped, or that has given up. It runs
-// none of its plugins. The records of the source have to be there; see
-// tasks.Store.SyncSource.
-func StartSource(ctx context.Context, opts TaskOptions, plugins *plugin.Registry, name string) (string, error) {
-	src, ok := opts.Store.Source(name)
+// none of its plugins. The records of the thread have to be there; see
+// tasks.Store.SyncThread.
+func StartThread(ctx context.Context, opts TaskOptions, plugins *plugin.Registry, name string) (string, error) {
+	th, ok := opts.Store.Thread(name)
 	if !ok {
-		return "", fmt.Errorf("there is no source named %q", tasks.OneLine(name, 64))
+		return "", fmt.Errorf("there is no thread named %q", tasks.OneLine(name, 64))
 	}
-	wasStopped := src.Main.Stopped
+	wasStopped := th.Main.Stopped
 	var said []string
 	// The plugin that gets the events comes first. As long as that is not approved, the
-	// source does not run.
-	for _, sch := range []*tasks.Schedule{src.Handler, src.Main} {
+	// thread does not run.
+	for _, sch := range []*tasks.Schedule{th.Handler, th.Main} {
 		if sch == nil {
 			continue
 		}
@@ -42,7 +42,7 @@ func StartSource(ctx context.Context, opts TaskOptions, plugins *plugin.Registry
 			said = append(said, one)
 		}
 	}
-	if conf, ok := plugins.EventSources().Find(name); ok && conf.Rule.Do == config.DoNotify {
+	if conf, ok := plugins.Threads().Find(name); ok && conf.Rule.Do == config.DoNotify {
 		more, err := approveSender(ctx, opts, plugins, conf.Rule.To)
 		if err != nil {
 			return "", err
@@ -51,21 +51,19 @@ func StartSource(ctx context.Context, opts TaskOptions, plugins *plugin.Registry
 			said = append(said, more)
 		}
 	}
-	if src, ok = opts.Store.Source(name); !ok {
-		return "", fmt.Errorf("the source %s was taken out of the config meanwhile", name)
+	if th, ok = opts.Store.Thread(name); !ok {
+		return "", fmt.Errorf("the thread %s was taken out of the config meanwhile", name)
 	}
-	if waits := src.Waits(); waits != nil {
-		return "", fmt.Errorf("the source %s does not run yet: %s", name, waits.PausedReason)
+	if waits := th.Waits(); waits != nil {
+		return "", fmt.Errorf("the thread %s does not run yet: %s", name, waits.PausedReason)
 	}
 	switch {
 	case len(said) == 0:
-		said = append(said, "There was nothing to approve or to start: the source "+name+" is as it should be.")
-	case src.Main.Role == tasks.RoleTimer:
-		said = append(said, fmt.Sprintf("The source %s runs %s, next %s.", name, src.Main.InWords(), opts.Store.NextRunText(src.Main)))
+		said = append(said, "There was nothing to approve or to start: the thread "+name+" is as it should be.")
 	case wasStopped:
-		said = append(said, "The source "+name+" is started again.")
+		said = append(said, "The thread "+name+" is started again.")
 	default:
-		said = append(said, "The source "+name+" runs for as long as igor-server does.")
+		said = append(said, "The thread "+name+" runs for as long as igor-server does.")
 	}
 	said = append(said, "If you have changed it in the config since igor-server started, restart that.")
 	return strings.Join(said, "\n"), nil
@@ -85,19 +83,19 @@ func approveSender(ctx context.Context, opts TaskOptions, plugins *plugin.Regist
 	}
 	said, err := ApproveSecrets(ctx, opts, plugins, name)
 	if err != nil {
-		return "", fmt.Errorf("the events of the source could not be sent: %w", err)
+		return "", fmt.Errorf("the events of the thread could not be sent: %w", err)
 	}
 	return said, nil
 }
 
-func approvedOfSource(sch *tasks.Schedule) string {
-	return fmt.Sprintf("The plugin %s is approved as it is now. If its code changes, the source %s stops until you have looked at that.", sch.Plugin, sch.Source)
+func approvedOfThread(sch *tasks.Schedule) string {
+	return fmt.Sprintf("The plugin %s is approved as it is now. If its code changes, the thread %s stops until you have looked at that.", sch.Plugin, sch.Thread)
 }
 
 // orDrop is what else the user can do about a plugin that does not work.
 func orDrop(sch *tasks.Schedule) string {
-	if sch.Source != "" {
-		return "take the source " + sch.Source + " out of the config"
+	if sch.Thread != "" {
+		return "take the thread " + sch.Thread + " out of the config"
 	}
 	return "cancel the schedule"
 }
@@ -111,25 +109,25 @@ func withEvent(args json.RawMessage) json.RawMessage {
 	return out
 }
 
-// sourceQuestion is resumeQuestion for a plugin of a source.
-func (t *taskTools) sourceQuestion(sch *tasks.Schedule, file string, same bool) string {
+// threadQuestion is resumeQuestion for a plugin of a thread.
+func (t *taskTools) threadQuestion(sch *tasks.Schedule, file string, same bool) string {
 	var intro string
 	switch {
 	case same:
-		intro = "igor wants to run a source in your config. Its plugin is the version you approved, but a command that it uses is not defined as it was then:"
+		intro = "igor wants to run a thread in your config. Its plugin is the version you approved, but a command that it uses is not defined as it was then:"
 	case sch.Fingerprint == "" && sch.Role == tasks.RoleHandler:
-		intro = "Your config gives the events of a source to a plugin that you have not approved for this yet:"
+		intro = "Your config gives the events of a thread to a plugin that you have not approved for this yet:"
 	case sch.Fingerprint == "":
-		intro = "Your config has a source with a plugin that you have not approved for this yet:"
+		intro = "Your config has a thread with a plugin that you have not approved for this yet:"
 	default:
-		intro = "A plugin of a source in your config is not the version you approved before:"
+		intro = "A plugin of a thread in your config is not the version you approved before:"
 	}
-	what := "  Source:     " + sch.Source + "\n  When:       " + sch.InWords()
-	if sch.Role == tasks.RoleContinuous {
+	what := "  Thread:     " + sch.Thread + "\n  When:       " + sch.InWords()
+	if sch.Role == tasks.RoleThread {
 		what += ", with no limit on its time, whenever igor-server runs"
 	}
-	after := "It does so from now on, whenever igor-server is running, until you stop the source or take it out of the config. If the code changes, igor stops the source and asks you again."
-	if conf, ok := t.plugins.EventSources().Find(sch.Source); ok {
+	after := "It does so from now on, whenever igor-server is running, until you stop the thread or take it out of the config. If the code changes, igor stops the thread and asks you again."
+	if conf, ok := t.plugins.Threads().Find(sch.Thread); ok {
 		what += "\n  Events:     "
 		if conf.Rule.Do == config.DoNotify {
 			what += "the text of each is sent " + ruleTo(t.plugins.Destinations(), conf.Rule.To)
@@ -155,23 +153,23 @@ func ruleTo(destinations config.Destinations, to string) string {
 	return "through the notification plugin " + to
 }
 
-// SourceWarnings are things about the sources in the config that the user should know when
+// ThreadWarnings are things about the threads in the config that the user should know when
 // a program starts: that there is nothing to send their events with.
-func SourceWarnings(cfg config.Config, store *tasks.Store) []string {
+func ThreadWarnings(cfg config.Config, store *tasks.Store) []string {
 	var out []string
-	for _, src := range cfg.EventSources {
-		if src.Rule.Do != config.DoNotify {
+	for _, th := range cfg.Threads {
+		if th.Rule.Do != config.DoNotify {
 			continue
 		}
-		if _, is := cfg.Destinations.Find(src.Rule.To); is {
+		if _, is := cfg.Destinations.Find(th.Rule.To); is {
 			continue // DestinationWarnings has looked at it
 		}
-		plugins, err := OpenNotifier(cfg, store, src.Rule.To, "", nil)
+		plugins, err := OpenNotifier(cfg, store, th.Rule.To, "", nil)
 		if err != nil {
-			return append(out, "the sources in the config could not be checked: "+err.Error())
+			return append(out, "the threads in the config could not be checked: "+err.Error())
 		}
-		if _, _, err := plugins.SendTo(src.Rule.To); err != nil {
-			out = append(out, fmt.Sprintf("the events of the source %s cannot be sent: %s", src.Name, err))
+		if _, _, err := plugins.SendTo(th.Rule.To); err != nil {
+			out = append(out, fmt.Sprintf("the events of the thread %s cannot be sent: %s", th.Name, err))
 		}
 		plugins.Sandbox().Close()
 	}

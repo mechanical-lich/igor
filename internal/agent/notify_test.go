@@ -278,25 +278,25 @@ func TestInstructionsAboutProgress(t *testing.T) {
 	t.Logf("%d characters", len(promptNotify))
 }
 
-func TestInstructionsAboutSources(t *testing.T) {
+func TestInstructionsAboutThreads(t *testing.T) {
 	ag, _ := setup(t, &scriptedModel{}, nil)
 	without := systemPrompt(ag.plugins, false, true)
 	if strings.Contains(without, "emit(") || strings.Contains(without, "wait(") {
-		t.Error("without sources nothing should be said of them")
+		t.Error("without threads nothing should be said of them")
 	}
 	cfg := config.Default()
-	if err := json.Unmarshal([]byte(`{"feed": {"plugin": "p", "run": "5m", "events": {"do": "notify", "to": "x"}}}`), &cfg.EventSources); err != nil {
+	if err := json.Unmarshal([]byte(`{"feed": {"plugin": "p", "events": {"do": "notify", "to": "x"}}}`), &cfg.Threads); err != nil {
 		t.Fatal(err)
 	}
 	with, err := plugin.Open(ag.plugins.Sandbox(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := systemPrompt(with, false, true); strings.Replace(got, promptSources, "", 1) != without || !strings.Contains(got, promptSources) {
+	if got := systemPrompt(with, false, true); strings.Replace(got, promptThreads, "", 1) != without || !strings.Contains(got, promptThreads) {
 		t.Error("only that part should be added")
 	}
 	if systemPrompt(with, false, false) != systemPrompt(ag.plugins, false, false) {
 		t.Error("a model that writes no plugins has no use for it")
 	}
-	t.Logf("%d characters", len(promptSources))
+	t.Logf("%d characters", len(promptThreads))
 }

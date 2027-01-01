@@ -21,8 +21,8 @@ description: Files, HTTP, commands, dates, CSV and images from a plugin.
 | `secret(name)` | The value of a secret; see [Secrets](secrets.md) |
 | `command(name [, params])` | What one of your commands writes, as text; fails if the command does. `params` is a map. `name` has to be written out in quotes; see [Commands](commands.md) |
 | `notify(text)` | Sends you a message while the plugin is still running, and returns `true` or `false`; see [Notifications](notifications.md#messages-during-a-long-job) |
-| `emit(event)` | In the plugin of a [source](sources.md), tells igor that something has happened. `event` is a text, or a map with `text` and perhaps `id` and `data`. Returns `{"accepted", "reason"}`. In any other plugin nothing comes of it; see [Sources of events](sources.md#emitevent) |
-| `wait(seconds)` | Pauses for up to 3,600 seconds, or a fraction of one. Only in a plugin that runs [without end](sources.md#waitseconds); an error in any other |
+| `emit(event)` | In the plugin of a [thread](threads.md), tells igor that something has happened. `event` is a text, or a map with `text` and perhaps `id` and `data`. Returns `{"accepted", "reason"}`. In any other plugin nothing comes of it; see [Threads](threads.md#emitevent) |
+| `wait(seconds)` | Pauses for up to 3,600 seconds, or a fraction of one. Only in a plugin that runs [without end](threads.md#waitseconds); an error in any other |
 | `log_write(text)` | Adds a line with the time to the plugin's own log, for you to read with `bin/igor -plugin-log <plugin>`. The model does not see it. The oldest lines go when the file is over 512 KB |
 | `csv_parse(text [, delimiter])` | Array with one map per data row, keyed by the header names; all values are strings |
 | `now()`, `now("utc")` | The current moment as text, such as `2026-12-24T19:36:03-05:00` |

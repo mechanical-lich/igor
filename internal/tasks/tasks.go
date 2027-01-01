@@ -233,7 +233,7 @@ type Task struct {
 	Notification *Notification `json:"notification,omitempty"`
 	// Progress is about the messages that were sent during the run, if any.
 	Progress *Progress `json:"progress,omitempty"`
-	// Event is set if the task is to deal with an event of a source.
+	// Event is set if the task is to deal with an event of a thread.
 	Event *TaskEvent `json:"event,omitempty"`
 	// NotRun is set for such a task if its plugin was not run, as it was not the approved
 	// version. The event then waits for the version that the user approves.
@@ -248,14 +248,14 @@ type Schedule struct {
 	NextRun time.Time `json:"next_run"`
 	Created time.Time `json:"created"`
 
-	// Source is the name of the source in the config that this belongs to, if it does,
-	// and Role what it is there; see sources.go.
-	Source string `json:"source,omitempty"`
+	// Thread is the name of the thread in the config that this belongs to, if it does,
+	// and Role what it is there; see threads.go.
+	Thread string `json:"thread,omitempty"`
 	Role   Role   `json:"role,omitempty"`
-	// Stopped is set for a source that the user has stopped, which is then paused as
+	// Stopped is set for a thread that the user has stopped, which is then paused as
 	// well.
 	Stopped bool `json:"stopped,omitempty"`
-	// PausedAt is when that was, for a source.
+	// PausedAt is when that was, for a thread.
 	PausedAt time.Time `json:"paused_at,omitzero"`
 
 	// Paused schedules do not run. PausedReason says why, when the server
@@ -300,7 +300,7 @@ type Schedule struct {
 // NextRun, unless that has passed while the schedule was paused, or was left
 // out of a file written by hand.
 func (s *Schedule) Upcoming(now time.Time) (time.Time, error) {
-	if !s.Timed() {
+	if s.Thread != "" { // no time brings it about
 		return time.Time{}, nil
 	}
 	next, err := s.Timing.Next(s.NextRun, now)
@@ -525,11 +525,11 @@ func (s *Store) AddOnce(work Work, at time.Time, approved plugin.Version, max in
 
 // Pending is how many schedules there are, plus one-offs waiting for their
 // moment. Schedules are counted by file, so a damaged one still takes a place. The
-// records of sources do not: how many there are is for the user to say, in the config.
+// records of threads do not: how many there are is for the user to say, in the config.
 func (s *Store) Pending() int {
 	n := len(s.ids("schedules"))
 	for _, sch := range s.Schedules() {
-		if sch.Source != "" {
+		if sch.Thread != "" {
 			n--
 		}
 	}
@@ -908,8 +908,8 @@ func (s *Store) Cancel(id string) (string, error) {
 		// an error here.
 		name := ""
 		if sch, err := s.Schedule(id); err == nil {
-			if sch.Source != "" {
-				return "", fmt.Errorf("%s belongs to the source %s in the user's config, and only they can remove that, there. To stop it until they start it again, they run: igor -stop-source %s", id, sch.Source, sch.Source)
+			if sch.Thread != "" {
+				return "", fmt.Errorf("%s belongs to the thread %s in the user's config, and only they can remove that, there. To stop it until they start it again, they run: igor -stop-thread %s", id, sch.Thread, sch.Thread)
 			}
 			name = " (" + sch.Name() + ")"
 		} else if errors.Is(err, ErrNotFound) {

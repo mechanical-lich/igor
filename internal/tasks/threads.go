@@ -20,184 +20,136 @@ import (
 	"github.com/mechanical-lich/igor/internal/filelock"
 )
 
-// A source in the user's config has a record like that of a schedule, and so has the
+// A thread in the user's config has a record like that of a schedule, and so has the
 // plugin that its rule runs. What applies to a schedule's plugin then applies to theirs:
 // which version is approved, what happens when it is changed, how the user is shown that
-// and told of it. They are marked with the name of the source and with their Role, and
+// and told of it. They are marked with the name of the thread and with their Role, and
 // come and go with the config, never through a tool of the model's.
 //
-// What happens while a source runs is in a file of its own, SourceState, as it changes
+// What happens while a thread runs is in a file of its own, ThreadState, as it changes
 // with every event. Only igor-server writes that.
 
-// Role is what the record of a schedule is for, if it belongs to a source. It is empty for
+// Role is what the record of a schedule is for, if it belongs to a thread. It is empty for
 // an ordinary schedule.
 type Role string
 
 const (
-	// RoleContinuous is the plugin of a source that runs until it is stopped.
-	RoleContinuous Role = "continuous"
-	// RoleTimer is that of a source that runs again and again. It is an ordinary
-	// schedule but for where it comes from, and that its plugin may emit events.
-	RoleTimer Role = "timer"
+	// RoleThread is the plugin of the thread itself, which runs until it is stopped.
+	RoleThread Role = "thread"
 	// RoleHandler is the plugin that gets the events. A run of it is a task like that of
 	// a schedule, but it is an event that brings it about and not the time.
 	RoleHandler Role = "handler"
 )
 
-// Timed reports whether the schedule runs at set times.
-func (s *Schedule) Timed() bool { return s.Role == "" || s.Role == RoleTimer }
-
 // InWords says when it runs.
 func (s *Schedule) InWords() string {
 	switch s.Role {
-	case RoleContinuous:
+	case RoleThread:
 		return "continuously"
 	case RoleHandler:
-		return "for each event of the source " + s.Source
+		return "for each event of the thread " + s.Thread
 	}
 	return s.Timing.InWords()
 }
 
 // ToResume is the command with which the user sets it going again.
 func (s *Schedule) ToResume() string {
-	if s.Source != "" {
-		return "igor -start-source " + s.Source
+	if s.Thread != "" {
+		return "igor -start-thread " + s.Thread
 	}
 	return "igor -unpause " + s.ID
 }
 
 // TaskEvent says which event a task is about.
 type TaskEvent struct {
-	Source string `json:"source"`
-	Number int64  `json:"number"` // counted by igor, for each source
-}
-
-// SourceTiming returns when the plugin of a source that is on a timer runs.
-func SourceTiming(run config.SourceRun) (Timing, error) {
-	if run.Text == "" {
-		t := Timing{Every: run.Every, At: run.At}
-		if len(run.Days) > 0 {
-			if err := json.Unmarshal(run.Days, &t.Days); err != nil {
-				return t, err
-			}
-		}
-		return t.Normal()
-	}
-	r := readRepeat(run.Text)
-	switch {
-	case r.gap > 0:
-		return Timing{Every: r.text}.Normal()
-	case r.clock():
-		return Timing{At: r.text}.Normal()
-	}
-	return Timing{}, fmt.Errorf(`%q is neither "continuous" nor a time that igor understands: give a gap such as "5m", a time of day such as "08:00", or {"at": "08:00", "days": ["mon", "thu"]}`, OneLine(run.Text, 60))
-}
-
-// CheckSources returns what is wrong with when the sources in a config run, which package
-// config cannot tell.
-func CheckSources(all config.EventSources) error {
-	for _, src := range all {
-		if src.Run.Continuous {
-			continue
-		}
-		if _, err := SourceTiming(src.Run); err != nil {
-			return fmt.Errorf(`sources: %q: "run": %w`, src.Name, err)
-		}
-	}
-	return nil
+	Thread string `json:"thread"`
+	Number int64  `json:"number"` // counted by igor, for each thread
 }
 
 // -----------------------------------------------------------------------------
 // Records
 // -----------------------------------------------------------------------------
 
-// Source is what there is about one source.
-type Source struct {
+// Thread is what there is about one thread.
+type Thread struct {
 	Name string
 	// Main is the record of its plugin, and Handler that of the plugin its rule runs, or
 	// nil.
 	Main, Handler *Schedule
-	State         *SourceState
+	State         *ThreadState
 }
 
-// Sources returns those that have records, by name. That is what the config said when
+// Threads returns those that have records, by name. That is what the config said when
 // igor-server last started or the user last started one.
-func (s *Store) Sources() []*Source {
-	var out []*Source
-	for _, src := range s.SourceRecords() {
-		src.State = s.SourceState(src.Name)
-		out = append(out, src)
+func (s *Store) Threads() []*Thread {
+	var out []*Thread
+	for _, th := range s.ThreadRecords() {
+		th.State = s.ThreadState(th.Name)
+		out = append(out, th)
 	}
-	slices.SortFunc(out, func(a, b *Source) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortFunc(out, func(a, b *Thread) int { return strings.Compare(a.Name, b.Name) })
 	return out
 }
 
-// SourceRecords is Sources by name and without their State.
-func (s *Store) SourceRecords() map[string]*Source {
-	byName := map[string]*Source{}
+// ThreadRecords is Threads by name and without their State.
+func (s *Store) ThreadRecords() map[string]*Thread {
+	byName := map[string]*Thread{}
 	for _, sch := range s.Schedules() {
-		if sch.Source == "" {
+		if sch.Thread == "" {
 			continue
 		}
-		src := byName[sch.Source]
-		if src == nil {
-			src = &Source{Name: sch.Source}
-			byName[sch.Source] = src
+		th := byName[sch.Thread]
+		if th == nil {
+			th = &Thread{Name: sch.Thread}
+			byName[sch.Thread] = th
 		}
 		if sch.Role == RoleHandler {
-			src.Handler = sch
+			th.Handler = sch
 		} else {
-			src.Main = sch
+			th.Main = sch
 		}
 	}
-	maps.DeleteFunc(byName, func(_ string, src *Source) bool { return src.Main == nil })
+	maps.DeleteFunc(byName, func(_ string, th *Thread) bool { return th.Main == nil })
 	return byName
 }
 
-// Source returns one of them.
-func (s *Store) Source(name string) (*Source, bool) {
-	for _, src := range s.Sources() {
-		if src.Name == name {
-			return src, true
+// Thread returns one of them.
+func (s *Store) Thread(name string) (*Thread, bool) {
+	for _, th := range s.Threads() {
+		if th.Name == name {
+			return th, true
 		}
 	}
 	return nil, false
 }
 
-// Waits returns the first of its records that keeps the source from running, or nil.
-func (src *Source) Waits() *Schedule {
-	if src.Main.Paused {
-		return src.Main
+// Waits returns the first of its records that keeps the thread from running, or nil.
+func (th *Thread) Waits() *Schedule {
+	if th.Main.Paused {
+		return th.Main
 	}
-	if src.Handler != nil && src.Handler.Paused {
-		return src.Handler
+	if th.Handler != nil && th.Handler.Paused {
+		return th.Handler
 	}
 	return nil
 }
 
-// notYetApproved is why a new source does not run.
+// notYetApproved is why a new thread does not run.
 func notYetApproved(plugin string) string {
 	return "its plugin " + plugin + " has not been approved yet"
 }
 
-// SyncSource makes the records of a source fit the config. Those that are new, or name
+// SyncThread makes the records of a thread fit the config. Those that are new, or name
 // another plugin than before, wait for the user to approve that. An approval given
 // before stays. It returns the records.
-func (s *Store) SyncSource(src config.EventSource) (*Source, error) {
-	main := Schedule{Role: RoleContinuous, Work: Work{Kind: KindPlugin, Title: src.Name, Plugin: src.Plugin, Args: src.Args}}
-	if src.Description != "" {
-		main.Title = OneLine(src.Name+": "+src.Description, 80)
-	}
-	if !src.Run.Continuous {
-		timing, err := SourceTiming(src.Run)
-		if err != nil {
-			return nil, err
-		}
-		main.Role, main.Timing = RoleTimer, timing
+func (s *Store) SyncThread(th config.Thread) (*Thread, error) {
+	main := Schedule{Role: RoleThread, Work: Work{Kind: KindPlugin, Title: th.Name, Plugin: th.Plugin, Args: th.Args}}
+	if th.Description != "" {
+		main.Title = OneLine(th.Name+": "+th.Description, 80)
 	}
 	wanted := []Schedule{main}
-	if src.Rule.Do == config.DoRun {
-		wanted = append(wanted, Schedule{Role: RoleHandler, Work: Work{Kind: KindPlugin, Title: src.Name + ": " + src.Rule.Plugin, Plugin: src.Rule.Plugin, Args: src.Rule.Args}})
+	if th.Rule.Do == config.DoRun {
+		wanted = append(wanted, Schedule{Role: RoleHandler, Work: Work{Kind: KindPlugin, Title: th.Name + ": " + th.Rule.Plugin, Plugin: th.Rule.Plugin, Args: th.Rule.Args}})
 	}
 
 	release, err := s.lock()
@@ -207,7 +159,7 @@ func (s *Store) SyncSource(src config.EventSource) (*Source, error) {
 	defer release()
 	there := map[bool]*Schedule{} // by whether it is the handler
 	for _, sch := range s.Schedules() {
-		if sch.Source == src.Name {
+		if sch.Thread == th.Name {
 			there[sch.Role == RoleHandler] = sch
 		}
 	}
@@ -216,15 +168,12 @@ func (s *Store) SyncSource(src config.EventSource) (*Source, error) {
 		delete(there, want.Role == RoleHandler)
 		before, _ := json.Marshal(sch)
 		if sch == nil {
-			sch = &Schedule{ID: s.unusedID("s"), Source: src.Name, Created: s.now(), Paused: true, PausedAt: s.now(), PausedReason: notYetApproved(want.Plugin)}
+			sch = &Schedule{ID: s.unusedID("s"), Thread: th.Name, Created: s.now(), Paused: true, PausedAt: s.now(), PausedReason: notYetApproved(want.Plugin)}
 		} else if sch.Plugin != want.Plugin {
 			sch.Paused, sch.PausedAt, sch.PausedReason = true, s.now(), notYetApproved(want.Plugin)+". Before, the config named "+OneLine(sch.Plugin, 64)
 			sch.Fingerprint, sch.Commands, sch.Changes, sch.Accepted, sch.Failures = "", nil, nil, nil, 0
 		}
-		if sch.Role != want.Role || sch.Every != want.Every || sch.At != want.At || !slices.Equal(sch.Days, want.Days) {
-			sch.Role, sch.Timing, sch.NextRun = want.Role, want.Timing, time.Time{}
-		}
-		sch.Kind, sch.Title, sch.Plugin, sch.Args = want.Kind, want.Title, want.Plugin, want.Args
+		sch.Role, sch.Kind, sch.Title, sch.Plugin, sch.Args = want.Role, want.Kind, want.Title, want.Plugin, want.Args
 		var after bytes.Buffer
 		if data, err := json.Marshal(sch); err != nil {
 			return nil, err
@@ -240,7 +189,7 @@ func (s *Store) SyncSource(src config.EventSource) (*Source, error) {
 			return nil, err
 		}
 	}
-	out, ok := s.Source(src.Name)
+	out, ok := s.Thread(th.Name)
 	if !ok {
 		return nil, errors.New("its record could not be read back")
 	}
@@ -259,7 +208,7 @@ func (s *Store) drop(sch *Schedule) error {
 	}
 	for _, t := range s.Tasks() {
 		if t.ScheduleID == sch.ID && t.Status == Queued {
-			t.Status, t.Finished, t.Error = Cancelled, s.now(), "its source was taken out of the config"
+			t.Status, t.Finished, t.Error = Cancelled, s.now(), "its thread was taken out of the config"
 			if err := s.write(t.ID, t); err != nil {
 				return err
 			}
@@ -268,12 +217,12 @@ func (s *Store) drop(sch *Schedule) error {
 	return nil
 }
 
-// KeepSources deletes all that is known of sources with other names than these, and
+// KeepThreads deletes all that is known of threads with other names than these, and
 // returns the names of those. If one comes back, it is new.
-func (s *Store) KeepSources(names []string) (gone []string, err error) {
+func (s *Store) KeepThreads(names []string) (gone []string, err error) {
 	var out []*Schedule
 	for _, sch := range s.Schedules() {
-		if sch.Source != "" && !slices.Contains(names, sch.Source) {
+		if sch.Thread != "" && !slices.Contains(names, sch.Thread) {
 			out = append(out, sch)
 		}
 	}
@@ -290,12 +239,12 @@ func (s *Store) KeepSources(names []string) (gone []string, err error) {
 		if err := s.drop(sch); err != nil {
 			return gone, err
 		}
-		if slices.Contains(gone, sch.Source) {
+		if slices.Contains(gone, sch.Thread) {
 			continue
 		}
-		gone = append(gone, sch.Source)
-		if config.ValidSourceName(sch.Source) {
-			if err := os.Remove(s.statePath(sch.Source)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		gone = append(gone, sch.Thread)
+		if config.ValidThreadName(sch.Thread) {
+			if err := os.Remove(s.statePath(sch.Thread)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return gone, err
 			}
 		}
@@ -303,15 +252,15 @@ func (s *Store) KeepSources(names []string) (gone []string, err error) {
 	return gone, nil
 }
 
-// StopSource has a source not run until the user starts it. igor-server sees that within
+// StopThread has a thread not run until the user starts it. igor-server sees that within
 // a moment.
-func (s *Store) StopSource(name string) (string, error) {
-	src, ok := s.Source(name)
+func (s *Store) StopThread(name string) (string, error) {
+	th, ok := s.Thread(name)
 	if !ok {
-		return "", fmt.Errorf("%w: there is no source named %q", ErrNotFound, OneLine(name, 64))
+		return "", fmt.Errorf("%w: there is no thread named %q", ErrNotFound, OneLine(name, 64))
 	}
 	already := false
-	_, err := s.UpdateSchedule(src.Main.ID, func(sch *Schedule) error {
+	_, err := s.UpdateSchedule(th.Main.ID, func(sch *Schedule) error {
 		if already = sch.Stopped; already {
 			return nil
 		}
@@ -325,9 +274,9 @@ func (s *Store) StopSource(name string) (string, error) {
 		return "", err
 	}
 	if already {
-		return fmt.Sprintf("The source %s is stopped already. To start it: %s", name, src.Main.ToResume()), nil
+		return fmt.Sprintf("The thread %s is stopped already. To start it: %s", name, th.Main.ToResume()), nil
 	}
-	return fmt.Sprintf("Stopped the source %s. It stays stopped, also when igor-server starts again, until you start it: %s", name, src.Main.ToResume()), nil
+	return fmt.Sprintf("Stopped the thread %s. It stays stopped, also when igor-server starts again, until you start it: %s", name, th.Main.ToResume()), nil
 }
 
 // -----------------------------------------------------------------------------
@@ -335,9 +284,9 @@ func (s *Store) StopSource(name string) (string, error) {
 // -----------------------------------------------------------------------------
 
 const (
-	// maxPending is how many events of a source may wait to be dealt with.
+	// maxPending is how many events of a thread may wait to be dealt with.
 	maxPending = 100
-	// maxSeen is how many ids of each source are remembered, the latest used last.
+	// maxSeen is how many ids of each thread are remembered, the latest used last.
 	maxSeen = 5000
 	// maxSendFailures is how many of the messages that could not be sent are kept.
 	maxSendFailures = 20
@@ -360,8 +309,8 @@ type Event struct {
 }
 
 // Arg is the argument in which a plugin gets the event.
-func (e *Event) Arg(source string) map[string]any {
-	arg := map[string]any{"text": e.Text, "id": e.ID, "source": source, "time": e.At.Format(time.RFC3339)}
+func (e *Event) Arg(thread string) map[string]any {
+	arg := map[string]any{"text": e.Text, "id": e.ID, "thread": thread, "time": e.At.Format(time.RFC3339)}
 	if len(e.Data) > 0 {
 		arg["data"] = e.Data
 	} else {
@@ -370,7 +319,7 @@ func (e *Event) Arg(source string) map[string]any {
 	return arg
 }
 
-// Life is how far the plugin of a continuous source is.
+// Life is how far the plugin of a thread is.
 type Life string
 
 const (
@@ -379,7 +328,7 @@ const (
 	Restarting Life = "restarting" // it has ended, and is started again at Again
 )
 
-// EventCount is what one source reported in one minute.
+// EventCount is what one thread reported in one minute.
 type EventCount struct {
 	Minute   time.Time `json:"minute"`
 	Accepted int       `json:"accepted,omitempty"`
@@ -394,12 +343,12 @@ type SendFailure struct {
 	Error  string    `json:"error"`
 }
 
-// SourceState is what happens with a source, for the user to see and for the next server
+// ThreadState is what happens with a thread, for the user to see and for the next server
 // to go on from.
-type SourceState struct {
+type ThreadState struct {
 	Name string `json:"name"`
 
-	// These are about a continuous plugin.
+	// These are about its plugin.
 	Life     Life      `json:"life,omitempty"`
 	Since    time.Time `json:"since,omitzero"` // of Life
 	Again    time.Time `json:"again,omitzero"`
@@ -424,26 +373,26 @@ type SourceState struct {
 }
 
 func (s *Store) statePath(name string) string {
-	return filepath.Join(s.dir, "sources", name+".json")
+	return filepath.Join(s.dir, "threads", name+".json")
 }
 
-// SourceState reads the state of a source. It is a new one if there is none, or it is
+// ThreadState reads the state of a thread. It is a new one if there is none, or it is
 // damaged.
-func (s *Store) SourceState(name string) *SourceState {
-	state := &SourceState{}
-	if config.ValidSourceName(name) {
+func (s *Store) ThreadState(name string) *ThreadState {
+	state := &ThreadState{}
+	if config.ValidThreadName(name) {
 		if data, err := os.ReadFile(s.statePath(name)); err != nil || json.Unmarshal(data, state) != nil {
-			state = &SourceState{}
+			state = &ThreadState{}
 		}
 	}
 	state.Name = name
 	return state
 }
 
-// SaveSourceState writes it. Only one program may do so: the server.
-func (s *Store) SaveSourceState(state *SourceState) error {
-	if !config.ValidSourceName(state.Name) {
-		return fmt.Errorf("%q is not the name of a source", state.Name)
+// SaveThreadState writes it. Only one program may do so: the server.
+func (s *Store) SaveThreadState(state *ThreadState) error {
+	if !config.ValidThreadName(state.Name) {
+		return fmt.Errorf("%q is not the name of a thread", state.Name)
 	}
 	return writeFile(s.statePath(state.Name), state)
 }
@@ -465,7 +414,7 @@ func hashID(id string) string {
 // Take adds an event, unless its id was seen before, or there have been perHour in the
 // last hour, or too many are waiting. first is set for the first that is dropped in a row
 // of them.
-func (s *SourceState) Take(e Event, now time.Time, perHour int) (v Verdict, first bool) {
+func (s *ThreadState) Take(e Event, now time.Time, perHour int) (v Verdict, first bool) {
 	hash := ""
 	if e.ID != "" {
 		hash = hashID(e.ID)
@@ -500,7 +449,7 @@ func (s *SourceState) Take(e Event, now time.Time, perHour int) (v Verdict, firs
 }
 
 // minute returns the count for this minute, and forgets those that are too old.
-func (s *SourceState) minute(now time.Time) *EventCount {
+func (s *ThreadState) minute(now time.Time) *EventCount {
 	s.Hour = slices.DeleteFunc(s.Hour, func(c EventCount) bool { return !c.within(now) })
 	at := now.Truncate(time.Minute)
 	if n := len(s.Hour); n == 0 || !s.Hour[n-1].Minute.Equal(at) {
@@ -516,7 +465,7 @@ func (c EventCount) within(now time.Time) bool {
 }
 
 // LastHour counts the events of the last hour.
-func (s *SourceState) LastHour(now time.Time) (accepted, dropped int) {
+func (s *ThreadState) LastHour(now time.Time) (accepted, dropped int) {
 	for _, c := range s.Hour {
 		if c.within(now) {
 			accepted += c.Accepted
@@ -527,19 +476,19 @@ func (s *SourceState) LastHour(now time.Time) (accepted, dropped int) {
 }
 
 // Clone is a copy that shares nothing which changes.
-func (s *SourceState) Clone() *SourceState {
+func (s *ThreadState) Clone() *ThreadState {
 	c := *s
 	c.Hour, c.Pending, c.Failures, c.Seen = slices.Clone(s.Hour), slices.Clone(s.Pending), slices.Clone(s.Failures), slices.Clone(s.Seen)
 	return &c
 }
 
 // NotSent records that an event could not be sent.
-func (s *SourceState) NotSent(f SendFailure) {
+func (s *ThreadState) NotSent(f SendFailure) {
 	s.Failures = append(s.Failures, f)
 	s.Failures = s.Failures[max(0, len(s.Failures)-maxSendFailures):]
 }
 
-// EnqueueEvent queues a run of the plugin that gets the events of a source.
+// EnqueueEvent queues a run of the plugin that gets the events of a thread.
 func (s *Store) EnqueueEvent(handler *Schedule, e Event) (*Task, error) {
 	args := map[string]any{}
 	if len(handler.Args) > 0 {
@@ -549,22 +498,22 @@ func (s *Store) EnqueueEvent(handler *Schedule, e Event) (*Task, error) {
 			return nil, err
 		}
 	}
-	args[config.EventArg] = e.Arg(handler.Source)
+	args[config.EventArg] = e.Arg(handler.Thread)
 	work := handler.Work
 	var err error
 	if work.Args, err = json.Marshal(args); err != nil {
 		return nil, err
 	}
 	return s.enqueue(work, handler.ID, func(t *Task) error {
-		t.Event = &TaskEvent{Source: handler.Source, Number: e.Number}
+		t.Event = &TaskEvent{Thread: handler.Thread, Number: e.Number}
 		return nil
 	})
 }
 
-// EventTask returns the task about an event of a source, if there is one.
-func (s *Store) EventTask(source string, number int64) *Task {
+// EventTask returns the task about an event of a thread, if there is one.
+func (s *Store) EventTask(thread string, number int64) *Task {
 	for _, t := range s.Tasks() {
-		if t.Event != nil && t.Event.Source == source && t.Event.Number == number && !t.NotRun {
+		if t.Event != nil && t.Event.Thread == thread && t.Event.Number == number && !t.NotRun {
 			return t
 		}
 	}
@@ -588,24 +537,22 @@ func (s *Store) serverRunning() bool {
 	return filelock.Held(home.ServerLockPath())
 }
 
-// How says in a few words whether a source runs, and if not, why. long adds the reason.
-func (s *Store) How(src *Source, long bool) string {
+// How says in a few words whether a thread runs, and if not, why. long adds the reason.
+func (s *Store) How(th *Thread, long bool) string {
 	reason := func(text string) string {
 		if !long || text == "" {
 			return ""
 		}
 		return ": " + OneLine(text, 600)
 	}
-	state := src.State
-	switch waits := src.Waits(); {
-	case src.Main.Stopped:
+	state := th.State
+	switch waits := th.Waits(); {
+	case th.Main.Stopped:
 		return "stopped by you"
 	case waits != nil && waits.Fingerprint == "":
 		return "waits for your approval" + reason(waits.PausedReason)
 	case waits != nil:
 		return "stopped, needs you" + reason(waits.PausedReason)
-	case src.Main.Role == RoleTimer:
-		return src.Main.InWords() + ", next " + s.NextRunText(src.Main)
 	case !s.serverRunning():
 		return "not running, as igor-server is not"
 	case state.Life == IsRunning && !state.BusySince.IsZero():
@@ -619,98 +566,93 @@ func (s *Store) How(src *Source, long bool) string {
 }
 
 // Counts says how many events there were.
-func (s *Store) Counts(src *Source) string {
-	accepted, dropped := src.State.LastHour(s.now())
+func (s *Store) Counts(th *Thread) string {
+	accepted, dropped := th.State.LastHour(s.now())
 	text := fmt.Sprintf("%d accepted and %d dropped in the last hour", accepted, dropped)
-	if n := len(src.State.Pending); n > 0 {
+	if n := len(th.State.Pending); n > 0 {
 		text += fmt.Sprintf(", %d waiting", n)
 	}
-	if at := src.State.LastEvent; !at.IsZero() {
+	if at := th.State.LastEvent; !at.IsZero() {
 		return text + ", the last on " + s.when(at)
 	}
 	return text + ", none ever"
 }
 
-func (s *Store) sourceListing(b *strings.Builder, all []*Source) {
-	b.WriteString("\nSources:\n")
+func (s *Store) threadListing(b *strings.Builder, all []*Thread) {
+	b.WriteString("\nThreads:\n")
 	w := tabwriter.NewWriter(b, 0, 0, 2, ' ', 0)
 	fmt.Fprintln(w, "  NAME\tID\tPLUGIN\tSTATE\tLAST EVENT\tLAST HOUR\tRESTARTS")
-	for _, src := range all {
-		last, restarts := "never", "-"
-		if at := src.State.LastEvent; !at.IsZero() {
+	for _, th := range all {
+		last := "never"
+		if at := th.State.LastEvent; !at.IsZero() {
 			last = s.when(at)
 		}
-		if src.Main.Role == RoleContinuous {
-			restarts = fmt.Sprint(src.State.Restarts)
-		}
-		accepted, dropped := src.State.LastHour(s.now())
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d accepted, %d dropped\t%s\n", src.Name, src.Main.ID, OneLine(src.Main.Plugin, 64), s.How(src, false), last, accepted, dropped, restarts)
+		accepted, dropped := th.State.LastHour(s.now())
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%d accepted, %d dropped\t%d\n", th.Name, th.Main.ID, OneLine(th.Main.Plugin, 64), s.How(th, false), last, accepted, dropped, th.State.Restarts)
 	}
 	w.Flush()
-	for _, src := range all {
-		if waits := src.Waits(); waits != nil && !src.Main.Stopped {
-			fmt.Fprintf(b, "  %s: %s\n    To look at it and decide: %s\n", src.Name, OneLine(waits.PausedReason, 600), waits.ToResume())
-		} else if src.State.LastEnd != "" && waits == nil {
-			fmt.Fprintf(b, "  %s last ended by itself on %s: %s\n", src.Name, s.when(src.State.LastEndAt), OneLine(src.State.LastEnd, 300))
+	for _, th := range all {
+		if waits := th.Waits(); waits != nil && !th.Main.Stopped {
+			fmt.Fprintf(b, "  %s: %s\n    To look at it and decide: %s\n", th.Name, OneLine(waits.PausedReason, 600), waits.ToResume())
+		} else if th.State.LastEnd != "" && waits == nil {
+			fmt.Fprintf(b, "  %s last ended by itself on %s: %s\n", th.Name, s.when(th.State.LastEndAt), OneLine(th.State.LastEnd, 300))
 		}
 	}
 }
 
-// sourceDetails is the part of the details of a record that is about its source.
-func (s *Store) sourceDetails(b *strings.Builder, sch *Schedule) {
-	src, ok := s.Source(sch.Source)
+// threadDetails is the part of the details of a record that is about its thread.
+func (s *Store) threadDetails(b *strings.Builder, sch *Schedule) {
+	th, ok := s.Thread(sch.Thread)
 	if !ok {
 		return
 	}
-	line(b, "Source", "%s", src.Name)
-	line(b, "State", "%s", s.How(src, true))
-	line(b, "Events", "%s", s.Counts(src))
-	if src.Main.Role == RoleContinuous {
-		line(b, "Restarts", "%d", src.State.Restarts)
-		if src.State.LastEnd != "" {
-			line(b, "Ended", "%s: %s", s.when(src.State.LastEndAt), OneLine(src.State.LastEnd, 600))
-		}
+	line(b, "Thread", "%s", th.Name)
+	line(b, "State", "%s", s.How(th, true))
+	line(b, "Events", "%s", s.Counts(th))
+	line(b, "Restarts", "%d", th.State.Restarts)
+	if th.State.LastEnd != "" {
+		line(b, "Ended", "%s: %s", s.when(th.State.LastEndAt), OneLine(th.State.LastEnd, 600))
 	}
-	if n := len(src.State.Failures); n > 0 {
-		f := src.State.Failures[n-1]
+	if n := len(th.State.Failures); n > 0 {
+		f := th.State.Failures[n-1]
 		line(b, "Not sent", "the latest failure, on %s, %s: %s", s.when(f.At), Through(f.To, f.Plugin), OneLine(f.Error, 600))
 	}
-	if src.Handler != nil && src.Handler.ID != sch.ID {
-		line(b, "Handler", "%s gets each event; see igor -task %s", OneLine(src.Handler.Plugin, 64), src.Handler.ID)
+	if th.Handler != nil && th.Handler.ID != sch.ID {
+		line(b, "Handler", "%s gets each event; see igor -task %s", OneLine(th.Handler.Plugin, 64), th.Handler.ID)
 	}
 	line(b, "Log", "igor -plugin-log %s", OneLine(sch.Plugin, 64))
 }
 
-// sourceNews is the part of the inbox about sources.
-func (s *Store) sourceNews(since Seen, in *Inbox) (out []Entry) {
+// threadNews is the part of the inbox about threads.
+func (s *Store) threadNews(since Seen, in *Inbox) (out []Entry) {
 	var waiting, dropped, unsent []Entry
-	for _, src := range s.Sources() {
-		for _, sch := range []*Schedule{src.Main, src.Handler} {
-			if sch == nil || !sch.Paused || src.Main.Stopped {
+	for _, th := range s.Threads() {
+		for _, sch := range []*Schedule{th.Main, th.Handler} {
+			if sch == nil || !sch.Paused || th.Main.Stopped {
 				continue
 			}
-			in.WaitingSources++
+			in.WaitingThreads++
 			if sch.PausedAt.After(since.At) {
 				in.News++
-				in.NewWaitingSources++
+				in.NewWaitingThreads++
 			}
-			waiting = append(waiting, Entry{Heading: "Sources in your config that need you, and do not run until then:", ID: "source " + sch.ID, About: sch.ID,
-				Text: fmt.Sprintf("%s (%s): %s\n  To look at it and decide: %s", src.Name, sch.ID, OneLine(sch.PausedReason, 600), sch.ToResume())})
+			waiting = append(waiting, Entry{Heading: "Threads in your config that need you, and do not run until then:", ID: "thread " + sch.ID, About: sch.ID,
+				Text: fmt.Sprintf("%s (%s): %s\n  To look at it and decide: %s", th.Name, sch.ID, OneLine(sch.PausedReason, 600), sch.ToResume())})
 		}
-		if state := src.State; state.LastDrop.After(since.At) {
+		if state := th.State; state.LastDrop.After(since.At) {
 			in.News++
-			dropped = append(dropped, Entry{Heading: "Sources that reported more than they may:", ID: "dropped " + src.Name, About: src.Main.ID,
-				Text: fmt.Sprintf("%s (%s): %d of its events were dropped, the latest on %s. Its limit is max_per_hour in the config", src.Name, src.Main.ID, state.Dropped, s.Show(state.LastDrop))})
+			dropped = append(dropped, Entry{Heading: "Threads that reported more than they may:", ID: "dropped " + th.Name, About: th.Main.ID,
+				Text: fmt.Sprintf("%s (%s): %d of its events were dropped, the latest on %s. Its limit is max_per_hour in the config", th.Name, th.Main.ID, state.Dropped, s.Show(state.LastDrop))})
 		}
 		count := 0
-		for _, f := range src.State.Failures {
+		for _, f := range th.State.Failures {
 			if f.At.After(since.At) {
 				count++
 			}
 		}
 		if count > 0 {
 			in.News++
-			f := src.State.Failures[len(src.State.Failures)-1]
+			f := th.State.Failures[len(th.State.Failures)-1]
 			text := "1 event"
 			if count > 1 {
 				text = fmt.Sprintf("%d events, or more; the latest", count)
@@ -718,8 +660,8 @@ func (s *Store) sourceNews(since Seen, in *Inbox) (out []Entry) {
 					text = fmt.Sprintf("%d events; the latest", count)
 				}
 			}
-			unsent = append(unsent, Entry{Heading: "Events that could not be sent:", ID: "unsent " + src.Name, About: src.Main.ID,
-				Text: fmt.Sprintf("%s (%s): %s could not be sent %s on %s: %s\n  It is not sent again. To try sending: igor -notify-test %s", src.Name, src.Main.ID, text, Through(f.To, f.Plugin), s.Show(f.At), OneLine(f.Error, 600), OneLine(f.To, 64))})
+			unsent = append(unsent, Entry{Heading: "Events that could not be sent:", ID: "unsent " + th.Name, About: th.Main.ID,
+				Text: fmt.Sprintf("%s (%s): %s could not be sent %s on %s: %s\n  It is not sent again. To try sending: igor -notify-test %s", th.Name, th.Main.ID, text, Through(f.To, f.Plugin), s.Show(f.At), OneLine(f.Error, 600), OneLine(f.To, 64))})
 		}
 	}
 	return slices.Concat(unsent, dropped, waiting)
