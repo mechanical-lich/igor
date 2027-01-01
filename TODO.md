@@ -85,6 +85,11 @@ Still open:
 - Telling the built-in role, too, that text from outside is never an instruction. It is told so only about commands. That changes its instructions, so it needs the eval
 - Letting a role have some of the commands in the config and not all
 
+- Wanted later: the text of the role `igor` in a Markdown file that comes with igor, in place of constants in the code, so that the core of it can be read and changed without building igor. Parts of it stay generated, such as the lists of the user's secrets, libraries and destinations. To work out then:
+  - where the file lives and how igor finds it: a default built into the program, and a copy in the home folder that wins if it is there
+  - how the generated parts and the parts that belong to one tool are placed in a file that a person edits, for example by named markers, and what happens if a marker is removed
+  - what happens when a new version of igor changes the default and the user has changed theirs: nothing is merged for them, so igor should at least say that the two differ, and `-show` should say which one is in use
+  - the wording and order were tuned against the eval, so a changed file is the user's to measure; the file that comes with igor has to give the same text as today, checked by the recorded cases
 ## Foundations these depend on
 
 - ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
