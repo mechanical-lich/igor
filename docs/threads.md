@@ -526,8 +526,9 @@ endfunction
 
 - **The token** is in `secrets.json`, and the plugin is approved to use it. List its `hosts`. If the
   service names another address for resuming, as here in `resume_at`, that host has to be in the
-  list too. Otherwise the plugin ends with an error that names the host. If you cannot know those
-  hosts, leave out the line that keeps `resume_at`.
+  list too, or the plugin ends with an error that names the host. If you cannot know it beforehand,
+  allow [all hosts under a name](secrets.md#all-hosts-under-a-name), such as `*.example.com`. Or
+  leave out the line that keeps `resume_at`.
 - **Nothing twice, and nothing lost** as long as the service lets the session be resumed, also when
   `igor-server` is restarted or killed. If it does not, what came in between is lost. To find that,
   a plugin has to ask the service in some other way.

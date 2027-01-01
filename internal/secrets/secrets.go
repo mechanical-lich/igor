@@ -36,7 +36,8 @@ const minLength = 8
 type Secret struct {
 	Name, Description string
 	// Hosts are where the value may be sent: host names in lower case, with a port
-	// if it is not the usual one. With none it may be sent to any host, and the
+	// if it is not the usual one. One such as *.example.com stands for every host whose
+	// name ends in .example.com, and not for example.com itself. With none it may be sent to any host, and the
 	// user's approval of the plugin is what guards it.
 	Hosts []string
 	// Query is the query parameter that igor puts the value in, for a service
@@ -61,7 +62,30 @@ func (s *Secret) Allows(u *url.URL) bool {
 	if s.NoSend {
 		return false
 	}
-	return len(s.Hosts) == 0 || slices.Contains(s.Hosts, Place(u)) || slices.Contains(s.Hosts, place(u.Hostname(), port))
+	short, full := Place(u), place(u.Hostname(), port)
+	return len(s.Hosts) == 0 || slices.ContainsFunc(s.Hosts, func(listed string) bool {
+		return listed == short || listed == full || underWildcard(listed, short) || underWildcard(listed, full)
+	})
+}
+
+var (
+	// labelsRE is the names in front of the one in a wildcard. An address with other
+	// characters is no host name: an IPv6 address can have any text after a %.
+	labelsRE = regexp.MustCompile(`^[a-z0-9_-]+(\.[a-z0-9_-]+)*$`)
+	// wildcardRE is a wildcard without its port. Two names have to follow the *, as *.com
+	// would be nearly everywhere, and the last is none of an IP address.
+	wildcardRE = regexp.MustCompile(`^\*(\.[a-z0-9_-]+)+\.[a-z0-9-]*[a-z][a-z0-9-]*$`)
+)
+
+// underWildcard reports whether a place is one that a wildcard in a list stands for. Both
+// have a port, or neither.
+func underWildcard(listed, place string) bool {
+	suffix, is := strings.CutPrefix(listed, "*")
+	if !is {
+		return false
+	}
+	labels, under := strings.CutSuffix(place, suffix)
+	return under && labelsRE.MatchString(labels)
 }
 
 // SentTo says in words where the value may go.
@@ -299,7 +323,7 @@ func load(path, workspace string, allowPrivate bool) (map[string]entry, error) {
 		for _, host := range w.Hosts {
 			plain, ok := readPlace(host)
 			if !ok {
-				return nil, wrong("has %q in hosts, which has to be a host name, such as api.example.com, or one with a port, such as api.example.com:8443, with no https://, path or *", host)
+				return nil, wrong("has %q in hosts, which has to be a host name, such as api.example.com, one with a port, such as api.example.com:8443, or one such as *.example.com for all hosts under that name, with no https:// or path", host)
 			}
 			if !slices.Contains(e.Hosts, plain) {
 				e.Hosts = append(e.Hosts, plain)
@@ -395,7 +419,8 @@ func place(host, port string) string {
 }
 
 // readPlace reads an entry of a list of hosts: a name or an IP address, which may
-// have a port after it. An IPv6 address has to be in brackets then.
+// have a port after it. An IPv6 address has to be in brackets then. A name can begin with
+// *. to stand for all hosts under it.
 func readPlace(text string) (string, bool) {
 	text = strings.TrimSpace(text)
 	host, port := text, ""
@@ -419,11 +444,14 @@ func readPlace(text string) (string, bool) {
 		if strings.HasPrefix(text, "[") && (err != nil || !ip.Is6()) {
 			return "", false
 		}
-		if err != nil && strings.ContainsAny(host, "/:*?#@[] \t") {
+		if err != nil && strings.ContainsAny(strings.TrimPrefix(host, "*."), "/:*?#@[] \t") {
 			return "", false
 		}
 	}
 	if strings.Trim(host, ".") == "" {
+		return "", false
+	}
+	if wild := place(host, ""); strings.HasPrefix(wild, "*") && !wildcardRE.MatchString(wild) {
 		return "", false
 	}
 	return place(host, port), true

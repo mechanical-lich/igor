@@ -336,3 +336,23 @@ func TestClosingWhenNobodyAnswers(t *testing.T) {
 		t.Error("it is still read from")
 	}
 }
+
+// A service may send a listener on to a host that nobody knows beforehand.
+func TestAWildcardForASocket(t *testing.T) {
+	home := ""
+	sb := socketRig(t, func(cfg *config.Config) { home = cfg.Home })
+	os.WriteFile(filepath.Join(home, "secrets.json"), []byte(`{"token": {"value": "`+key+`", "hosts": ["*.gateway.example.com"]}}`), 0o600)
+	check := func(address string) error {
+		u, err := sb.socketAddress(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return checkCarried(sb.httpCfg, u, sb.secrets.Find(key))
+	}
+	if err := check("wss://us-east1-b.gateway.example.com/?v=10"); err != nil {
+		t.Error(err)
+	}
+	refused(t, "the name itself", check("wss://gateway.example.com"), "It may be sent to: *.gateway.example.com")
+	refused(t, "another", check("wss://gateway.example.com.evil.example"), "may not be sent to")
+	refused(t, "another port", check("wss://a.gateway.example.com:8443"), "may not be sent to")
+}

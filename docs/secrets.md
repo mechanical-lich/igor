@@ -37,7 +37,7 @@ The name may have letters, digits and `_`. For each secret:
 | `description` | What it is for. You and the model see this. Name the service: if there is a [library](libraries.md#using-one) for it, the model is then told to use that. |
 | `value` | The secret itself, at least 8 characters. |
 | `env` | In place of `value`: the environment variable that holds it. Set it for `igor-server` too. |
-| `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. Left out or empty, the secret may be sent to **any host**. |
+| `hosts` | Optional. The hosts it may be sent to, such as `api.github.com`. A name alone means the usual port, 443 for `https` and 80 for `http`. For another, add it: `api.example.com:8443`, or `[::1]:8080` for an IPv6 address. Then only that port is allowed. `*.example.com` stands for [every host under that name](#all-hosts-under-a-name). Left out or empty, the secret may be sent to **any host**. |
 | `query` | Only for a service that wants its key in the address: the name of the query parameter, such as `appid`. It needs `hosts` as well. |
 | `address` | Set to `true` if the value is a whole web address, such as that of a webhook, which anyone who has it can use. See [below](#a-secret-that-is-a-whole-address). |
 | `send` | Set to `false` for a key that should never leave this computer, such as one for decoding a file. A plugin can still get it with `secret()`, but igor refuses any request that contains it, to any host. Not together with `hosts` or `query`. |
@@ -47,6 +47,25 @@ workspace. It warns you if other users of the computer can read it. A change to 
 file counts at once, for `igor-server` too, but a chat that is open tells its model
 about new secrets only once you open it again. Without the file there are no secrets,
 and nothing is different.
+
+### All hosts under a name
+
+Some services answer from hosts that you cannot know beforehand, such as
+`us-east1-b.gateway.example.com`. For those, begin an entry of `hosts` with `*.`:
+
+```json
+"hosts": ["api.example.com", "*.gateway.example.com"]
+```
+
+- It stands for every host whose name ends in `.gateway.example.com`, however many parts are in
+  front. It does not stand for `gateway.example.com` itself. List that too if you need it.
+- The port works as for any other host: `*.gateway.example.com:8443` allows only 8443.
+- The `*` can only be at the beginning, for whole parts of the name, and at least two parts have
+  to follow it. `*.com` is a mistake.
+
+Use it only for a name that belongs to the service alone. Where anyone can get a host under a name,
+as with `*.github.io` or `*.co.uk`, it would let the secret go to strangers, and igor cannot tell.
+Name the hosts one by one wherever you know them.
 
 ## Using a secret in a plugin
 
@@ -80,9 +99,9 @@ ws_send(ws, json_stringify({"op": "identify", "token": secret("gateway")}))
 
 Each message is checked like a request, against the host that the connection was opened to. So
 `hosts` has to name that host, which is often another than the one for ordinary requests, such as
-`gateway.example.com` beside `api.example.com`. For `wss` the usual port is 443. A name stands for
-that host alone, not for others that end in it. If a service sends you on to a host of its choice,
-list all that it may choose.
+`gateway.example.com` beside `api.example.com`. For `wss` the usual port is 443. If the
+service sends you on to a host of its choice, allow
+[all hosts under its name](#all-hosts-under-a-name).
 
 A secret with `query` or `address` cannot be used for the address of a websocket.
 

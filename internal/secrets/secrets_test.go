@@ -94,7 +94,7 @@ func TestRejections(t *testing.T) {
 		`{"a": {"value": "12345678", "host": ["x.com"]}}`:                  "unknown field",
 		`{"a": {"value": "12345678", "hosts": ["https://x.com"]}}`:         "has to be a host name",
 		`{"a": {"value": "12345678", "hosts": ["x.com:0"]}}`:               "has to be a host name",
-		`{"a": {"value": "12345678", "hosts": ["*.x.com"]}}`:               "has to be a host name",
+		`{"a": {"value": "12345678", "hosts": ["*x.com"]}}`:                "has to be a host name",
 		`{"a": {"value": "12345678", "hosts": [""]}}`:                      "has to be a host name",
 		`{"a": {"value": "12345678", "hosts": ["x.com"], "query": "a&b"}}`: "query parameter",
 		`{"a": `: "unexpected EOF",
@@ -225,12 +225,16 @@ func TestOneKeyUnderTwoNames(t *testing.T) {
 
 func TestHostsAndPorts(t *testing.T) {
 	for entry, c := range map[string]struct{ yes, no string }{
-		"x.com":           {"https://x.com https://x.com:443 http://x.com http://X.com.:80", "https://x.com:80 http://x.com:443 https://x.com:8443 https://y.x.com"},
-		"X.com.:8443":     {"https://x.com:8443 http://x.com:8443", "https://x.com https://x.com:844"},
-		"x.com:443":       {"https://x.com https://x.com:443", "https://x.com:8443 http://x.com"},
-		"127.0.0.1:8791":  {"http://127.0.0.1:8791", "http://127.0.0.1:8792 http://127.0.0.1 http://localhost:8791"},
-		"::1":             {"http://[::1] https://[0:0::1]:443", "http://[::1]:8080"},
-		"[::1]":           {"http://[::1]", "http://[::1]:8080"},
+		"x.com":          {"https://x.com https://x.com:443 http://x.com http://X.com.:80", "https://x.com:80 http://x.com:443 https://x.com:8443 https://y.x.com"},
+		"X.com.:8443":    {"https://x.com:8443 http://x.com:8443", "https://x.com https://x.com:844"},
+		"x.com:443":      {"https://x.com https://x.com:443", "https://x.com:8443 http://x.com"},
+		"127.0.0.1:8791": {"http://127.0.0.1:8791", "http://127.0.0.1:8792 http://127.0.0.1 http://localhost:8791"},
+		"::1":            {"http://[::1] https://[0:0::1]:443", "http://[::1]:8080"},
+		"[::1]":          {"http://[::1]", "http://[::1]:8080"},
+		"*.X.com.": {"https://a.x.com https://a-1.b_c.x.com:443 http://A.x.com.",
+			"https://x.com https://ax.com https://x.com.evil.com https://a.x.com.evil.com https://a.x.com:8443 https://.x.com https://a..x.com https://a.x.com.. https://[fe80::1%25a.x.com]"},
+		"*.x.com:8443":    {"https://a.x.com:8443 http://a.x.com:8443", "https://a.x.com https://x.com:8443 https://a.x.com:844 https://a.x.com:18443"},
+		"*.x.com:443":     {"https://a.x.com", "http://a.x.com"},
 		"[0:0:0::1]:8080": {"http://[::1]:8080", "http://[::1] http://[::2]:8080"},
 	} {
 		s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["`+entry+`"]}}`)
@@ -250,7 +254,8 @@ func TestHostsAndPorts(t *testing.T) {
 			}
 		}
 	}
-	for _, bad := range []string{"x.com:", "x.com:http", "x.com:65536", ":443", "[x.com]:443", "[127.0.0.1]:80", "[::1", "::1]:80", "a:b:c", "x.com:80/path", "."} {
+	for _, bad := range []string{"x.com:", "x.com:http", "x.com:65536", ":443", "[x.com]:443", "[127.0.0.1]:80", "[::1", "::1]:80", "a:b:c", "x.com:80/path", ".",
+		"*", "*.", "*:443", "*.com", "*.com:443", "*..com", "*.*.com", "a.*.com", "*.a.*", "x*.com", "**.x.com", "*.0.0.1", "*.x.1", "*.x.com:0", "*.x.com/p", "[*.x.com]", "*.::1"} {
 		if s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["`+bad+`"]}}`); s.Err() == nil {
 			t.Errorf("%q was accepted as %v", bad, s.List()[0].Hosts)
 		}
@@ -258,6 +263,10 @@ func TestHostsAndPorts(t *testing.T) {
 	s, _ := open(t, `{"a": {"value": "12345678", "hosts": ["x.com", "x.com:8443"]}}`)
 	if err := s.Find("12345678").CheckHost(at("https://x.com:9000")); err == nil || !strings.Contains(err.Error(), "may not be sent to x.com:9000. It may be sent to: x.com, x.com:8443.") {
 		t.Errorf("the error should have the ports: %v", err)
+	}
+	s, _ = open(t, `{"a": {"value": "12345678", "hosts": ["x.com", "*.x.com"]}}`)
+	if err := s.Find("12345678").CheckHost(at("https://y.com")); err == nil || !strings.Contains(err.Error(), "It may be sent to: *.x.com, x.com.") || s.List()[0].SentTo() != "x.com, *.x.com" {
+		t.Errorf("the user should see the wildcard: %v", err)
 	}
 }
 

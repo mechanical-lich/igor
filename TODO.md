@@ -25,7 +25,7 @@ Deliberately left for later:
     - The state of a thread is written in full with each event it accepts, up to about 100 KB. That is fine for 3,600 an hour, and not for many more
   - Found while building websockets, for `ask` and for a real listener such as one for Discord:
     - Heartbeats cannot be sent when `ws_read` runs out of time, as the sketch had it: on a busy connection it never does. The time that the next one is due has to be kept, and `ws_read` given what is left until then. `timestamp()` counts whole seconds, which is enough for intervals of some seconds and not for shorter ones
-    - The list of hosts of a secret has no wildcards. Discord names the address to resume at itself, and it is not always the same host. Until there is a way to allow `*.discord.gg`, such a plugin has to resume at the usual address, or end with an error when the host is not in the list. To be decided
+    - Discord names the address to resume at itself, and it is not always the same host. So the hosts of a secret can have `*.discord.gg` now. That does not cover `discord.gg` itself, and igor cannot tell a name under which anyone can get a host
     - igor closes with 1012 when a thread is stopped, as 1000 and 1001 end a session with Discord, and then nothing can be resumed after a restart of igor-server. Not tried with the real service
     - A plugin cannot say "do not start me again", as for a token that is not accepted. It is tried `max_restarts` times. Nor can it say that it is well: after a failure of the network that it does not deal with itself, igor gives up within an hour
     - The answer to an event of `ask` can be sent with an ordinary request by a reply plugin. It need not go over the connection, which only the thread itself has
