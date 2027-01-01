@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mechanical-lich/igor/internal/app"
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/safetext"
 )
@@ -105,6 +106,9 @@ func onePrompt(a *app.App, open func() (*app.Session, error), prompt string, sho
 		return err
 	}
 	defer session.Close()
+	if note := session.Note(); note != "" && len(a.Roles()) > 1 {
+		fmt.Fprintln(os.Stderr, note)
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 	thinking := thinkingCheck{a.CheckThinking(session.Config())}
@@ -138,7 +142,11 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 	if !a.ConfigFound() {
 		fmt.Fprintf(os.Stderr, "No %s found; using defaults.\n", configPath)
 	}
-	fmt.Fprintf(os.Stderr, "igor: %s, workspace %s\n", cfg.Using(), cfg.Workspace)
+	in := ""
+	if session.Role() != config.DefaultRole {
+		in = "role " + session.Role() + ", "
+	}
+	fmt.Fprintf(os.Stderr, "igor: %s%s, workspace %s\n", in, cfg.Using(), cfg.Workspace)
 	if note := session.Note(); note != "" {
 		fmt.Fprintln(os.Stderr, note)
 	}
@@ -157,6 +165,9 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 	fmt.Fprintln(os.Stderr, "Type a message. Ctrl-C stops the current turn; Ctrl-D quits.")
 	if len(cfg.Profiles) > 0 {
 		fmt.Fprintln(os.Stderr, "/profile lists the model profiles, and /profile <name> changes to another.")
+	}
+	if len(a.Roles()) > 1 {
+		fmt.Fprintln(os.Stderr, "/role lists the roles, and /role <name> changes to another.")
 	}
 	greetWithInbox(os.Stderr, a)
 	thinking.show(os.Stderr, thinkingGrace)
@@ -178,9 +189,15 @@ func plainChat(a *app.App, open func() (*app.Session, error), configPath string,
 
 		// Ctrl-C cancels this turn only, then the chat carries on.
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
-		if words := strings.Fields(line); words[0] == "/profile" && len(words) <= 2 {
+		if words := strings.Fields(line); (words[0] == "/profile" || words[0] == "/role") && len(words) <= 2 {
 			before := session.Config().Profile
-			changeProfile(ctx, os.Stderr, session, words[1:])
+			change := changeProfile
+			if words[0] == "/role" {
+				change = func(ctx context.Context, out io.Writer, session *app.Session, name []string) {
+					changeRole(ctx, out, a, session, name)
+				}
+			}
+			change(ctx, os.Stderr, session, words[1:])
 			stop()
 			if session.Config().Profile != before {
 				thinking = thinkingCheck{a.CheckThinking(session.Config())}
@@ -255,6 +272,25 @@ func changeProfile(ctx context.Context, out io.Writer, session *app.Session, nam
 		if c.Description != "" {
 			fmt.Fprintf(out, "    %s\n", oneLine(c.Description, 300))
 		}
+	}
+}
+
+// changeRole carries out /role.
+func changeRole(ctx context.Context, out io.Writer, a *app.App, session *app.Session, name []string) {
+	if len(name) == 1 {
+		said, err := session.SetRole(ctx, name[0])
+		if err != nil {
+			said = "error: " + err.Error()
+		}
+		fmt.Fprintln(out, said)
+		return
+	}
+	for _, r := range a.Roles() {
+		mark := " "
+		if r.Name == session.Role() {
+			mark = "*"
+		}
+		fmt.Fprintf(out, "%s %s: %s\n", mark, r.Name, oneLine(r.Description, 300))
 	}
 }
 

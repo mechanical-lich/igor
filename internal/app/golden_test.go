@@ -20,7 +20,6 @@ import (
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/eval"
 	"github.com/mechanical-lich/igor/internal/llm"
-	"github.com/mechanical-lich/igor/internal/notes"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/server"
 	"github.com/mechanical-lich/igor/internal/shelf"
@@ -202,9 +201,8 @@ func withSource(p *place) {
 }
 
 func withNotes(p *place) {
-	if err := notes.Open(filepath.Join(p.dir, "home", "notes.md")).Add("Reports go in the reports folder"); err != nil {
-		p.t.Fatal(err)
-	}
+	// Written by hand, as igor would add today's date.
+	p.write("home/notes.md", "- Reports go in the reports folder (noted 2026-12-24)\n")
 }
 
 func all(features ...func(*place)) func(*place) {

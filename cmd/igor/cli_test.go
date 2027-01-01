@@ -29,6 +29,7 @@ type command struct {
 	replies  []string // what the server sends next: a message as JSON, "hang" or "fail"
 	asked    chan struct{}
 	requests []string
+	address  string // of the server
 }
 
 func newCommand(t *testing.T) *command {
@@ -57,6 +58,7 @@ func newCommand(t *testing.T) *command {
 		}
 	}))
 	t.Cleanup(func() { server.CloseClientConnections(); server.Close() })
+	c.address = server.URL
 	config, _ := json.Marshal(map[string]any{"home": "home", "model": map[string]any{"base_url": server.URL, "name": "test"}})
 	c.write("igor.json", string(config))
 	return c

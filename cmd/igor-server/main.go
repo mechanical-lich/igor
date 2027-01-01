@@ -80,7 +80,7 @@ func run() error {
 			say("warning: " + tasks.OneLine(warning, 1000))
 		}
 	}
-	if len(cfg.Roles) > 0 {
+	if len(cfg.RoleNames()) > 1 || cfg.ReplacesDefault() {
 		say("roles: " + strings.Join(cfg.RoleNames(), ", ") + ". Restart igor-server when you change them in the config")
 		for _, warning := range agent.RoleWarnings(cfg) {
 			say("warning: " + tasks.OneLine(warning, 1000))

@@ -45,6 +45,14 @@
     "chat_idle_seconds": 0
   },
   "approved_servers": [],
+  "roles": {
+    "igor": {
+      "description": "Can do all that igor can: work with files and the web, write plugins, and schedule work.",
+      "tools": ["*"],
+      "plugins": ["*"],
+      "write_plugins": true
+    }
+  },
   "profile": "everyday",
   "profiles": {
     "everyday": {

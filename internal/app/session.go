@@ -169,6 +169,7 @@ func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
 		s.names.Replay(c.Messages)
 	}
 	s.context.Store(int64(s.agent.ContextUse()))
+	a.roleAsked = false
 	return s, nil
 }
 

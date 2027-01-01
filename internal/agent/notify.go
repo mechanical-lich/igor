@@ -118,11 +118,12 @@ func notifyPrompt(t told, limits config.Tasks) string {
 	}
 	if len(names) == 0 {
 		if !write {
-			if t.role.EveryPlugin() {
+			if t.role.EveryPlugin() || len(destinations) == 0 {
 				return ""
 			}
-			// It does not have the plugin that serves them.
-			return strings.TrimSpace(destinationList(destinations))
+			// It does not have the plugin that serves them, and need not know of it.
+			return "igor-server can send what scheduled and background work produces to one of the user's destinations: give its name as notify to " + t.starters() +
+				". The work itself then sends nothing. There are: " + destinationNames(destinations) + "."
 		}
 		return "To have what scheduled or background work produces sent to a service such as Discord or Slack, write a notification plugin, which " + is +
 			"; test it with run_plugin and a text, then give its name as notify when you schedule or queue the work." + destinationList(destinations)
@@ -147,6 +148,10 @@ func destinationList(all config.Destinations) string {
 	if len(all) == 0 {
 		return ""
 	}
+	return " notify can also be one of the user's destinations: " + destinationNames(all) + "."
+}
+
+func destinationNames(all config.Destinations) string {
 	names := make([]string, len(all))
 	for i, d := range all {
 		names[i] = d.Name
@@ -154,7 +159,7 @@ func destinationList(all config.Destinations) string {
 			names[i] += " (" + about + ")"
 		}
 	}
-	return " notify can also be one of the user's destinations: " + strings.Join(names, ", ") + "."
+	return strings.Join(names, ", ")
 }
 
 // notifyNews is what the result of writing a notification plugin says about it.

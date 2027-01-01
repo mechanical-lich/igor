@@ -11,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mechanical-lich/igor/internal/app"
+	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
@@ -161,6 +162,9 @@ func asks(w *tasks.Work) string {
 	does := "asks the model"
 	if w.Summarized() {
 		does = "the model summarizes"
+	}
+	if w.InRole != "" {
+		does += " in the role " + oneLine(w.InRole)
 	}
 	if w.Profile == nil {
 		return does
@@ -762,6 +766,9 @@ func (m *model) hints() string {
 		if len(m.session.Config().Profiles) > 0 {
 			hint = "Enter sends  Ctrl-N new chat  Ctrl-P model  Ctrl-O steps  Tab views  F1 keys"
 		}
+		if len(m.app.Roles()) > 1 {
+			hint = "Enter sends  Ctrl-N new chat  Ctrl-G role  Ctrl-P model  Tab views  F1 keys"
+		}
 	case m.view == viewChats:
 		hint = "Type to find  Enter opens  Ctrl-N new chat  Ctrl-X deletes  F1 keys"
 	case isSchedule(m.detailID):
@@ -805,6 +812,9 @@ func (m *model) status() string {
 	if cfg.Profile != "" {
 		using = cfg.Profile + ": " + using
 	}
+	if role := m.session.Role(); role != config.DefaultRole {
+		using = oneLine(role) + ", " + using
+	}
 	name := ansi.Truncate(using, max(8, m.width-len(context)-len(state)-8), "…")
 	return " " + name + " | " + context + " | " + state
 }
@@ -823,6 +833,7 @@ func (m *model) drawHelp(w int) []string {
 		{"Esc", "back; in the chat, stop igor"},
 		{"Ctrl-N", "new chat"},
 		{"Ctrl-P", "change this chat's model profile"},
+		{"Ctrl-G", "change this chat's role"},
 		{"Ctrl-C", "stop igor; twice when idle, quit"},
 		{"Ctrl-D", "quit, if nothing is typed"},
 		{"", "Chat"},

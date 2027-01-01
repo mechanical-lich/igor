@@ -63,7 +63,7 @@ func (r *lineReader) ask(ctx context.Context, out io.Writer, q app.Question) app
 		prompt = "Type yes to approve the new version, restore to put back the one you approved before, anything else to leave it as it is: "
 	case app.AskSecret:
 		prompt = "Type yes to approve, show to see the code first, anything else to refuse: "
-	case app.AskSecretCode, app.AskThread:
+	case app.AskSecretCode, app.AskThread, app.AskRole:
 		prompt = "Type yes to approve, anything else to refuse: "
 	case app.AskInstall:
 		prompt = "Type yes to go ahead, show to read the README and all of the code first, anything else to change nothing: "

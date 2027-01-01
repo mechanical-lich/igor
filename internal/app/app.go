@@ -66,6 +66,7 @@ const (
 	AskInstallCode = agent.AskInstallCode
 
 	AskThread = agent.AskThread
+	AskRole   = agent.AskRole
 )
 
 // App is igor for one config file and home folder.
@@ -86,8 +87,8 @@ type App struct {
 	// asked is set if the profile in use was asked for by name, which goes
 	// before the one a saved chat remembers.
 	asked bool
-	// role is the one for new chats, or empty for the default. If roleAsked is set,
-	// saved chats carry on in it as well.
+	// role is the one for new chats, or empty for the default. If roleAsked is set, the
+	// chat that is opened first carries on in it even if it is a saved one.
 	role      string
 	roleAsked bool
 	// home is the address of the model server that the config itself names.

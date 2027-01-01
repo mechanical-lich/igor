@@ -128,6 +128,8 @@ func (a *approver) Ask(ctx context.Context, q app.Question) (app.Decision, error
 		title = "Install this?"
 	case app.AskThread:
 		title = "Approve this thread?"
+	case app.AskRole:
+		title = "Have this done in another role?"
 	}
 	return a.put(question{ctx: ctx, title: title, q: q}), nil
 }

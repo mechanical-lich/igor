@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/mechanical-lich/igor/internal/agent"
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/config"
 	"github.com/mechanical-lich/igor/internal/llm"
@@ -45,6 +46,9 @@ func run() error {
 	showThinking := flag.Bool("thinking", false, "show the model's thinking; with -p and -plain it goes to standard error")
 	profile := flag.String("profile", "", "chat with this model profile instead of the one the config names (see -profiles)")
 	listProfiles := flag.Bool("profiles", false, "list the model profiles in the config and exit")
+	role := flag.String("role", "", "use igor in this role (see -roles): for a new chat, -p, or the saved chat that is continued")
+	listRoles := flag.Bool("roles", false, "list the roles, with what each can use, and exit")
+	showTold := flag.Bool("show", false, "print the instructions and the names of the tools that the model gets, in the role given with -role, and exit")
 	setProfile := flag.String("set-profile", "", "with -task: have that task or schedule run on this model profile from now on")
 	setNotify := flag.String("set-notify", "", "with -task: send what comes of that task or schedule to this destination or through this notification plugin from now on, or \"none\" or \"default\"")
 	setTimeLimit := flag.String("set-time-limit", "", "with -task: stop each run of that scheduled plugin after this long from now on, such as 30m, or \"default\"")
@@ -85,6 +89,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if *role != "" {
+		if err := a.SetRole(*role); err != nil {
+			return err
+		}
+	}
 	if others.chosen() > 0 {
 		return others.carryOut(a)
 	}
@@ -114,6 +123,11 @@ func run() error {
 	case *listProfiles:
 		printProfiles(a)
 		return nil
+	case *listRoles:
+		printRoles(a)
+		return nil
+	case *showTold:
+		return printTold(a)
 	case *listCommands:
 		printCommands(a)
 		return nil
@@ -262,6 +276,58 @@ func printProfiles(a *app.App) {
 		}
 	}
 	fmt.Println("\n* is in use. For another, start igor, igor-server or igor-eval with: -profile <name>")
+}
+
+// printRoles carries out -roles.
+func printRoles(a *app.App) {
+	for _, r := range a.Roles() {
+		kind := ""
+		switch {
+		case r.Builtin:
+			kind = " (built-in)"
+		case r.Replaces:
+			kind = " (from the config, in place of the built-in one)"
+		}
+		fmt.Printf("%s%s: %s\n", r.Name, kind, oneLine(r.Description, 300))
+		fmt.Println("    can use: " + oneLine(r.May(), 4000))
+		if r.Profile != "" {
+			fmt.Println("    profile: " + r.Profile)
+		}
+		if n := len(r.Text()); n > 0 {
+			from := ""
+			if r.InstructionsFile != "" {
+				from = ", from " + oneLine(r.InstructionsFile, 300)
+			}
+			fmt.Printf("    instructions: %d characters%s\n", n, from)
+		}
+	}
+	for i, warning := range agent.RoleWarnings(a.Config()) {
+		if i == 0 {
+			fmt.Println()
+		}
+		fmt.Println("warning:", oneLine(warning, 2000))
+	}
+	fmt.Println("\nStart igor in one with: igor -role <name>    or see all that it tells the model: igor -role <name> -show")
+}
+
+// printTold carries out -show. Nothing is sent to a model.
+func printTold(a *app.App) error {
+	session, err := a.NewChat()
+	if err != nil {
+		return err
+	}
+	defer session.Close()
+	told, err := session.Told()
+	if err != nil {
+		return err
+	}
+	fmt.Printf("--- Instructions of the role %s: %d characters ---\n\n", session.Role(), len(told.Instructions))
+	fmt.Println(safetext.Clean(told.Instructions))
+	fmt.Printf("\n--- Tools: %d, with definitions of %d characters ---\n\n", len(told.Tools), told.ToolSize)
+	for _, name := range told.Tools {
+		fmt.Println(name)
+	}
+	return nil
 }
 
 // printCommands carries out -commands. A mistake in one has already stopped igor,

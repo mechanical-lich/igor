@@ -471,7 +471,7 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 			Type: "function",
 			Function: llm.FunctionDef{
 				Name:        t.Name,
-				Description: t.Description,
+				Description: a.describe(t),
 				Parameters:  t.Schema(),
 			},
 		})
@@ -491,6 +491,24 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 	}
 	return defs
 }
+
+// describe is a tool's description for the model. Some of igor's own suggest something
+// else to use, which is no help to a role that does not have it.
+func (a *Agent) describe(t *plugin.Tool) string {
+	text := t.Description
+	if t.Builtin && !a.role.WritePlugins {
+		text = strings.Replace(text, orWritePlugin, "", 1)
+	}
+	if t.Builtin && !a.role.Has("svg_to_png") {
+		text = strings.Replace(text, thenToPNG, "", 1)
+	}
+	return text
+}
+
+const (
+	orWritePlugin = ", or write a plugin that processes the whole file"
+	thenToPNG     = " For a PNG, pass the resulting file to svg_to_png."
+)
 
 // UnwrapRunPlugin turns a run_plugin call into the plugin name and JSON
 // arguments it asks for.

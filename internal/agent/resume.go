@@ -49,6 +49,8 @@ const (
 	// AskThread: approve a plugin of a thread in the config, all of whose code is there to
 	// read.
 	AskThread
+	// AskRole: approve a background task in another role than that of the chat.
+	AskRole
 )
 
 // Question is one that needs more than Confirm: about a schedule whose plugin is
@@ -121,7 +123,7 @@ func (t *taskTools) approveProfile(ctx context.Context, sch *tasks.Schedule) (ne
 	moves := t.MayMove == nil || !t.MayMove(approved.BaseURL, now.BaseURL)
 	asked := len(changes) > 0 && (t.Limits.ConfirmSchedules || !sch.Paused || moves)
 	if asked {
-		if err := t.approve(ctx, profileQuestion(sch, now, changes, t.Store), notResumed); err != nil {
+		if err := t.approve(ctx, t.profileQuestion(sch, now, changes), notResumed); err != nil {
 			return false, false, err
 		}
 	}
@@ -139,10 +141,10 @@ func (t *taskTools) approveProfile(ctx context.Context, sch *tasks.Schedule) (ne
 }
 
 // profileQuestion asks about a scheduled prompt whose profile has changed.
-func profileQuestion(sch *tasks.Schedule, now *config.Target, changes []string, store *tasks.Store) string {
+func (t *taskTools) profileQuestion(sch *tasks.Schedule, now *config.Target, changes []string) string {
 	next := "unknown"
-	if at, err := sch.Upcoming(store.Now()); err == nil {
-		next = store.Show(at)
+	if at, err := sch.Upcoming(t.Store.Now()); err == nil {
+		next = t.Store.Show(at)
 	}
 	lines := ""
 	for _, c := range changes {
@@ -160,7 +162,7 @@ func profileQuestion(sch *tasks.Schedule, now *config.Target, changes []string, 
   Purpose:    %s
 Each run sends the prompt, your notes and whatever it reads, such as files in the workspace, to %s, with nobody watching.
 The whole prompt:
-  | %s`, now.Profile, lines, whenLines(sch.Timing, "Next run", next), modelLine(now), sch.Title, now.BaseURL, strings.ReplaceAll(sch.Prompt, "\n", "\n  | "))
+  | %s`, now.Profile, lines, whenLines(sch.Timing, "Next run", next), t.roleOf(&sch.Work)+modelLine(now), sch.Title, now.BaseURL, strings.ReplaceAll(sch.Prompt, "\n", "\n  | "))
 }
 
 // resume sets a schedule going with a version of its plugin. seen says whether

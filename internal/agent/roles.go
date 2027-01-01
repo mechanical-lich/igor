@@ -92,6 +92,15 @@ func roleLines(r config.Role) string {
 	return fmt.Sprintf("\n  Role:       %s (%s)\n  Can use:    %s", r.Name, tasks.OneLine(r.Description, 300), tasks.OneLine(r.May(), 2000))
 }
 
+// roleOf is roleLines for work that there is already, as its role is now.
+func (t *taskTools) roleOf(work *tasks.Work) string {
+	i := slices.IndexFunc(t.Roles, func(r config.Role) bool { return r.Name == work.InRole })
+	if i < 0 {
+		return ""
+	}
+	return roleLines(t.Roles[i])
+}
+
 // approveRole asks the user about a background task in another role than that of the chat.
 func (t *taskTools) approveRole(ctx context.Context, work *tasks.Work, role chosenRole, moves bool, sent string) error {
 	note := ""
@@ -107,14 +116,25 @@ func (t *taskTools) approveRole(ctx context.Context, work *tasks.Work, role chos
 It starts a new conversation with the model and lets it use what the role has without asking you. It sees nothing of this chat.
 The whole prompt:
   | %s`, work.Title, lines, modelLine(work.Profile), note, sent, strings.ReplaceAll(work.Prompt, "\n", "\n  | "))
-	return t.approveInRole(ctx, text, "the task was not queued: ")
+	confirm := t.Confirm
+	if t.Ask != nil {
+		confirm = func(ctx context.Context, text string) (bool, error) {
+			answer, err := t.Ask(ctx, Question{AskRole, text})
+			return answer == Approve, err
+		}
+	}
+	return askForRole(ctx, confirm, text, "the task was not queued: ")
 }
 
 // approveInRole is approve for work that only needs it because of its role.
 func (t *taskTools) approveInRole(ctx context.Context, question, refused string) error {
+	return askForRole(ctx, t.Confirm, question, refused)
+}
+
+func askForRole(ctx context.Context, confirm func(context.Context, string) (bool, error), question, refused string) error {
 	approved, err := false, ErrNobodyToAsk
-	if t.Confirm != nil {
-		approved, err = t.Confirm(ctx, question)
+	if confirm != nil {
+		approved, err = confirm(ctx, question)
 	}
 	if errors.Is(err, ErrNobodyToAsk) {
 		return errors.New(refused + "work in another role needs the user's approval, and there is nobody here to give it. " +

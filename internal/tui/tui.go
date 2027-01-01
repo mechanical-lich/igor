@@ -20,6 +20,7 @@ import (
 	"charm.land/bubbles/v2/textinput"
 	tea "charm.land/bubbletea/v2"
 	"github.com/mechanical-lich/igor/internal/app"
+	"github.com/mechanical-lich/igor/internal/config"
 )
 
 const (
@@ -210,8 +211,11 @@ func (m *model) show(session *app.Session) {
 	m.typedAt, m.unsent = len(m.typed), ""
 	m.browsing, m.following = false, true
 	using := ""
+	if role := session.Role(); role != config.DefaultRole {
+		using = " It is in the role " + oneLine(role) + "."
+	}
 	if cfg := session.Config(); cfg.Profile != "" {
-		using = " Using " + oneLine(cfg.Using()) + "."
+		using += " Using " + oneLine(cfg.Using()) + "."
 	}
 	if note := session.Note(); note != "" {
 		using += " " + note
@@ -508,7 +512,7 @@ func (m *model) leaveChat(doing string, open func() (*app.Session, error)) tea.C
 	return nil
 }
 
-// profileMsg is the outcome of changing the profile of a chat.
+// profileMsg is the outcome of changing the profile or the role of a chat.
 type profileMsg struct {
 	session *app.Session
 	said    string
@@ -528,6 +532,36 @@ func (m *model) chooseChatProfile() tea.Cmd {
 			return profileMsg{session, said, err}
 		}
 	})
+	return nil
+}
+
+// chooseRole lets the user pick the role this chat goes on in.
+func (m *model) chooseRole() tea.Cmd {
+	if m.turn != nil {
+		m.tell("igor is working. Wait for the answer, or stop it with Esc in the Chat view, before changing role.")
+		return nil
+	}
+	roles := m.app.Roles()
+	if len(roles) < 2 {
+		m.tell("There are no roles in the config besides the built-in one. The documentation says how to add them.")
+		return nil
+	}
+	session, ctx := m.session, m.ctx
+	d := &dialog{title: "In which role should this chat go on?", pick: func(name string) tea.Cmd {
+		return func() tea.Msg {
+			said, err := session.SetRole(ctx, name)
+			return profileMsg{session, said, err}
+		}
+	}}
+	for i, r := range roles {
+		name := r.Name
+		if name == session.Role() {
+			name += " (now)"
+			d.at = i
+		}
+		d.options = append(d.options, option{value: r.Name, lines: []string{name, oneLine(r.Description)}})
+	}
+	m.dialog = d
 	return nil
 }
 
@@ -691,6 +725,8 @@ func (m *model) key(msg tea.KeyPressMsg) tea.Cmd {
 		return m.newChat()
 	case "ctrl+p":
 		return m.chooseChatProfile()
+	case "ctrl+g":
+		return m.chooseRole()
 	}
 	if m.tooSmall() {
 		return nil

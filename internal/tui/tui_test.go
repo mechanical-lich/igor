@@ -635,6 +635,31 @@ func TestChoosingAProfile(t *testing.T) {
 	}
 }
 
+func TestChoosingARole(t *testing.T) {
+	t.Parallel()
+	s := startWith(t, `"roles": {"reader": {"description": "Only reads.", "tools": ["read_file"]}}`, func(s *screen) {
+		s.store.AddSchedule(tasks.Work{Kind: tasks.KindPrompt, Title: "Haiku", Prompt: "x", InRole: "reader"}, tasks.Timing{Every: "1h"}, version(""), 5)
+	}, "first")
+	s.shows("Ctrl-G role")
+	s.press("ctrl+g")
+	s.inOrder("In which role should this chat go on?", "> igor (now)", "reader", "Only reads.")
+	s.press("down", "enter")
+	s.shows("Now in the role reader")
+	s.shows(" reader, ") // in the bottom line
+	if s.m.session.Role() != "reader" {
+		t.Error(s.m.session.Role())
+	}
+	s.open(viewSchedules)
+	s.shows("asks the model in the role reader")
+}
+
+func TestThereAreNoRolesToChoose(t *testing.T) {
+	t.Parallel()
+	s := start(t, nil, "first")
+	s.press("ctrl+g")
+	s.shows("There are no roles in the config")
+}
+
 func TestSchedulesView(t *testing.T) {
 	t.Parallel()
 	var id string

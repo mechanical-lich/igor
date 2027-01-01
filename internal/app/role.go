@@ -9,8 +9,8 @@ import (
 	"github.com/mechanical-lich/igor/internal/config"
 )
 
-// SetRole has the chats opened from now on be in a role, saved ones too. Call it before
-// opening one.
+// SetRole has new chats be in a role, and the next chat to be opened even if it is a saved
+// one. Saved chats that are opened after that have their own.
 func (a *App) SetRole(name string) error {
 	r, err := a.cfg.FindRole(name)
 	if err != nil {
