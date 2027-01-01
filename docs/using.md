@@ -14,5 +14,8 @@ igor has one program for talking to it, `igor`, and several ways to use it:
 | Line by line | `bin/igor -plain` | Terminals the screen does not suit |
 | One prompt | `bin/igor -p "..."` | Scripts and pipes |
 
+To use igor for one purpose, with instructions of its own and only the tools it needs, give it
+a [role](roles.md).
+
 [The command line](command-line.md) lists every flag. [Chats and notes](chats-and-notes.md)
 explains what igor keeps between conversations.

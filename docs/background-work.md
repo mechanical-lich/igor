@@ -52,6 +52,11 @@ every 15 minutes, starting now".
 A prompt task sees nothing of the chat that started it, and cannot schedule or
 queue further work.
 
+A prompt is done in the [role](roles.md) of the chat that started it, or in another that you
+name: "have the storyteller write the next chapter in the background". igor shows you what that
+role can use and asks first. Each run goes by the role as it is in the config, which `igor-server` reads
+when it starts. If the role is no longer there, the run fails.
+
 ## What runs at the same time
 
 At most one plugin task and one prompt task, where a

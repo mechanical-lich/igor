@@ -28,7 +28,8 @@ asks in the same way about a single run, giving its date and time.
   change to either does not pause the schedule or ask you again.
 - For a prompt, the whole prompt, and a reminder that the model will use igor's
   tools with nobody watching. You are approving the request, not each thing the
-  model does about it.
+  model does about it. If it is done in a [role](roles.md), also what the role is for, which
+  tools and plugins it has, and its model.
 
 Only `yes` or `y` approves it. With `-p` there is nobody to ask, so igor refuses
 to create schedules unless `tasks.confirm_schedules` is `false`.
@@ -113,6 +114,6 @@ Leave out `days` to run every day. For an interval, replace `at` and `days` with
 with `at` waits for that time, and one with `every` runs straight away. For a
 prompt, use `"kind": "prompt"` with `"prompt": "..."` in place of `plugin` and
 `args`. To have a plugin's output summarized, add `"summarize": "..."` with the
-instruction. `"time_limit": "30m"` gives a plugin a time limit of its own. `"notify"` names the [destination](notifications.md#destinations) or
+instruction. For a prompt, `"in_role": "storyteller"` names the [role](roles.md) to do it in. `"time_limit": "30m"` gives a plugin a time limit of its own. `"notify"` names the [destination](notifications.md#destinations) or
 [notification plugin](notifications.md) to send results to, or is `"none"`; left out, the default in the config counts. Without a `fingerprint`, the server records the plugin as it is on the
 first run, with the commands it uses, keeps a copy of it, and holds the schedule to that. The limits on number and interval apply only to schedules igor makes.

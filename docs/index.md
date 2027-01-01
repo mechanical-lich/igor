@@ -67,6 +67,7 @@ bin/igor
 | See every flag | [The command line](command-line.md) |
 | Change a setting | [Configuration](configuration.md) |
 | Switch between models | [Model profiles](model-profiles.md) |
+| Use igor for one purpose, with fewer tools | [Roles](roles.md) |
 | Have something run every morning | [Background work](background-work.md) |
 | Get results in Discord or Slack | [Notifications](notifications.md) |
 | Be told as soon as something happens | [Threads](threads.md) |

@@ -61,3 +61,12 @@ go test ./...
 ```
 
 The tests use a scripted stand-in for the model, so they need no network.
+
+One test, `TestIgorIsToldWhatItAlwaysWas`, compares the instructions and tools that the model
+gets as `igor`, in several hundred combinations of settings, with those on record in
+`internal/app/testdata`. If you change the wording on purpose, measure the effect with
+`make eval` first. Then put the new text on record:
+
+```bash
+go test ./internal/app -run TestIgorIsToldWhatItAlwaysWas -update-golden
+```

@@ -15,7 +15,8 @@ progress. `bin/igor -chats` lists them, most recently used first, with an id,
 the number of turns and how each one started. `bin/igor -resume` continues the
 latest and `bin/igor -chat <id>` a particular one, and the Chats view does all of
 this without leaving igor. A resumed chat uses igor's
-current instructions, notes and list of plugins, not the ones it was saved with. A chat that
+current instructions, notes and list of plugins, not the ones it was saved with. It stays in
+the [role](roles.md) it was in. A chat that
 was trimmed to fit the model's memory is saved in its trimmed form; the
 session logs still hold the full text.
 

@@ -59,6 +59,16 @@ choosing another model never changes what plugins may reach.
 - **Mistakes.** Every profile is checked when igor starts, not only the one in use.
   If there are profiles, one has to be chosen, by `profile` or `-profile`.
 
+## Profiles and roles
+
+A profile says which model does the work, and a [role](roles.md) what the work is and which
+tools there are for it. Any role can run on any profile. A role can name the `profile` that
+suits it, which counts unless a more specific choice was made: `-profile`, Ctrl-P in a chat, or
+a profile chosen for a task. See [Which profile counts](roles.md#which-profile-counts).
+
+Both can keep plugins from being written, the profile because its model is not good at it and
+the role because that is not its job. If either does, none can be written.
+
 ## Thinking levels
 
 Which values of `reasoning_effort` do something depends on the model. On Ollama there are
@@ -101,7 +111,7 @@ chat goes on with the one it last used, unless you give `-profile`.
 ## Prompts that run by themselves
 
 A background task or scheduled prompt runs on
-the profile of the chat that made it, and keeps it: starting `igor-server` or a chat
+the profile of the chat that made it, or on that of the [role](roles.md) it was given, and keeps it: starting `igor-server` or a chat
 with another profile does not move it.
 
 The model can also choose another profile for such a prompt, if you ask for one or if

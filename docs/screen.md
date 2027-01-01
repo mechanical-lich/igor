@@ -37,6 +37,7 @@ up by itself.
 | Esc | Back. In the Chat view, stop the current turn |
 | Ctrl-N | New chat, from any view |
 | Ctrl-P | Choose the model profile this chat uses |
+| Ctrl-G | Choose the [role](roles.md) this chat is in |
 | Ctrl-C | Stop the current turn. When igor is idle, twice to quit |
 | Ctrl-D | Quit, when nothing is typed. A turn in progress is stopped |
 | Enter | Send the message, or open the chosen entry |

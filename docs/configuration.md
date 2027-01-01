@@ -22,6 +22,7 @@ beside the config file unless you change it:
 | `logs/` | Session logs, and in `logs/plugins/` what plugins log |
 | `secrets.json` | Keys that plugins may use, if you make this file. See [Secrets](secrets.md). |
 | `sources/` | What was [installed](installing.md) from where, and the lists of the sources |
+| `roles/` | A good place for the [instructions of your roles](roles.md#defining-a-role), if you keep them in files. igor does not make this folder. |
 | `notes.md` | What you have asked igor to remember |
 | `tasks/` | Schedules, and queued and finished background tasks |
 | `server.lock` | Held by `igor-server` while it runs. Leave it in place. |
@@ -87,7 +88,8 @@ for the workspace.
   },
   "approved_servers": [],
   "profile": "",
-  "profiles": {}
+  "profiles": {},
+  "roles": {}
 }
 ```
 
@@ -108,6 +110,7 @@ setting names are rejected, so a misspelt one is reported when igor starts.
 | `destinations` | Places that notifications can be sent to, by name. See [below](#destinations). |
 | `threads` | Plugins that report events, and what comes of those. See [below](#threads). |
 | `profile`, `profiles` | Several models to choose from, and which one to use. See [Model profiles](model-profiles.md). |
+| `roles` | Purposes to use igor for, each with its instructions, tools and plugins. None by default, besides the built-in role `igor`, which can use everything. Not possible with a config file inside the workspace. See [Roles](roles.md) for the settings of each. |
 | `approved_servers` | Addresses of model servers that chats and prompts may move to without asking you. See [Model profiles](model-profiles.md). |
 
 ### Plugin sources

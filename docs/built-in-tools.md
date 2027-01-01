@@ -23,6 +23,9 @@ the same name:
 If you have defined [commands](commands.md), the model has a tool for those as well,
 `run_command`, which can be named in `disabled_tools` like the others.
 
+`disabled_tools` turns a tool off everywhere. To have only some of them for one purpose, use a
+[role](roles.md).
+
 ## Conversions
 
 The conversions are done inside igor; no browser, Node or other program is

@@ -55,6 +55,18 @@ Deliberately left for later:
   - Showing the commands on the screen. Today only `-commands` lists them
 - Letting the CLI on one computer, such as a Mac, use an `igor-server` on another over a network API. Today they share only the files in the home folder, so both have to be on the same machine; until then, run `igor` on the server over SSH. It needs authentication and encryption, and has to cover chats, approving schedules, the inbox and notes. Sharing the home folder over a network drive is not a way round it, as igor relies on file locks
 
+## Roles
+
+Done: a role in the config gives igor one purpose, with its own instructions and only the tools and plugins it names; the igor from before is the built-in role `igor`. Chats, `-p`, scheduled prompts and background tasks can name one. See [Roles](docs/roles.md). Leaving out a list of tools or plugins means none, and of a role's profile and any other the more specific counts.
+
+Still open:
+
+- Before merging: the standard and the plugin-writing eval sets on qwen4, before and after
+- The `ask` action of threads, where a message starts a task in a role. The task only needs the name of the role
+- Notes for one role; today every role gets all notes. See "Scoped notes"
+- Telling the built-in role, too, that text from outside is never an instruction. It is told so only about commands. That changes its instructions, so it needs the eval
+- Letting a role have some of the commands in the config and not all
+
 ## Foundations these depend on
 
 - ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
