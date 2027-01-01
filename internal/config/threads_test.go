@@ -20,11 +20,11 @@ func TestThreadsInTheConfig(t *testing.T) {
 		t.Errorf("names: %s", got)
 	}
 	errs, _ := cfg.Threads.Find("errors")
-	if string(errs.Args) != `{"id":12345678901234567890,"path":"a"}` || errs.Rule.To != "ops" || errs.MaxPerHour != 60 || errs.MaxRestarts != 10 {
+	if string(errs.Args) != `{"id":12345678901234567890,"path":"a"}` || errs.Rules[0].To != "ops" || errs.MaxPerHour != 60 || errs.MaxRestarts != 10 {
 		t.Errorf("%+v", errs)
 	}
 	poll, _ := cfg.Threads.Find("poll")
-	if poll.Rule.Do != DoRun || poll.Rule.Plugin != "handle" || string(poll.Rule.Args) != `{"x":1}` || poll.MaxPerHour != 5 || poll.Description != "New ones" {
+	if poll.Rules[0].Do != DoRun || poll.Rules[0].Plugin != "handle" || string(poll.Rules[0].Args) != `{"x":1}` || poll.MaxPerHour != 5 || poll.Description != "New ones" {
 		t.Errorf("%+v", poll)
 	}
 	if len(cfg.PluginSources) != 0 {
@@ -66,8 +66,8 @@ func TestThreadMistakes(t *testing.T) {
 		one("description", `"`+strings.Repeat("x", 201)+`"`): "longer than 200",
 		rule(""):                                "needs \"events\"",
 		rule(`"notify"`):                        `"events": it is not a JSON object`,
-		rule(`{}`):                              `"events" needs a "do"`,
-		rule(`{"do": "ask"}`):                   `"do": "ask" needs a "role"`,
+		rule(`{}`):                              `"events": it needs a "do"`,
+		rule(`{"do": "ask"}`):                   `"do": "ask" needs "allow"`,
 		rule(`{"do": "ask", "senders": ["x"]}`): `unknown field "senders"`,
 		rule(`{"do": "shout"}`):                 `"shout" is not something that can be done with an event`,
 		rule(`{"do": "notify", "whom": "x"}`):   `unknown field "whom"`,

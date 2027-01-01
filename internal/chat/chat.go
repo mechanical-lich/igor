@@ -38,6 +38,8 @@ type Chat struct {
 	// Conversation is set if this is not a chat of the user's, but one with somebody who
 	// writes through a thread: it tells theirs from others, as the thread's plugin does.
 	Conversation string `json:"conversation,omitempty"`
+	// Rule is the rule of the thread that it goes by. Each has conversations of its own.
+	Rule string `json:"rule,omitempty"`
 	// Title is the start of the first thing the user said.
 	Title    string        `json:"title"`
 	Messages []llm.Message `json:"messages"`
@@ -71,8 +73,8 @@ type Summary struct {
 	ID, Title string
 	Updated   time.Time
 	Turns     int
-	// Conversation is that of the Chat.
-	Conversation string
+	// Conversation and Rule are those of the Chat.
+	Conversation, Rule string
 }
 
 type cachedSummary struct {
@@ -100,15 +102,16 @@ func (s *Store) LogID(id string) string {
 	return s.of + "/" + id
 }
 
-// Current returns the chat that was used last in a conversation, or nil if there is none.
-func (s *Store) Current(conversation string) (*Chat, error) {
+// Current returns the chat that was used last in a conversation by a rule, or nil if there
+// is none.
+func (s *Store) Current(rule, conversation string) (*Chat, error) {
 	all, err := s.Summaries()
 	if err != nil {
 		return nil, err
 	}
 	var last *Summary
 	for i, one := range all {
-		if one.Conversation == conversation && (last == nil || one.Updated.Equal(last.Updated) && one.ID > last.ID) {
+		if one.Rule == rule && one.Conversation == conversation && (last == nil || one.Updated.Equal(last.Updated) && one.ID > last.ID) {
 			last = &all[i]
 		}
 	}
@@ -273,7 +276,7 @@ func (s *Store) Summaries() ([]Summary, error) {
 				continue
 			}
 			// The file's name is what opens it, whatever a hand-edited file says.
-			c = cachedSummary{Summary{ID: id, Title: full.Title, Updated: full.Updated, Turns: full.Turns(), Conversation: full.Conversation}, info.ModTime(), info.Size()}
+			c = cachedSummary{Summary{ID: id, Title: full.Title, Updated: full.Updated, Turns: full.Turns(), Conversation: full.Conversation, Rule: full.Rule}, info.ModTime(), info.Size()}
 		}
 		known[id] = c
 		all = append(all, c.Summary)

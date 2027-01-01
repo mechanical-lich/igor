@@ -176,7 +176,8 @@ Each has a name, a `plugin` that `igor-server` keeps running and that reports ev
 the workspace. A new one does not run until you have approved its plugin with
 `igor -start-thread <name>`. `igor-server` reads them when it starts, so restart it after a
 change. See [Threads](threads.md#settings). With `"do": "ask"` the model answers what people write, for
-which the rule has [more settings](answering-messages.md#the-rule).
+which the rule has [more settings](answering-messages.md#the-rule). `events` can also be a
+[list of rules](threads.md#several-rules).
 
 ## Model settings
 

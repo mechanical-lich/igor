@@ -171,10 +171,16 @@ func answeringExample(t *testing.T, name string) string {
 // settings of its rule.
 func askRig(t *testing.T, more string, edit func(*config.Config)) (*rig, *room, *answerer) {
 	t.Helper()
+	return rulesRig(t, `{"do": "ask", "role": "helper", "reply": "reply_chat", "allow": {"senders": ["u-ada", "u-bob"], "places": ["direct", "c1", "c2"]}`+more+`}`, edit)
+}
+
+// rulesRig is askRig with other rules.
+func rulesRig(t *testing.T, events string, edit func(*config.Config)) (*rig, *room, *answerer) {
+	t.Helper()
 	g, model := newRoom(t), &answerer{}
-	r, _ := threadRig(t, `{"chat": {"plugin": "listen_chat", "args": {"address": "ws`+strings.TrimPrefix(g.URL, "http")+`/live"}, "max_per_hour": 40, "events": {
-		"do": "ask", "role": "helper", "reply": "reply_chat", "allow": {"senders": ["u-ada", "u-bob"], "places": ["direct", "c1", "c2"]}`+more+`}}}`, func(cfg *config.Config) {
-		cfg.Roles = map[string]config.Role{"helper": {Description: "D", Tools: []string{"*"}, Plugins: []string{"lookup"}}}
+	r, _ := threadRig(t, `{"chat": {"plugin": "listen_chat", "args": {"address": "ws`+strings.TrimPrefix(g.URL, "http")+`/live"}, "max_waiting": 4, "max_per_hour": 40, "events": `+events+`}}`, func(cfg *config.Config) {
+		cfg.Roles = map[string]config.Role{"helper": {Description: "D", Tools: []string{"*"}, Plugins: []string{"lookup"}},
+			"teller": {Description: "D", Tools: []string{"read_file"}}}
 		if edit != nil {
 			edit(cfg)
 		}
@@ -185,6 +191,12 @@ func askRig(t *testing.T, more string, edit func(*config.Config)) (*rig, *room, 
 	r.write("plugins/reply_chat.bas", strings.Replace(answeringExample(t, "reply_chat"), "https://chat.example.com", g.URL, 1))
 	r.write("plugins/lookup.bas", source("lookup", `return "looked up"`))
 	r.write("plugins/other.bas", source("other", `return "never"`))
+	r.write("plugins/status.bas", source("status", `    let e = args["event"]
+    file_append("status.txt", e["sender"] + " " + e["place"] + " " + e["text"] + " " + e["reply"]["channel"] + "\n")`))
+	r.write("plugins/slow.bas", source("slow", `    file_append("slow.txt", args["event"]["text"] + "|")
+    while not file_exists("go.txt")
+        let x = 1
+    wend`))
 	r.approve("chat")
 	return r, g, model
 }
@@ -281,8 +293,8 @@ func TestMessagesAreAnswered(t *testing.T) {
 	}
 	// Deleting a conversation leaves nothing of it.
 	talks := chat.OpenThread(r.cfg.ConversationDir("chat"), "chat")
-	c, _ := talks.Current("m1")
-	if err := r.store.ForgetMessages("chat", "m1"); err != nil {
+	c, _ := talks.Current("helper", "m1")
+	if err := r.store.ForgetMessages("chat", "helper", "m1"); err != nil {
 		t.Fatal(err)
 	}
 	if logs, err := talks.Delete(c.ID, r.cfg.LogDir); err != nil || logs != 2 {
@@ -349,7 +361,7 @@ func blocking(model *answerer) (began chan request, let chan struct{}) {
 
 func TestTheOrderOfMessages(t *testing.T) {
 	t.Parallel()
-	r, g, model := askRig(t, `, "max_waiting": 4`, nil)
+	r, g, model := askRig(t, "", nil)
 	began, let := blocking(model)
 	r.stepUntil("connected", g.connected)
 	g.says("ada", "@", "", "a1")
@@ -592,9 +604,9 @@ func TestAfterAServerThatWasKilledWithMessages(t *testing.T) {
 	// Much later, a message is not answered any more.
 	r.stepUntil("connected", func() bool { g.mu.Lock(); defer g.mu.Unlock(); return g.opened == 2 && g.beats > 0 })
 	r.store.StopThread("chat")
-	r.stepUntil("it is stopped", func() bool { return r.threads.all[0].run == nil && r.threads.all[0].holds })
+	r.stepUntil("it is stopped", func() bool { return r.threads.all[0].run == nil && r.threads.all[0].stopped })
 	e := tasks.Event{Number: 99, Text: "old", At: r.store.Now(), Message: &tasks.Message{Sender: "u-ada", Place: "direct", Conversation: "x", Reply: json.RawMessage(`{"channel": "q", "under": "r"}`)}}
-	old, err := r.store.EnqueueMessage("chat", "helper", "reply_chat", e)
+	old, err := r.store.EnqueueMessage("chat", "helper", "helper", "reply_chat", e)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -614,9 +626,9 @@ func TestTheReplyPluginHasToBeApproved(t *testing.T) {
 	r, g, _ := askRig(t, "", nil)
 	r.stepUntil("connected", g.connected)
 	r.write("plugins/reply_chat.bas", r.read("plugins/reply_chat.bas")+"\n' changed")
-	r.stepUntil("the thread waits", func() bool { return r.thread("chat").Handler.Paused })
+	r.stepUntil("the thread waits", func() bool { return r.thread("chat").Handlers[0].Paused })
 	e := tasks.Event{Number: 99, Text: "x", At: r.store.Now(), Message: &tasks.Message{Sender: "u-ada", Place: "direct", Conversation: "x", Reply: json.RawMessage(`{"channel": "q", "under": "r"}`)}}
-	r.store.EnqueueMessage("chat", "helper", "reply_chat", e)
+	r.store.EnqueueMessage("chat", "helper", "helper", "reply_chat", e)
 	r.settle()
 	if got := g.all(); len(got) != 0 {
 		t.Errorf("posted %q", got)
@@ -628,10 +640,10 @@ func TestTheReplyPluginHasToBeApproved(t *testing.T) {
 
 	// One that is no reply plugin cannot be approved as one.
 	r.write("plugins/reply_chat.bas", source("reply_chat", `return 1`))
-	r.stepUntil("the thread waits", func() bool { return r.thread("chat").Handler.Paused })
+	r.stepUntil("the thread waits", func() bool { return r.thread("chat").Handlers[0].Paused })
 	th := r.thread("chat")
-	if !strings.Contains(th.Handler.PausedReason, "was changed") {
-		t.Errorf("%q", th.Handler.PausedReason)
+	if !strings.Contains(th.Handlers[0].PausedReason, "was changed") {
+		t.Errorf("%q", th.Handlers[0].PausedReason)
 	}
 }
 
@@ -701,4 +713,147 @@ func TestAThreadWithMessagesTakenOut(t *testing.T) {
 	if _, err := os.Stat(folder); err == nil {
 		t.Error("its conversations are still there")
 	}
+}
+
+const twoRoles = `[
+	{"do": "run", "plugin": "status", "allow": {"senders": ["u-ada"], "places": ["c9"]}},
+	{"do": "ask", "role": "helper", "reply": "reply_chat", "allow": {"senders": ["*"], "places": ["c1"]}, "max_per_sender": 3},
+	{"do": "ask", "role": "teller", "reply": "reply_chat", "allow": {"senders": ["u-ada"], "places": ["c1", "direct"]}%s}]`
+
+// rolesOf is which of the two roles each request was made in.
+func rolesOf(model *answerer) string {
+	var out []string
+	for _, q := range model.all() {
+		role := "helper"
+		if slices.Equal(q.tools, []string{"read_file"}) {
+			role = "teller"
+		}
+		out = append(out, role)
+	}
+	return strings.Join(out, " ")
+}
+
+func TestTheFirstRuleThatMatches(t *testing.T) {
+	t.Parallel()
+	r, g, model := rulesRig(t, fmt.Sprintf(twoRoles, ""), nil)
+	r.stepUntil("connected", g.connected)
+	g.says("ada", "c1", "", "both allow this") // the first does
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 1 })
+	g.says("eve", "c1", "", "anyone may here")
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 2 })
+	g.says("ada", "@", "", "a story")
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 3 })
+	if got := rolesOf(model); got != "helper helper teller" {
+		t.Errorf("asked as %s", got)
+	}
+	g.says("ada", "c9", "", "!status")
+	r.stepUntil("the plugin has run", func() bool { return r.read("status.txt") != "" })
+	if got := r.read("status.txt"); got != "u-ada c9 !status c9\n" {
+		t.Errorf("the plugin was given %q", got)
+	}
+	// No rule: nothing at all.
+	before := len(g.all())
+	g.says("eve", "@", "", "hello?")
+	g.says("bob", "c9", "", "!status")
+	r.stepUntil("both are refused", func() bool { return r.heard("from u-bob in c9 was refused") })
+	r.pass(time.Minute) // after which such counts are written down
+	r.stepUntil("they are counted", func() bool { return strings.Contains(r.store.Listing(), "4 accepted, 2 refused") })
+	r.settle()
+	if len(g.all()) != before || len(model.all()) != 3 || strings.Count(r.read("status.txt"), "\n") != 1 || !r.heard("a message from u-eve in direct was refused, as no rule allows both") {
+		t.Errorf("posted %q, said %q", g.all()[before:], r.lines())
+	}
+	if got := r.store.Listing(); !strings.Contains(got, "chat accepted by rule in the last hour: helper 2, run status 1, teller 1") {
+		t.Errorf("listing:\n%s", got)
+	}
+	// One reply plugin for two rules is approved once.
+	if got := r.thread("chat"); len(got.Handlers) != 2 {
+		t.Errorf("%+v", got.Handlers)
+	}
+}
+
+func TestEachRuleHasItsOwnConversations(t *testing.T) {
+	t.Parallel()
+	// A chain of replies in one channel, which two people are in under two rules.
+	r, g, model := rulesRig(t, `[
+		{"do": "ask", "role": "teller", "reply": "reply_chat", "allow": {"senders": ["u-ada"], "places": ["c1"]}},
+		{"do": "ask", "role": "helper", "reply": "reply_chat", "allow": {"senders": ["*"], "places": ["c1"]}},
+		{"do": "ask", "role": "helper", "reply": "reply_chat", "allow": {"senders": ["u-ada"], "places": ["c2"]}}]`, nil)
+	r.stepUntil("connected", g.connected)
+	root := g.says("ada", "c1", "", "one")
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 1 })
+	g.says("bob", "c1", root, "two")
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 2 })
+	g.says("ada", "c2", root, "three") // the same key and role, by another rule
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 3 })
+	g.says("ada", "c1", root, "four")
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 4 })
+	var turns []int
+	for _, q := range model.all() {
+		turns = append(turns, len(q.said))
+	}
+	if !slices.Equal(turns, []int{1, 1, 1, 3}) || rolesOf(model) != "teller helper helper teller" {
+		t.Errorf("%v messages, as %s", turns, rolesOf(model))
+	}
+}
+
+func TestMoreRulesAreNotMoreRoom(t *testing.T) {
+	t.Parallel()
+	r, g, model := rulesRig(t, fmt.Sprintf(twoRoles, `, "max_per_sender": 1, "tell_refused": true`), func(cfg *config.Config) { cfg.Threads[0].MaxPerHour = 6 })
+	began, let := blocking(model)
+	r.stepUntil("connected", g.connected)
+	g.says("ada", "c1", "", "running")
+	r.stepUntil("it is asked", func() bool { return len(began) == 1 })
+	// Four may wait in all, by whichever rule.
+	g.says("bob", "c1", "", "w1")
+	g.says("bob", "c1", "", "w2")
+	g.says("eve", "c1", "", "w3")
+	g.says("ada", "@", "", "w4")
+	g.says("eve", "c1", "", "too many")
+	r.stepUntil("busy", func() bool { return len(g.sent()) == 1 })
+	if got := g.sent()[0]; !strings.Contains(got, "I am busy") {
+		t.Errorf("sent %q", got)
+	}
+	// That were six in this hour, for the plugin as well.
+	g.says("ada", "c9", "", "!status")
+	g.says("bob", "c1", "", "one more")
+	r.stepUntil("told", func() bool { return len(g.sent()) == 2 })
+	if got := g.sent()[1]; !strings.Contains(got, "as many messages as I can take") || len(r.store.Tasks()) != 5 {
+		t.Errorf("sent %q, %d tasks", got, len(r.store.Tasks()))
+	}
+	close(let)
+	r.stepUntil("all are answered", func() bool { return len(g.sent()) == 7 })
+	// An hour later. Each rule counts for itself how much one person sends.
+	r.pass(61 * time.Minute)
+	g.says("ada", "@", "", "x")
+	g.says("ada", "@", "", "y")
+	g.says("ada", "c1", "", "z")
+	r.stepUntil("two are answered and one is not", func() bool { return len(g.sent()) == 10 })
+	if got := strings.Join(g.sent()[7:], "|"); strings.Count(got, "as many messages") != 1 || !strings.Contains(got, "re z") {
+		t.Errorf("sent %s", got)
+	}
+	// Any rule can say that those whom none allows are told.
+	g.says("eve", "@", "", "hello?")
+	r.stepUntil("she is told", func() bool { return len(g.sent()) == 11 })
+	if got := g.sent()[10]; !strings.Contains(got, "cannot answer messages from you here") {
+		t.Errorf("sent %q", got)
+	}
+}
+
+// A message does not wait for an event that another rule is at work on.
+func TestAMixedListWithASlowPlugin(t *testing.T) {
+	t.Parallel()
+	r, g, _ := rulesRig(t, `[
+		{"do": "ask", "role": "helper", "reply": "reply_chat", "allow": {"senders": ["*"], "places": ["direct"]}},
+		{"do": "run", "plugin": "slow"}]`, nil)
+	r.stepUntil("connected", g.connected)
+	g.says("eve", "c1", "", "anything")
+	r.stepUntil("it runs", func() bool { return r.read("slow.txt") != "" })
+	g.says("eve", "c2", "", "more")
+	g.says("eve", "@", "", "hello")
+	r.stepUntil("answered", func() bool { return len(g.sent()) == 1 })
+	if r.read("slow.txt") != "anything|" {
+		t.Errorf("%q", r.read("slow.txt"))
+	}
+	r.write("go.txt", "x")
+	r.stepUntil("the other one too", func() bool { return r.read("slow.txt") == "anything|more|" && len(r.chat().Pending) == 0 })
 }

@@ -78,10 +78,11 @@ type TaskEvent struct {
 // Thread is what there is about one thread.
 type Thread struct {
 	Name string
-	// Main is the record of its plugin, and Handler that of the plugin its rule runs or
-	// answers with, or nil.
-	Main, Handler *Schedule
-	State         *ThreadState
+	// Main is the record of its plugin.
+	Main *Schedule
+	// Handlers are those of the plugins that its rules run or answer with, each once.
+	Handlers []*Schedule
+	State    *ThreadState
 }
 
 // Threads returns those that have records, by name. That is what the config said when
@@ -111,7 +112,7 @@ func (s *Store) ThreadRecords() map[string]*Thread {
 		if sch.Role == RoleThread {
 			th.Main = sch
 		} else {
-			th.Handler = sch
+			th.Handlers = append(th.Handlers, sch)
 		}
 	}
 	maps.DeleteFunc(byName, func(_ string, th *Thread) bool { return th.Main == nil })
@@ -133,10 +134,62 @@ func (th *Thread) Waits() *Schedule {
 	if th.Main.Paused {
 		return th.Main
 	}
-	if th.Handler != nil && th.Handler.Paused {
-		return th.Handler
+	for _, sch := range th.Handlers {
+		if sch.Paused {
+			return sch
+		}
 	}
 	return nil
+}
+
+// Records are all of them, the one of its own plugin first.
+func (th *Thread) Records() []*Schedule { return append([]*Schedule{th.Main}, th.Handlers...) }
+
+// HandlerFor returns the record of the plugin that a rule runs or answers with, or nil if it
+// has none or there is no record of it.
+func (th *Thread) HandlerFor(r *config.EventRule) *Schedule {
+	want := handlerOf(th.Name, r)
+	if want == nil {
+		return nil
+	}
+	i := slices.IndexFunc(th.Handlers, want.serves)
+	if i < 0 {
+		// The user may have changed its arguments since this server read the config.
+		like := func(sch *Schedule) bool { return sch.Role == want.Role && sch.Plugin == want.Plugin }
+		if i = slices.IndexFunc(th.Handlers, like); i < 0 || slices.ContainsFunc(th.Handlers[i+1:], like) {
+			return nil
+		}
+	}
+	return th.Handlers[i]
+}
+
+// handlerOf is what the record for a rule has to say, or nil if it needs none.
+func handlerOf(thread string, r *config.EventRule) *Schedule {
+	switch r.Do {
+	case config.DoRun:
+		return &Schedule{Role: RoleHandler, Work: Work{Kind: KindPlugin, Title: thread + ": " + r.Plugin, Plugin: r.Plugin, Args: r.Args}}
+	case config.DoAsk:
+		return &Schedule{Role: RoleReply, Work: Work{Kind: KindPlugin, Title: thread + ": " + r.Ask.Reply, Plugin: r.Ask.Reply}}
+	}
+	return nil
+}
+
+// serves reports whether another record is for the same, so that two rules share it.
+func (s *Schedule) serves(other *Schedule) bool {
+	return s.Role == other.Role && s.Plugin == other.Plugin && s.ArgsText() == other.ArgsText()
+}
+
+// HandlersOf is how many records the rules of a thread need, besides its own.
+func HandlersOf(th config.Thread) int { return len(handlersOf(th)) }
+
+func handlersOf(th config.Thread) []*Schedule {
+	var out []*Schedule
+	for i := range th.Rules {
+		if want := handlerOf(th.Name, &th.Rules[i]); want != nil && !slices.ContainsFunc(out, want.serves) {
+			out = append(out, want)
+		}
+	}
+	return out
 }
 
 // notYetApproved is why a new thread does not run.
@@ -152,29 +205,41 @@ func (s *Store) SyncThread(th config.Thread) (*Thread, error) {
 	if th.Description != "" {
 		main.Title = OneLine(th.Name+": "+th.Description, 80)
 	}
-	wanted := []Schedule{main}
-	if th.Rule.Do == config.DoRun {
-		wanted = append(wanted, Schedule{Role: RoleHandler, Work: Work{Kind: KindPlugin, Title: th.Name + ": " + th.Rule.Plugin, Plugin: th.Rule.Plugin, Args: th.Rule.Args}})
-	}
-
-	if th.Rule.Do == config.DoAsk {
-		wanted = append(wanted, Schedule{Role: RoleReply, Work: Work{Kind: KindPlugin, Title: th.Name + ": " + th.Rule.Ask.Reply, Plugin: th.Rule.Ask.Reply}})
-	}
+	wanted := append([]*Schedule{&main}, handlersOf(th)...)
 
 	release, err := s.lock()
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	there := map[bool]*Schedule{} // by whether it is that of the thread itself
+	var there []*Schedule
 	for _, sch := range s.Schedules() {
 		if sch.Thread == th.Name {
-			there[sch.Role == RoleThread] = sch
+			there = append(there, sch)
 		}
 	}
-	for _, want := range wanted {
-		sch := there[want.Role == RoleThread]
-		delete(there, want.Role == RoleThread)
+	// Each keeps the record it has. That is first looked for among those that are just the
+	// same, and last among any that is for something else now and has to be approved anew.
+	found := make([]*Schedule, len(wanted))
+	for _, fits := range []func(want, sch *Schedule) bool{
+		func(want, sch *Schedule) bool {
+			return (want.Role == RoleThread) == (sch.Role == RoleThread) && want.serves(sch)
+		},
+		func(want, sch *Schedule) bool { return want.Role == sch.Role && want.Plugin == sch.Plugin },
+		func(want, sch *Schedule) bool { return (want.Role == RoleThread) == (sch.Role == RoleThread) },
+	} {
+		for i, want := range wanted {
+			if found[i] != nil {
+				continue
+			}
+			if k := slices.IndexFunc(there, func(sch *Schedule) bool { return fits(want, sch) }); k >= 0 {
+				found[i] = there[k]
+				there = slices.Delete(there, k, k+1)
+			}
+		}
+	}
+	for i, want := range wanted {
+		sch := found[i]
 		before, _ := json.Marshal(sch)
 		if sch == nil {
 			sch = &Schedule{ID: s.unusedID("s"), Thread: th.Name, Created: s.now(), Paused: true, PausedAt: s.now(), PausedReason: notYetApproved(want.Plugin)}
@@ -309,7 +374,10 @@ type Event struct {
 	Data   json.RawMessage `json:"data,omitempty"`
 	At     time.Time       `json:"at"`
 	// Message is there if somebody wrote it, for the model to answer.
+	// For a rule that does something else, it is there if the event said who sent it.
 	Message *Message `json:"message,omitempty"`
+	// Rule is the key of the rule that it goes by, for counting, if there are several.
+	Rule string `json:"-"`
 	// TaskID is the task that deals with it, if there is one.
 	TaskID string `json:"task_id,omitempty"`
 	// Notice is set for one of igor's own: that events were dropped.
@@ -326,6 +394,13 @@ func (e *Event) Arg(thread string) map[string]any {
 		arg["data"] = e.Data
 	} else {
 		arg["data"] = nil
+	}
+	if m := e.Message; m != nil { // only then, as most events have none of this
+		arg["sender"], arg["sender_name"], arg["place"], arg["place_name"] = m.Sender, m.SenderName, m.Place, m.PlaceName
+		arg["conversation"], arg["reply"] = m.Conversation, nil
+		if len(m.Reply) > 0 {
+			arg["reply"] = m.Reply
+		}
 	}
 	return arg
 }
@@ -348,6 +423,8 @@ type EventCount struct {
 	Refused int `json:"refused,omitempty"`
 	Busy    int `json:"busy,omitempty"`
 	Failed  int `json:"failed,omitempty"`
+	// Rules is how many were accepted by each rule, if there are several.
+	Rules map[string]int `json:"rules,omitempty"`
 }
 
 // SendFailure is one event whose text could not be sent.
@@ -458,9 +535,9 @@ func (s *ThreadState) Take(e Event, now time.Time, perHour int) (v Verdict, firs
 			return EventSeen, false
 		}
 	}
-	accepted, _ := s.LastHour(now)
+	sum := s.hour(now)
 	count := s.minute(now)
-	if accepted >= perHour || len(s.Pending) >= maxPending {
+	if sum.Accepted+sum.Busy >= perHour || len(s.Pending) >= maxPending {
 		if first = now.Sub(s.LastDrop) > time.Hour; first {
 			s.Dropped = 0
 		}
@@ -474,7 +551,7 @@ func (s *ThreadState) Take(e Event, now time.Time, perHour int) (v Verdict, firs
 		s.Seen = append(s.Seen, hash)
 		s.Seen = s.Seen[max(0, len(s.Seen)-maxSeen):]
 	}
-	count.Accepted++
+	count.accept(e.Rule)
 	s.Events++
 	s.LastEvent = now
 	e.Number, e.At = s.Events, now
@@ -513,6 +590,9 @@ func (s *ThreadState) LastHour(now time.Time) (accepted, dropped int) {
 func (s *ThreadState) Clone() *ThreadState {
 	c := *s
 	c.Hour, c.Pending, c.Failures, c.Seen = slices.Clone(s.Hour), slices.Clone(s.Pending), slices.Clone(s.Failures), slices.Clone(s.Seen)
+	for i := range c.Hour {
+		c.Hour[i].Rules = maps.Clone(c.Hour[i].Rules)
+	}
 	c.Connections, c.Outbox = slices.Clone(s.Connections), slices.Clone(s.Outbox)
 	c.Senders = maps.Clone(s.Senders)
 	for who, one := range c.Senders {
@@ -626,12 +706,18 @@ func (s *Store) Connected(th *Thread) string {
 }
 
 // Counts says how many events there were.
-func (s *Store) Counts(th *Thread) string {
+func (s *Store) Counts(th *Thread) (said string) {
+	if rules := s.byRule(th); rules != "" {
+		defer func() { said += "; accepted by rule: " + rules }()
+	}
 	if th.Asks() {
 		return s.askCounts(th)
 	}
 	accepted, dropped := th.State.LastHour(s.now())
 	text := fmt.Sprintf("%d accepted and %d dropped in the last hour", accepted, dropped)
+	if n := th.State.hour(s.now()).Refused; n > 0 {
+		text = fmt.Sprintf("%d accepted, %d refused and %d dropped in the last hour", accepted, n, dropped)
+	}
 	if n := len(th.State.Pending); n > 0 {
 		text += fmt.Sprintf(", %d waiting", n)
 	}
@@ -665,6 +751,9 @@ func (s *Store) threadListing(b *strings.Builder, all []*Thread) {
 		if th.Asks() {
 			fmt.Fprintf(b, "  %s is answered by the model: %s\n", th.Name, s.askNow(th))
 		}
+		if text := s.byRule(th); text != "" {
+			fmt.Fprintf(b, "  %s accepted by rule in the last hour: %s\n", th.Name, text)
+		}
 		if waits := th.Waits(); waits != nil && !th.Main.Stopped {
 			fmt.Fprintf(b, "  %s: %s\n    To look at it and decide: %s\n", th.Name, OneLine(waits.PausedReason, 600), waits.ToResume())
 		} else if th.State.LastEnd != "" && waits == nil {
@@ -693,12 +782,15 @@ func (s *Store) threadDetails(b *strings.Builder, sch *Schedule) {
 		f := th.State.Failures[n-1]
 		line(b, "Not sent", "the latest failure, on %s, %s: %s", s.when(f.At), Through(f.To, f.Plugin), OneLine(f.Error, 600))
 	}
-	if th.Handler != nil && th.Handler.ID != sch.ID {
+	for _, h := range th.Handlers {
+		if h.ID == sch.ID {
+			continue
+		}
 		does := "gets each event"
-		if th.Asks() {
+		if h.Role == RoleReply {
 			does = "sends the answers of the model"
 		}
-		line(b, "Handler", "%s %s; see igor -task %s", OneLine(th.Handler.Plugin, 64), does, th.Handler.ID)
+		line(b, "Handler", "%s %s; see igor -task %s", OneLine(h.Plugin, 64), does, h.ID)
 	}
 	line(b, "Log", "igor -plugin-log %s", OneLine(sch.Plugin, 64))
 }
@@ -707,8 +799,8 @@ func (s *Store) threadDetails(b *strings.Builder, sch *Schedule) {
 func (s *Store) threadNews(since Seen, in *Inbox) (out []Entry) {
 	var waiting, dropped, unsent []Entry
 	for _, th := range s.Threads() {
-		for _, sch := range []*Schedule{th.Main, th.Handler} {
-			if sch == nil || !sch.Paused || th.Main.Stopped {
+		for _, sch := range th.Records() {
+			if !sch.Paused || th.Main.Stopped {
 				continue
 			}
 			in.WaitingThreads++

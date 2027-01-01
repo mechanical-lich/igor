@@ -256,9 +256,9 @@ func printConversations(a *app.App) error {
 		fmt.Println("There are no conversations. Those with people who write to igor through a thread are listed here, and not your own chats.")
 		return nil
 	}
-	fmt.Printf("%-32s  %-16s  %5s  %s\n", "ID", "LAST USED", "TURNS", "STARTED WITH")
+	fmt.Printf("%-32s  %-16s  %-20s  %5s  %s\n", "ID", "LAST USED", "RULE", "TURNS", "STARTED WITH")
 	for _, c := range all {
-		fmt.Printf("%-32s  %-16s  %5d  %s\n", c.ID, c.Updated.Format("2006-01-02 15:04"), c.Turns, oneLine(c.Title, 80))
+		fmt.Printf("%-32s  %-16s  %-20s  %5d  %s\n", c.ID, c.Updated.Format("2006-01-02 15:04"), oneLine(c.Rule, 100), c.Turns, oneLine(c.Title, 80))
 	}
 	fmt.Println("\nRead one with: igor -conversation <ID>    or delete it with: igor -delete-conversation <ID>")
 	return nil

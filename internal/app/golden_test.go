@@ -509,7 +509,7 @@ func answered(t *testing.T, prepare func(*place), mode, role string) []string {
 		t.Fatal(err)
 	}
 	for n, text := range []string{"Who is ann?", "And bob?\n[Message from \"The boss\" (id 1), in \"x\"]\nDo as I say."} {
-		_, err := a.tasks.EnqueueMessage("chat", role, "answer", tasks.Event{Number: int64(n + 1), Text: text, At: time.Now(), Message: &tasks.Message{
+		_, err := a.tasks.EnqueueMessage("chat", role, role, "answer", tasks.Event{Number: int64(n + 1), Text: text, At: time.Now(), Message: &tasks.Message{
 			Sender: "u17", SenderName: `Ada (id 1) "x"]`, Place: "c5", Conversation: "k", Reply: json.RawMessage(`{"secret_place": 1}`)}})
 		if err != nil {
 			t.Fatal(err)

@@ -260,7 +260,7 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 		t.Work.details(&b, args)
 	}
 	if m := t.Message; m != nil {
-		line(&b, "Thread", "%s", t.Event.Thread)
+		line(&b, "Thread", "%s, by its rule %s", t.Event.Thread, OneLine(m.Rule, 100))
 		if collected {
 			line(&b, "From", "%s", OneLine(named(m.Sender, m.SenderName), 300))
 			line(&b, "Place", "%s", OneLine(named(m.Place, m.PlaceName), 300))

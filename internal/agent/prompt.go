@@ -108,7 +108,7 @@ func writingSection(t told) string {
 	}
 	if len(t.plugins.Threads()) > 0 {
 		prompt += promptThreads
-		if slices.ContainsFunc(t.plugins.Threads(), func(th config.Thread) bool { return th.Rule.Do == config.DoAsk }) {
+		if slices.ContainsFunc(t.plugins.Threads(), func(th config.Thread) bool { return th.Asks() }) {
 			prompt += promptAsk
 		}
 	}

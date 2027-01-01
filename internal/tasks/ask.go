@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -27,8 +28,11 @@ type Message struct {
 	Place        string          `json:"place"`
 	PlaceName    string          `json:"place_name,omitempty"`
 	Conversation string          `json:"conversation"`
-	Reply        json.RawMessage `json:"reply"` // which the model never gets to see
+	Reply        json.RawMessage `json:"reply,omitempty"` // which the model never gets to see
 	StartOver    bool            `json:"start_over,omitempty"`
+	// Rule is the key of the rule that it is answered by, once there is a task. Each rule
+	// has conversations of its own.
+	Rule string `json:"rule,omitempty"`
 	// Through is the plugin that answers, once there is a task.
 	Through string `json:"through,omitempty"`
 }
@@ -52,6 +56,7 @@ type Delivery struct {
 	Conversation string          `json:"conversation"`
 	Reply        json.RawMessage `json:"reply"`
 	Number       int64           `json:"number,omitempty"` // of the event, if it was accepted
+	Through      string          `json:"through"`          // the reply plugin
 	At           time.Time       `json:"at"`
 	// Sending is as in Event.
 	Sending bool `json:"sending,omitempty"`
@@ -77,7 +82,8 @@ const (
 
 // AskLimits is what TakeMessage goes by.
 type AskLimits struct {
-	Allowed             bool // the sender and the place
+	Allowed             bool   // the sender and the place, by any rule
+	Rule                string // the key of that, for what is counted by rule
 	TellRefused         bool
 	PerHour, PerSender  int
 	Waiting, MaxWaiting int // how many wait for the model
@@ -108,7 +114,7 @@ func (s *ThreadState) TakeMessage(e Event, now time.Time, l AskLimits) (v Verdic
 		return EventSeen, false
 	}
 	s.tidySenders(now)
-	who := hashID(e.Message.Sender)
+	who, here := hashID(e.Message.Sender), hashID(l.Rule+"\n"+e.Message.Sender)
 	if !l.Allowed {
 		if now.Sub(s.LastRefused) > time.Hour {
 			s.RefusedRow = 0
@@ -125,7 +131,7 @@ func (s *ThreadState) TakeMessage(e Event, now time.Time, l AskLimits) (v Verdic
 	s.Seen = s.Seen[max(0, len(s.Seen)-maxSeen):]
 	accepted, _ := s.LastHour(now)
 	over := accepted+s.hour(now).Busy >= l.PerHour
-	if sender := s.Senders[who]; over || sender != nil && len(sender.Messages) >= l.PerSender {
+	if sender := s.Senders[here]; over || sender != nil && len(sender.Messages) >= l.PerSender {
 		count.Dropped++
 		if over {
 			if now.Sub(s.LastDrop) > time.Hour {
@@ -136,13 +142,13 @@ func (s *ThreadState) TakeMessage(e Event, now time.Time, l AskLimits) (v Verdic
 		}
 		return EventOver, s.courtesy(who, now)
 	}
-	sender := s.sender(who)
+	sender := s.sender(here)
 	sender.Messages = append(sender.Messages, now.Unix())
 	if l.Waiting >= l.MaxWaiting {
 		count.Busy++ // it is answered, so it counts, or there would be no end to that
 		return EventBusy, true
 	}
-	count.Accepted++
+	count.accept(e.Rule)
 	s.Events++
 	s.LastEvent = now
 	e.Number, e.At, e.Data = s.Events, now, nil
@@ -214,6 +220,34 @@ func (s *ThreadState) hour(now time.Time) (sum EventCount) {
 	return sum
 }
 
+func (c *EventCount) accept(rule string) {
+	c.Accepted++
+	if rule != "" {
+		if c.Rules == nil {
+			c.Rules = map[string]int{}
+		}
+		c.Rules[rule]++
+	}
+}
+
+// byRule says how many events each rule accepted in the last hour, or is empty if there is
+// only one or there were none.
+func (s *Store) byRule(th *Thread) string {
+	sum := map[string]int{}
+	for _, c := range th.State.Hour {
+		if c.within(s.now()) {
+			for rule, n := range c.Rules {
+				sum[rule] += n
+			}
+		}
+	}
+	var out []string
+	for _, rule := range slices.Sorted(maps.Keys(sum)) {
+		out = append(out, fmt.Sprintf("%s %d", OneLine(rule, 100), sum[rule]))
+	}
+	return strings.Join(out, ", ")
+}
+
 // CountFailure counts a message that was accepted and not answered.
 func (s *ThreadState) CountFailure(now time.Time) { s.minute(now).Failed++ }
 
@@ -222,9 +256,9 @@ func (s *ThreadState) CountFailure(now time.Time) { s.minute(now).Failed++ }
 // -----------------------------------------------------------------------------
 
 // EnqueueMessage queues the task that answers a message.
-func (s *Store) EnqueueMessage(thread, role, through string, e Event) (*Task, error) {
+func (s *Store) EnqueueMessage(thread, rule, role, through string, e Event) (*Task, error) {
 	m := *e.Message
-	m.Through = through
+	m.Rule, m.Through = rule, through
 	work := Work{Kind: KindPrompt, Title: OneLine(thread+": message from "+m.Name(), 80), Prompt: e.Text, InRole: role}
 	if strings.TrimSpace(e.Text) == "" {
 		work.Prompt = OnlyStartsOver
@@ -266,9 +300,9 @@ func (s *Store) WaitingMessages(thread string) int {
 	return n
 }
 
-// ForgetMessages deletes the records of the tasks of a conversation, which hold what was
-// said in it. It is an error if one of them is not over.
-func (s *Store) ForgetMessages(thread, conversation string) error {
+// ForgetMessages deletes the records of the tasks of a conversation under a rule, which hold
+// what was said in it. It is an error if one of them is not over.
+func (s *Store) ForgetMessages(thread, rule, conversation string) error {
 	release, err := s.lock()
 	if err != nil {
 		return err
@@ -276,7 +310,7 @@ func (s *Store) ForgetMessages(thread, conversation string) error {
 	defer release()
 	var all []*Task
 	for _, t := range s.Tasks() {
-		if t.Message == nil || t.Event == nil || t.Event.Thread != thread || t.Message.Conversation != conversation {
+		if t.Message == nil || t.Event == nil || t.Event.Thread != thread || t.Message.Rule != rule || t.Message.Conversation != conversation {
 			continue
 		}
 		if !t.Status.Finished() || t.Notification.Pending() {
@@ -298,8 +332,10 @@ func (s *Store) ForgetMessages(thread, conversation string) error {
 // For the user
 // -----------------------------------------------------------------------------
 
-// Asks reports whether the model answers the events of the thread.
-func (th *Thread) Asks() bool { return th.Handler != nil && th.Handler.Role == RoleReply }
+// Asks reports whether the model answers events of the thread.
+func (th *Thread) Asks() bool {
+	return slices.ContainsFunc(th.Handlers, func(sch *Schedule) bool { return sch.Role == RoleReply })
+}
 
 // conversations counts the conversations of a thread. They are in the home folder, beside
 // the tasks; see config.ConversationDir.

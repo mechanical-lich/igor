@@ -60,16 +60,15 @@ func wrongKind(sch *tasks.Schedule, tool *plugin.Tool) error {
 // Taking messages
 // -----------------------------------------------------------------------------
 
-func (th *liveThread) takeMessage(e plugin.Event) (plugin.Verdict, error) {
-	s, rule, now := th.server, th.conf.Rule.Ask, th.server.store.Now()
-	event := tasks.Event{ID: e.ID, Text: e.Text}
+// takeMessage is take for an event that the model is to answer, and for one that no rule is
+// for, with nil for that. given is what the script said of who wrote it, or nil.
+func (th *liveThread) takeMessage(event tasks.Event, given *plugin.Message, rule *config.EventRule) (plugin.Verdict, error) {
+	s, now := th.server, th.server.store.Now()
 	why := "it says nothing of who wrote it"
-	if m := e.Message; m != nil {
-		event.Message = &tasks.Message{Sender: m.Sender, SenderName: m.SenderName, Place: m.Place, PlaceName: m.PlaceName,
-			Conversation: m.Conversation, Reply: m.Reply, StartOver: m.StartOver}
-		if why = m.Missing; why == "" {
+	if given != nil {
+		if why = given.Missing; why == "" {
 			why = "it has no text"
-			if e.ID == "" {
+			if event.ID == "" {
 				why = "it has no id"
 			}
 		}
@@ -77,18 +76,34 @@ func (th *liveThread) takeMessage(e plugin.Event) (plugin.Verdict, error) {
 
 	th.mu.Lock()
 	defer th.mu.Unlock()
-	// With the lock held, or one that queueMessages is moving would be counted nowhere.
-	waiting := s.store.WaitingMessages(th.conf.Name)
 	before := th.state.Clone()
-	limits := tasks.AskLimits{TellRefused: rule.TellRefused, PerHour: th.conf.MaxPerHour, PerSender: rule.MaxPerSender,
-		Waiting: waiting + len(th.state.Pending), MaxWaiting: rule.MaxWaiting}
+	limits := tasks.AskLimits{PerHour: th.conf.MaxPerHour, MaxWaiting: th.conf.MaxWaiting}
+	ask := th.refuser()
+	if rule != nil {
+		ask = rule.Ask
+		limits.Allowed, limits.Rule, limits.PerSender = true, rule.Key, ask.MaxPerSender
+		if len(th.conf.Rules) > 1 {
+			event.Rule = rule.Key
+		}
+		// With the lock held, or one that queueMessages is moving would be counted nowhere.
+		limits.Waiting = s.store.WaitingMessages(th.conf.Name)
+		for i := range th.state.Pending {
+			if of := th.ruleOf(&th.state.Pending[i]); of != nil && of.Do == config.DoAsk && !th.state.Pending[i].Notice {
+				limits.Waiting++
+			}
+		}
+	}
+	limits.TellRefused = rule == nil && ask != nil
 	from := ""
 	if m := event.Message; m != nil {
-		limits.Allowed = rule.Allows(m.Sender, m.Place)
 		from = fmt.Sprintf("a message from %s in %s", tasks.OneLine(m.Sender, 200), tasks.OneLine(m.Place, 200))
 	}
 	v, tell := th.state.TakeMessage(event, now, limits)
 	verdict, out := plugin.Verdict{}, tasks.Delivery{At: now}
+	var texts config.AskTexts
+	if ask != nil {
+		out.Through, texts = ask.Reply, ask.Texts
+	}
 	switch v {
 	case tasks.EventSeen:
 		verdict.Reason = plugin.Duplicate
@@ -96,19 +111,19 @@ func (th *liveThread) takeMessage(e plugin.Event) (plugin.Verdict, error) {
 		verdict.Reason = plugin.Incomplete
 		th.list("an event was dropped, as it is no message that can be answered: " + why)
 	case tasks.EventRefused:
-		verdict.Reason, out.Stage, out.Text = plugin.Refused, plugin.StageRefused, rule.Texts.Refused
+		verdict.Reason, out.Stage, out.Text = plugin.Refused, plugin.StageRefused, texts.Refused
 		if n := th.state.RefusedRow; n <= maxListed {
 			more := ""
 			if n == maxListed {
 				more = ". More are only counted"
 			}
-			s.sayf("thread %s: %s was refused, as its rule does not allow both%s", th.conf.Name, from, more)
+			s.sayf("thread %s: %s was refused, as no rule allows both%s", th.conf.Name, from, more)
 		}
 	case tasks.EventOver:
-		verdict.Reason, out.Stage, out.Text = plugin.OverLimit, plugin.StageBusy, rule.Texts.Limit
+		verdict.Reason, out.Stage, out.Text = plugin.OverLimit, plugin.StageBusy, texts.Limit
 		th.list(from + " was turned away: there were too many in the last hour")
 	case tasks.EventBusy:
-		verdict.Reason, out.Stage, out.Text = plugin.Busy, plugin.StageBusy, rule.Texts.Busy
+		verdict.Reason, out.Stage, out.Text = plugin.Busy, plugin.StageBusy, texts.Busy
 		s.sayf("thread %s: %s was turned away, as %d are waiting", th.conf.Name, from, limits.Waiting)
 	default:
 		verdict.Accepted, out.Stage, out.Number = true, plugin.StageAccepted, th.state.Events
@@ -130,6 +145,17 @@ func (th *liveThread) takeMessage(e plugin.Event) (plugin.Verdict, error) {
 	return verdict, nil
 }
 
+// refuser returns the rule that says that whoever no rule allows is told so, or nil. It is
+// the first that has tell_refused.
+func (th *liveThread) refuser() *config.AskRule {
+	for _, r := range th.conf.Rules {
+		if r.Do == config.DoAsk && r.Ask.TellRefused {
+			return r.Ask
+		}
+	}
+	return nil
+}
+
 // list tells of a message that was dropped, unless there were many. Call it with mu held.
 func (th *liveThread) list(what string) {
 	_, dropped := th.state.LastHour(th.server.store.Now())
@@ -148,48 +174,64 @@ func (th *liveThread) list(what string) {
 // handleMessages makes tasks of the messages that were accepted, and sends what there is to
 // send.
 func (th *liveThread) handleMessages(ctx context.Context, rec *tasks.Thread) {
-	th.queueMessages(rec)
-	// As long as the user has stopped the thread, or has to look at what sends the answers,
-	// nothing is answered. If only the plugin that reports messages waits for them, those
-	// that it had reported are.
-	th.holds = rec.Main.Stopped || rec.Handler.Paused
-	if th.sending != nil {
-		if !isClosed(th.sending) {
+	th.queueMessages()
+	// As long as the user has stopped the thread, or has to look at what sends the answers of
+	// a rule, nothing is answered by that. If only the plugin that reports messages waits for
+	// them, those that it had reported are.
+	th.stopped, th.waits = rec.Main.Stopped, map[string]bool{}
+	for _, sch := range rec.Handlers {
+		th.waits[sch.Plugin] = th.waits[sch.Plugin] || sch.Role == tasks.RoleReply && sch.Paused
+	}
+	if th.replying != nil {
+		if !isClosed(th.replying) {
 			return
 		}
-		th.sending = nil
+		th.replying = nil
 	}
-	if !th.holds {
+	if !th.stopped {
 		if d := th.nextDelivery(); d != nil {
-			th.sending = th.deliver(ctx, rec.Handler, d)
+			th.replying = th.deliver(ctx, rec, d)
 		}
 	}
 }
 
-func (th *liveThread) queueMessages(rec *tasks.Thread) {
-	s, rule := th.server, th.conf.Rule.Ask
+// queueMessages makes a task of each message, also of those behind an event that another
+// rule is still at work on.
+func (th *liveThread) queueMessages() {
+	s := th.server
 	th.mu.Lock()
 	defer th.mu.Unlock()
-	checked := th.checked
-	th.checked = true
-	if len(th.state.Pending) == 0 {
-		return
-	}
-	for len(th.state.Pending) > 0 {
-		e := th.state.Pending[0]
+	looked := th.looked
+	th.looked = true
+	var rest []tasks.Event
+	for i, e := range th.state.Pending {
+		rule := th.ruleOf(&e)
+		if e.Notice || rule == nil || rule.Do != config.DoAsk {
+			rest = append(rest, e)
+			continue
+		}
+		if e.TaskID != "" || e.Message.Conversation == "" || len(e.Message.Reply) == 0 || e.Text == "" && !e.Message.StartOver {
+			// It was for another rule when it came, and has gone part of the way there, or
+			// has not got what this one needs.
+			s.sayf("thread %s: event %d is dropped, as the rule for it is another one now", th.conf.Name, e.Number)
+			continue
+		}
 		// The server before this one may have been killed after it had queued the task and
 		// before it had written that down.
-		if checked || s.store.EventTask(th.conf.Name, e.Number) == nil {
-			t, err := s.store.EnqueueMessage(th.conf.Name, rule.InRole, rec.Handler.Plugin, e)
+		if looked || s.store.EventTask(th.conf.Name, e.Number) == nil {
+			t, err := s.store.EnqueueMessage(th.conf.Name, rule.Key, rule.Ask.InRole, rule.Ask.Reply, e)
 			if err != nil {
 				s.sayf("thread %s: message %d could not be queued: %v", th.conf.Name, e.Number, err)
+				rest = append(rest, th.state.Pending[i:]...)
 				break
 			}
 			s.sayf("thread %s: message %d is to be answered by task %s", th.conf.Name, e.Number, t.ID)
 		}
-		th.state.Pending = th.state.Pending[1:]
 	}
-	_ = th.save()
+	if len(rest) != len(th.state.Pending) {
+		th.state.Pending = rest
+		_ = th.save()
+	}
 }
 
 func (s *Server) liveThread(name string) *liveThread {
@@ -218,7 +260,7 @@ func (s *Server) nextMessages() []*tasks.Task {
 			s.giveUp(t, fmt.Errorf("not answered, as it had waited for more than %s", tasks.TimeText(tooOld)))
 			continue
 		}
-		if key := conversationOf(t); !th.holds && !there[key] {
+		if key := conversationOf(t); !th.stopped && !th.waits[t.Message.Through] && !there[key] {
 			there[key] = true
 			next = append(next, t)
 		}
@@ -235,7 +277,9 @@ func (s *Server) nextMessages() []*tasks.Task {
 	return next
 }
 
-func conversationOf(t *tasks.Task) string { return t.Event.Thread + "\n" + t.Message.Conversation }
+func conversationOf(t *tasks.Task) string {
+	return t.Event.Thread + "\n" + t.Message.Rule + "\n" + t.Message.Conversation
+}
 
 // giveUp ends a message that is still in the queue.
 func (s *Server) giveUp(t *tasks.Task, why error) {
@@ -291,10 +335,11 @@ func (s *Server) restrict(b *bench) {
 // runMessage has the model answer a message, with what was said before in its conversation.
 func (s *Server) runMessage(ctx context.Context, t *tasks.Task, b *bench) (string, error) {
 	conf, ok := s.cfg.Threads.Find(t.Event.Thread)
-	if !ok || conf.Rule.Ask == nil {
-		return "", fmt.Errorf("the thread %s does not answer messages any more", t.Event.Thread)
+	of := conf.RuleCalled(t.Message.Rule)
+	if !ok || of == nil || of.Ask == nil {
+		return "", fmt.Errorf("the thread %s has no rule any more that this message could be answered by", t.Event.Thread)
 	}
-	rule := conf.Rule.Ask
+	rule := of.Ask
 	talks, talk, err := s.conversation(t, rule, &b.cfg)
 	if err != nil {
 		return "", err
@@ -304,7 +349,7 @@ func (s *Server) runMessage(ctx context.Context, t *tasks.Task, b *bench) (strin
 	}
 
 	limit := time.Duration(rule.TimeoutSeconds) * time.Second
-	ctx, over := limited(ctx, limit, fmt.Errorf("stopped after %s without an answer, the limit set by timeout_seconds in the rule of the thread", limit))
+	ctx, over := limited(ctx, limit, fmt.Errorf("stopped after %s without an answer, the limit set by timeout_seconds in the rule", limit))
 	defer over.cancel()
 
 	limits := b.cfg.Limits
@@ -379,7 +424,7 @@ func (s *Server) conversation(t *tasks.Task, rule *config.AskRule, cfg *config.C
 		return nil, nil, nil
 	}
 	all := s.conversations(t.Event.Thread)
-	now, err := all.Current(t.Message.Conversation)
+	now, err := all.Current(t.Message.Rule, t.Message.Conversation)
 	if err != nil {
 		s.sayf("%s: what was said before in this conversation cannot be read, so it begins anew: %v", called(t), err)
 	}
@@ -390,7 +435,7 @@ func (s *Server) conversation(t *tasks.Task, rule *config.AskRule, cfg *config.C
 		return all, now, nil
 	}
 	begins := all.New(cfg.Model.Name)
-	begins.Conversation, begins.Role = t.Message.Conversation, cfg.Role
+	begins.Conversation, begins.Rule, begins.Role = t.Message.Conversation, t.Message.Rule, cfg.Role
 	if t.Message.StartOver {
 		// Kept at once. If there is no answer to this message, the next one must still not
 		// go on where the old conversation was.
@@ -420,20 +465,20 @@ func (s *Server) forgetConversations(thread string) {
 func (s *Server) recoverMessages() {
 	for _, t := range s.store.Messages() {
 		th := s.liveThread(t.Event.Thread)
-		gone := th == nil || th.conf.Rule.Do != config.DoAsk
+		gone := th == nil || th.askRule(t.Message) == nil
 		unsure := t.Notification != nil && t.Notification.State == tasks.NotifySending
 		if !gone && !unsure {
 			continue
 		}
 		_, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
 			if !t.Status.Finished() {
-				t.Status, t.Finished, t.Error = tasks.Cancelled, s.store.Now(), "its thread does not answer messages any more"
+				t.Status, t.Finished, t.Error = tasks.Cancelled, s.store.Now(), "its thread has no rule for it any more"
 				t.Notification = nil
 				return nil
 			}
 			why := errUnsure.Error()
 			if !unsure {
-				why = "its thread does not answer messages any more"
+				why = "its thread has no rule for it any more"
 			}
 			t.Notification.State, t.Notification.At, t.Notification.Error = tasks.NotifyFailed, s.store.Now(), why
 			return nil
@@ -448,11 +493,21 @@ func (s *Server) recoverMessages() {
 // Sending
 // -----------------------------------------------------------------------------
 
+// askRule returns the rule that a message is answered by, or nil if it is not there any more
+// or answers through another plugin.
+func (th *liveThread) askRule(m *tasks.Message) *config.AskRule {
+	if r := th.conf.RuleCalled(m.Rule); r != nil && r.Do == config.DoAsk && r.Ask.Reply == m.Through {
+		return r.Ask
+	}
+	return nil
+}
+
 // delivery is something to give to the reply plugin.
 type delivery struct {
 	plugin.Reply
-	what  string    // for the server's lines
-	since time.Time // when there was something to send
+	through string    // the reply plugin
+	what    string    // for the server's lines
+	since   time.Time // when there was something to send
 	// begin records that it is being sent, and end what came of it.
 	begin func() error
 	end   func(failure error)
@@ -461,10 +516,14 @@ type delivery struct {
 // nextDelivery returns what to send next, or nil: answers first, as they are what people
 // wait for.
 func (th *liveThread) nextDelivery() *delivery {
-	s, texts := th.server, th.conf.Rule.Ask.Texts
+	s := th.server
 	for _, t := range s.store.Messages() {
-		if t.Event.Thread != th.conf.Name || !t.Status.Finished() || t.Notification == nil || t.Notification.State != tasks.NotifyWaiting {
+		if t.Event.Thread != th.conf.Name || !t.Status.Finished() || t.Notification == nil || t.Notification.State != tasks.NotifyWaiting || th.waits[t.Message.Through] {
 			continue
+		}
+		rule := th.askRule(t.Message)
+		if rule == nil {
+			continue // not with what recoverMessages has done
 		}
 		// That it is accepted is nothing to say any more.
 		th.mu.Lock()
@@ -474,10 +533,10 @@ func (th *liveThread) nextDelivery() *delivery {
 		}
 		th.mu.Unlock()
 
-		d := &delivery{what: "the answer of " + called(t), since: t.Notification.Due}
+		d := &delivery{what: "the answer of " + called(t), through: t.Message.Through, since: t.Notification.Due}
 		d.Stage, d.Text, d.Conversation, d.Reply.Reply = plugin.StageAnswer, t.Result, t.Message.Conversation, t.Message.Reply
 		if t.Status != tasks.Done {
-			d.Stage, d.Text, d.what = plugin.StageFailed, texts.Failed, "that "+called(t)+" has no answer"
+			d.Stage, d.Text, d.what = plugin.StageFailed, rule.Texts.Failed, "that "+called(t)+" has no answer"
 		}
 		mark := func(state tasks.NotificationState, why string) error {
 			_, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error {
@@ -507,18 +566,20 @@ func (th *liveThread) nextDelivery() *delivery {
 
 	th.mu.Lock()
 	defer th.mu.Unlock()
-	if len(th.state.Outbox) == 0 {
+	// Where it is in there stays the same until it is sent: others are only added at the end.
+	i := slices.IndexFunc(th.state.Outbox, func(d tasks.Delivery) bool { return !th.waits[d.Through] })
+	if i < 0 {
 		return nil
 	}
-	first := th.state.Outbox[0]
-	d := &delivery{what: "that a message is " + first.Stage, since: first.At}
+	first := th.state.Outbox[i]
+	d := &delivery{what: "that a message is " + first.Stage, through: first.Through, since: first.At}
 	d.Stage, d.Text, d.Conversation, d.Reply.Reply = first.Stage, first.Text, first.Conversation, first.Reply
-	d.begin = func() error { return th.change(func(state *tasks.ThreadState) { state.Outbox[0].Sending = true }) }
+	d.begin = func() error { return th.change(func(state *tasks.ThreadState) { state.Outbox[i].Sending = true }) }
 	d.end = func(failure error) {
 		_ = th.change(func(state *tasks.ThreadState) {
-			state.Outbox = state.Outbox[1:]
+			state.Outbox = slices.Delete(slices.Clone(state.Outbox), i, i+1)
 			if failure != nil {
-				th.failedDelivery(failure)
+				th.failedDelivery(first.Through, failure)
 			}
 		})
 	}
@@ -526,23 +587,26 @@ func (th *liveThread) nextDelivery() *delivery {
 }
 
 // failedDelivery records that how far a message is could not be sent. Call it with mu held.
-func (th *liveThread) failedDelivery(why error) {
-	th.state.NotSent(tasks.SendFailure{At: th.server.store.Now(), To: th.conf.Rule.Ask.Reply, Error: clip(why.Error(), maxNoticeError)})
+func (th *liveThread) failedDelivery(through string, why error) {
+	th.state.NotSent(tasks.SendFailure{At: th.server.store.Now(), To: through, Error: clip(why.Error(), maxNoticeError)})
 }
 
 // deliver calls the reply plugin, in a goroutine. It waits for neither lane, so nothing
 // that runs there can hold up an answer. There is one at a time for each thread, so the
 // plugin need not reckon with running twice at once. What fails is not tried again.
-func (th *liveThread) deliver(ctx context.Context, handler *tasks.Schedule, d *delivery) chan struct{} {
+func (th *liveThread) deliver(ctx context.Context, rec *tasks.Thread, d *delivery) chan struct{} {
 	s, done := th.server, make(chan struct{})
 	d.Thread = th.conf.Name
+	at := slices.IndexFunc(rec.Handlers, func(sch *tasks.Schedule) bool { return sch.Role == tasks.RoleReply && sch.Plugin == d.through })
 	go func() {
 		defer close(done)
 		var b *bench
 		err := fmt.Errorf("not sent, as it had waited for more than %s", tasks.TimeText(tooOld))
-		if s.store.Now().Sub(d.since) <= tooOld {
+		if at < 0 {
+			err = fmt.Errorf("no rule of the thread answers through %s any more", d.through)
+		} else if s.store.Now().Sub(d.since) <= tooOld {
 			var wait bool
-			b, wait, err = th.openReplier(ctx, handler)
+			b, wait, err = th.openReplier(ctx, rec.Handlers[at])
 			defer b.close()
 			if wait || ctx.Err() != nil {
 				return // it stays where it is
@@ -553,7 +617,7 @@ func (th *liveThread) deliver(ctx context.Context, handler *tasks.Schedule, d *d
 		}
 		if err == nil {
 			// Like a notification, it is short and allowed to finish.
-			err = reply(context.WithoutCancel(ctx), b, handler.Plugin, d.Reply)
+			err = reply(context.WithoutCancel(ctx), b, d.through, d.Reply)
 		}
 		d.end(err)
 		if err != nil {

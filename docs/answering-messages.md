@@ -76,22 +76,64 @@ message. igor refuses it, and the line that `igor-server` prints has both ids in
 | `do` | `"ask"` |
 | `role` | The [role](roles.md) in which the model answers. Required |
 | `reply` | The [reply plugin](#the-reply-plugin). Required |
-| `allow` | `senders` and `places`, two lists of ids as the thread's plugin gives them. A message needs both its sender and its place in them. **A list that is empty or missing allows nobody.** `["*"]` allows all, and has to be written out like that |
+| `allow` | `senders` and `places`, two lists of ids as the thread's plugin gives them. Required. A message needs both its sender and its place in them. **A list that is empty or missing allows nobody.** `["*"]` allows all, and has to be written out like that |
 | `memory` | `false` to answer each message by itself. `true` by default |
 | `quiet_hours` | After so many hours without a message, a conversation [begins anew](#memory). 12 by default, 720 at most |
-| `max_per_sender` | Messages from one sender in an hour: 10 by default |
-| `max_waiting` | How many messages of this thread can wait for the model: 5 by default, 50 at most |
-| `tell_refused` | `true` to tell those who are not allowed. By default they hear nothing at all |
+| `max_per_sender` | Messages from one sender in an hour that go by this rule: 10 by default |
+| `tell_refused` | `true` to tell those whom no rule allows. By default they hear nothing at all |
 | `timeout_seconds` | How long the model may take for one answer, from when it begins: 300 by default, 3,600 at most |
 | `texts` | What igor says itself: `busy`, `limit`, `failed`, `refused` and `new`. Each has a default |
 
-`max_per_hour` of the [thread](threads.md#settings) is the limit for all senders together.
+Two limits are for the thread as a whole, and go beside `events`:
+
+| Setting | Meaning |
+|---|---|
+| `max_per_hour` | How much is accepted in an hour, from all senders and by all rules together: 60 by default |
+| `max_waiting` | How many messages can wait for the model: 5 by default, 50 at most |
 
 The model may be asked up to 10 times for one answer, each time with what its tools returned, or
 `limits.max_steps` times if that is less.
 
-When they start, igor and `igor-server` tell you if a rule allows anyone, or nobody, and if its
-role has something that is taken away here.
+When they start, igor and `igor-server` tell you if a rule allows anyone, or nobody, if it can never be
+used, and if its role has something that is taken away here.
+
+## Several roles on one connection
+
+`events` can be a [list of rules](threads.md#several-rules). Then one bot can, for example, be a support
+desk in one channel, for anyone, and a storyteller in direct messages, for you alone:
+
+```json
+{
+  "events": [
+    {
+      "do": "ask",
+      "role": "support",
+      "reply": "reply_chat",
+      "allow": {"senders": ["*"], "places": ["c-support"]}
+    },
+    {
+      "do": "ask",
+      "role": "storyteller",
+      "reply": "reply_chat",
+      "allow": {"senders": ["u-ada"], "places": ["direct"]}
+    }
+  ]
+}
+```
+
+- The **first** rule that allows both the sender and the place decides. What no rule allows is refused.
+- **Each rule has its own** role, reply plugin, memory, `max_per_sender`, time limit and texts. The same person
+  talking to two roles has two conversations, even in the same place, and neither role is told of the
+  other's.
+- **More rules are not more room.** `max_per_hour` and `max_waiting` count for all of them together.
+- A rule that runs a plugin or sends a notification can be in the list as well. Such a plugin
+  [gets](threads.md#running-a-plugin) who wrote the message and what it takes to reply.
+- Those whom no rule allows are told so if any rule has `tell_refused`. The first that has it says it, with its
+  reply plugin and its text.
+- A reply plugin that several rules name is approved once.
+
+igor knows a rule's conversations by its role. If two rules have the same role, they also go by their order, so
+if you swap those two, each goes on with the conversations of the other.
 
 ## What a message can never do
 
@@ -136,7 +178,7 @@ A message that lacks any of this is dropped, and `igor-server` prints why. `emit
 |---|---|
 | `incomplete` | Something is missing, or cannot be used |
 | `duplicate` | There was a message with this id |
-| `refused` | The sender or the place is not allowed |
+| `refused` | No rule allows both the sender and the place |
 | `limit` | There were too many in the last hour |
 | `busy` | Too many are waiting |
 
@@ -197,7 +239,7 @@ the model did. A model in a chat of yours that asks about the same task is shown
 
 ## Memory
 
-Messages with the same `conversation` are one conversation: the model is given what was said
+Messages with the same `conversation` that go by the same rule are one conversation: the model is given what was said
 before, [shortened](conversation-memory.md) like a long chat. A new one begins
 
 - after `quiet_hours` without a message,
@@ -244,7 +286,8 @@ that long.
 
 `bin/igor -tasks` and the Tasks view show for the last hour how many messages were accepted, refused,
 turned away as busy, not answered, or dropped (incomplete, or over a limit). They also show how many are
-waiting now and how many conversations are kept. Each accepted message is a task, marked `message`.
+waiting now and how many conversations are kept. If there are several rules, they show how much each
+accepted; a rule goes by the name of its role there. Each accepted message is a task, marked `message`.
 
 The inbox has messages that could not be answered, with the reason, answers that could not be
 sent, and threads that refused ten messages or more. That a message was answered is not in there.
@@ -267,8 +310,10 @@ answered.
 - **Files are shared.** What a role writes to the workspace, it can read in any other conversation.
 - **What people write is kept on your computer:** in `conversations/`, in the records in `tasks/`, and in
   the logs. They may want to know that.
-- One thread has one pair of lists. To allow anyone in a channel, but only some people in direct
-  messages, takes two threads.
+- **The first rule counts.** If an early rule allows more than you meant to, the later ones are never
+  reached. Put the narrow ones first.
+- **If you change a rule,** messages that wait at that moment are still answered only if the rule is there with the
+  same role and reply plugin. Otherwise they are dropped without a word.
 
 ## An example
 

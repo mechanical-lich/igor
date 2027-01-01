@@ -61,8 +61,9 @@ the workspace.
 | The name | Small letters, digits, `-` and `_`, 40 at most |
 | `plugin` | The plugin that reports the events. It needs no mark in its manifest |
 | `args` | Optional. The arguments for the plugin |
-| `events` | The [rule](#the-rule) |
+| `events` | The [rule](#the-rule), or a [list of them](#several-rules) |
 | `max_per_hour` | How many events are accepted in an hour: 60 by default, 3,600 at most |
+| `max_waiting` | How many [messages](answering-messages.md#the-rule) can wait for the model. 5 by default |
 | `max_restarts` | How many times in a row it is [started again](#when-it-ends-by-itself). 10 by default, 1,000 at most, and `0` for never |
 | `description` | Optional. A few words for the lists, 200 characters at most |
 
@@ -81,6 +82,33 @@ the server next starts.
 
 Events are dealt with one after the other, in the order in which they came. For messages it is
 [a little different](answering-messages.md#who-waits-for-whom).
+
+### Several rules
+
+`events` can also be a list, for a thread whose events are not all to be treated alike. Each rule then says
+with `allow` which events it is for:
+
+```json
+{
+  "events": [
+    {"do": "run", "plugin": "status", "allow": {"senders": ["u-ada"], "places": ["c-ops"]}},
+    {"do": "notify", "to": "ops"}
+  ]
+}
+```
+
+- They are tried in order, and the **first** that matches decides. An event that none matches is refused:
+  `emit` returns `refused`, and nothing comes of it.
+- `allow` has two lists, `senders` and `places`, and the event needs to have both its `sender` and its `place`
+  in them, as its [plugin](answering-messages.md#what-an-event-needs) gives them. An empty or missing list
+  matches nothing, and `["*"]` matches all. An event that does not say both matches no `allow`.
+- **Without `allow` a rule is for every event.** So only the last one can do without. A rule with
+  `"do": "ask"` always needs it, also as the only one: who may ask has to be written down.
+- A single rule can have `allow` too.
+- `max_per_hour` counts for all rules together.
+
+There can be 20 rules. If one of them has a mistake, the error names its place in the list. igor also warns you
+of a rule that is never used because those before it allow all that it does.
 
 ### Sending
 
@@ -104,6 +132,9 @@ The plugin gets the event as an argument called `event`, beside those in `args`:
   }
 }
 ```
+
+If the thread said who sent it, as for a [message](answering-messages.md#what-an-event-needs), the event also has
+`sender`, `sender_name`, `place`, `place_name`, `conversation` and `reply`.
 
 `id` is empty and `data` is `null` if the thread gave none. So a plugin might begin with
 `let event = args["event"]`, and use `event["text"]`. If it lists `event` in its manifest,
@@ -134,7 +165,8 @@ emit({"text": "Order 1004 failed", "id": "order-1004", "data": {"order": 1004}})
 | `data` | Optional. Anything else for a plugin that the rule runs, up to 32 KB as JSON |
 
 With the rule `"ask"`, a [message needs more](answering-messages.md#what-an-event-needs): who wrote it,
-where, and what it takes to answer. Other rules take no notice of that.
+where, and what it takes to answer. Other rules can do with less: `sender` and `place`, if they have
+an `allow`.
 
 It returns a map that says whether igor accepted the event:
 
@@ -144,7 +176,8 @@ It returns a map that says whether igor accepted the event:
 | `false` | `duplicate` | There was one with this id |
 | `false` | `limit` | There were too many in the last hour, or 100 are waiting. Its id does not count as used, so it can be tried again later |
 | `false` | `not a thread` | This plugin is not running as a thread |
-| `false` | `incomplete`, `refused`, `busy` | Only for [messages](answering-messages.md#what-an-event-needs) |
+| `false` | `refused` | [No rule](#several-rules) is for it |
+| `false` | `incomplete`, `busy` | Only for [messages](answering-messages.md#what-an-event-needs) |
 
 A plugin that starts again often does not know how far it had come. Give events an id, and
 it can report too much and not too little. igor remembers the last 5,000 ids of each thread,
@@ -239,7 +272,7 @@ inbox, and is sent to your default in `tasks.notify`, if you have one.
 ### Too many events
 
 Events over `max_per_hour` are dropped. You are told once, with a message where the events go
-(for a `run` rule, to your default) and in the inbox, and not again until an hour has passed
+(for a `run` rule or a list of rules, to your default) and in the inbox, and not again until an hour has passed
 in which none were dropped.
 
 ### Stopping and starting igor-server

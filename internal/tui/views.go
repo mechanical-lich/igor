@@ -379,7 +379,7 @@ func (m *model) pagerHeight() int { return max(1, m.bodyHeight()-2) }
 // cancel asks before cancelling a task or removing a schedule.
 func (m *model) cancel(id string) {
 	for _, th := range m.overview.Threads {
-		if th.Main.ID == id || th.Handler != nil && th.Handler.ID == id {
+		if slices.ContainsFunc(th.Records(), func(sch *tasks.Schedule) bool { return sch.ID == id }) {
 			m.stopThread(th.Name)
 			return
 		}

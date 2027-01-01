@@ -391,7 +391,7 @@ func (a *App) DeleteConversation(id string) (logs int, err error) {
 		return 0, err
 	}
 	thread, _, _ := strings.Cut(id, "/")
-	if err := a.tasks.ForgetMessages(thread, c.Conversation); err != nil {
+	if err := a.tasks.ForgetMessages(thread, c.Rule, c.Conversation); err != nil {
 		return 0, err
 	}
 	return of.Delete(c.ID, a.cfg.LogDir)

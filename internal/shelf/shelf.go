@@ -795,7 +795,7 @@ func (s *Shelf) usesOf(rec *Record) []string {
 		}
 	}
 	for _, th := range s.cfg.Threads {
-		if th.Rule.To != "" && s.cfg.Destinations.PluginOf(th.Rule.To) == rec.Name {
+		if slices.ContainsFunc(th.Rules, func(r config.EventRule) bool { return r.To != "" && s.cfg.Destinations.PluginOf(r.To) == rec.Name }) {
 			out = append(out, "the thread "+th.Name+" in the config sends its events through it")
 		}
 	}

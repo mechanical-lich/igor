@@ -17,7 +17,7 @@ func TestThreadsFromTheCommandLine(t *testing.T) {
 		c.write("igor.json", strings.TrimSuffix(string(raw), "}")+`, "threads": `+threads+`}`)
 	}
 	with(`{"feed": {"plugin": "greet", "events": {"do": "ask"}}}`)
-	if _, stderr, code := c.run("", "-tasks"); code != 1 || !strings.Contains(stderr, `threads: "feed": "events": "do": "ask" needs a "role"`) {
+	if _, stderr, code := c.run("", "-tasks"); code != 1 || !strings.Contains(stderr, `threads: "feed": "events": "do": "ask" needs "allow"`) {
 		t.Errorf("exit %d, %q", code, stderr)
 	}
 	with(`{"feed": {"plugin": "greet", "run": "5m", "events": {"do": "notify", "to": "post"}}}`)
@@ -82,9 +82,9 @@ func TestThreadsFromTheCommandLine(t *testing.T) {
 func TestConversationsFromTheCommandLine(t *testing.T) {
 	c := newCommand(t)
 	raw, _ := os.ReadFile(c.path("igor.json"))
-	c.write("igor.json", strings.TrimSuffix(string(raw), "}")+`, "threads": {"chat": {"plugin": "greet", "events": {"do": "ask", "role": "igor", "reply": "answer", "allow": {"senders": ["*"]}}}}}`)
+	c.write("igor.json", strings.TrimSuffix(string(raw), "}")+`, "threads": {"chat": {"plugin": "greet", "events": [{"do": "ask", "role": "igor", "reply": "answer", "allow": {"senders": ["*"], "places": ["a"]}}, {"do": "notify", "to": "x", "allow": {"senders": ["*"]}}, {"do": "notify", "to": "x", "allow": {"senders": ["ann"], "places": ["a"]}}]}}}`)
 	_, stderr, _ := c.run("", "-p", "x")
-	for _, want := range []string{"in the role igor, but without cancel_task", "write_plugins: no message from outside may use those", "use every plugin there is", "answers nobody yet", "answers ANYONE who writes, nowhere", "there is none named answer yet"} {
+	for _, want := range []string{"in the role igor, but without cancel_task", "write_plugins: no message from outside may use those", "use every plugin there is", "rule 2 of the thread chat allows nobody yet", "rule 3 of the thread chat is never used", "rule 1 of the thread chat answers ANYONE who writes, in the place a", "there is none named answer yet"} {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("no warning with %q:\n%s", want, stderr)
 		}

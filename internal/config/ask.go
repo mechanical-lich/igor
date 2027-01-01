@@ -1,6 +1,8 @@
 package config
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,16 +22,13 @@ type AskRule struct {
 	InRole string
 	// Reply is the plugin that sends the answers, and says how far a message is.
 	Reply string
-	// Senders and Places are who may ask and from where, as the thread's plugin names
-	// them. Empty means nobody and nowhere, and Everything alone means all.
-	Senders, Places []string
 	// Memory is whether a message is answered with what was said before in its
 	// conversation. After QuietHours without a message a new one begins.
 	Memory     bool
 	QuietHours int
-	// MaxPerSender is how many messages one sender may send in any hour, and MaxWaiting how
-	// many of the thread may wait for the model.
-	MaxPerSender, MaxWaiting int
+	// MaxPerSender is how many messages that go by this rule one sender may send in any
+	// hour. What counts for all rules together is in Thread.
+	MaxPerSender int
 	// TellRefused is whether those who may not ask are told so.
 	TellRefused bool
 	// TimeoutSeconds is how long the model may take for one answer, once it has begun.
@@ -47,11 +46,10 @@ type AskTexts struct {
 }
 
 const (
-	maxAllowed        = 1000
-	maxAllowedText    = 200 // the same as for what the plugin gives
 	maxAskText        = 1000
 	maxQuietHours     = 30 * 24
 	maxAskWaiting     = 50
+	defaultAskWaiting = 5
 	maxAskTimeout     = 60 * 60
 	defaultQuietHours = 12
 )
@@ -74,30 +72,26 @@ const askExample = `{"do": "ask", "role": "support", "reply": "chat_reply", "all
 
 func readAskRule(data []byte) (*AskRule, error) {
 	given := struct {
-		Do    EventAction `json:"do"`
-		Role  string      `json:"role"`
-		Reply string      `json:"reply"`
-		Allow struct {
-			Senders []string `json:"senders"`
-			Places  []string `json:"places"`
-		} `json:"allow"`
-		Memory         bool     `json:"memory"`
-		QuietHours     int      `json:"quiet_hours"`
-		MaxPerSender   int      `json:"max_per_sender"`
-		MaxWaiting     int      `json:"max_waiting"`
-		TellRefused    bool     `json:"tell_refused"`
-		TimeoutSeconds int      `json:"timeout_seconds"`
-		Texts          AskTexts `json:"texts"`
-	}{Memory: true, QuietHours: defaultQuietHours, MaxPerSender: 10, MaxWaiting: 5, TimeoutSeconds: 300, Texts: defaultAskTexts()}
+		Do             EventAction     `json:"do"`
+		Role           string          `json:"role"`
+		Reply          string          `json:"reply"`
+		Allow          json.RawMessage `json:"allow"` // which readRule has read
+		Memory         bool            `json:"memory"`
+		QuietHours     int             `json:"quiet_hours"`
+		MaxPerSender   int             `json:"max_per_sender"`
+		TellRefused    bool            `json:"tell_refused"`
+		TimeoutSeconds int             `json:"timeout_seconds"`
+		Texts          AskTexts        `json:"texts"`
+	}{Memory: true, QuietHours: defaultQuietHours, MaxPerSender: 10, TimeoutSeconds: 300, Texts: defaultAskTexts()}
 	if err := readStrictly(data, &given); err != nil {
-		if strings.Contains(err.Error(), ".allow") {
-			return nil, fmt.Errorf(`%w. "senders" and "places" are lists of texts, each in quotes, such as {"senders": ["1234"], "places": ["5678"]}`, err)
+		if strings.Contains(err.Error(), `"max_waiting"`) {
+			return nil, errors.New(`"max_waiting" counts for the thread as a whole, so it goes beside "events" and not in it`)
 		}
 		return nil, fmt.Errorf("%w. It has to be an object such as %s", err, askExample)
 	}
 	return &AskRule{
-		InRole: given.Role, Reply: given.Reply, Senders: given.Allow.Senders, Places: given.Allow.Places,
-		Memory: given.Memory, QuietHours: given.QuietHours, MaxPerSender: given.MaxPerSender, MaxWaiting: given.MaxWaiting,
+		InRole: given.Role, Reply: given.Reply,
+		Memory: given.Memory, QuietHours: given.QuietHours, MaxPerSender: given.MaxPerSender,
 		TellRefused: given.TellRefused, TimeoutSeconds: given.TimeoutSeconds, Texts: given.Texts,
 	}, nil
 }
@@ -115,31 +109,12 @@ func (c *Config) checkAsk(s Thread, a *AskRule) error {
 	if a.Reply == s.Plugin {
 		return fmt.Errorf(`"reply" is %q, which is the plugin of the thread itself. The answers need one of their own`, a.Reply)
 	}
-	for _, l := range []struct {
-		name string
-		list []string
-	}{{"senders", a.Senders}, {"places", a.Places}} {
-		if len(l.list) > maxAllowed {
-			return fmt.Errorf("%q has more than %d entries", l.name, maxAllowed)
-		}
-		for _, one := range l.list {
-			switch {
-			case one == Everything && len(l.list) > 1:
-				return fmt.Errorf("%q in %q already stands for all of them, so it has to be alone", Everything, l.name)
-			case strings.TrimSpace(one) != one || one == "":
-				return fmt.Errorf("%q has %q in it, which is empty or has spaces around it", l.name, one)
-			case utf8.RuneCountInString(one) > maxAllowedText:
-				return fmt.Errorf("%q has an entry that is longer than %d characters", l.name, maxAllowedText)
-			}
-		}
-	}
 	for _, n := range []struct {
 		name             string
 		value, min, most int
 	}{
 		{"quiet_hours", a.QuietHours, 1, maxQuietHours},
 		{"max_per_sender", a.MaxPerSender, 1, maxEventsPerHour},
-		{"max_waiting", a.MaxWaiting, 1, maxAskWaiting},
 		{"timeout_seconds", a.TimeoutSeconds, 10, maxAskTimeout},
 	} {
 		if n.value < n.min || n.value > n.most {
@@ -155,28 +130,6 @@ func (c *Config) checkAsk(s Thread, a *AskRule) error {
 		}
 	}
 	return nil
-}
-
-// Allows reports whether a sender may ask from a place.
-func (a *AskRule) Allows(sender, place string) bool {
-	return lists(a.Senders, sender) && lists(a.Places, place)
-}
-
-// Who says in words who may ask, and from where.
-func (a *AskRule) Who() string {
-	list := func(all []string, none, any, one, more string) string {
-		switch {
-		case len(all) == 0:
-			return none
-		case all[0] == Everything:
-			return any
-		case len(all) == 1:
-			return one + all[0]
-		}
-		return more + strings.Join(all, ", ")
-	}
-	return list(a.Senders, "nobody", "ANYONE", "the sender ", "the senders ") + ", " +
-		list(a.Places, "nowhere", "in ANY place", "in the place ", "in the places ")
 }
 
 // withheld are the tools that no task has which a message from outside has started. They

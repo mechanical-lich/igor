@@ -38,7 +38,7 @@ Deliberately left for later:
   - What a message may do (decided 2026-12-31, and since roles were built): the `ask` rule names a role, which says how to behave, which tools and plugins may be used and which model answers. It cannot create schedules or background tasks, save notes or install anything, whatever the role has. A plugin that uses a secret has to be approved beforehand
   - The `ask` action, decided on 2026-12-31 and built since (see [Answering messages](docs/answering-messages.md)). Found while building it, and still open:
     - Trying it with a real model and a real service: whether a small model keeps to its role with text that tells it otherwise, and how long answers take on a local server
-    - One rule has one pair of lists, senders and places, and both have to fit. Mentions in a channel from anyone together with direct messages from a few people take two threads, and so two connections. Places could have senders of their own
+    - A thread can have a list of rules, the first that matches decides, so one connection can serve several roles. A rule is known by its role, and by its order among those with the same role. A name of its own would let such rules be moved without mixing up their conversations
     - The user's notes are not given to the model for messages, as its answers go to others. Notes for one role would let some be
     - A single request to the model has no time limit. One that hangs in a background prompt holds up messages until that prompt's own limit
     - The conversations are not on the screen. They are listed with `-conversations`

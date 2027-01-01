@@ -35,7 +35,7 @@ description: Every flag of igor and igor-server.
 | `bin/igor -chats` | List saved chats with their ids. |
 | `bin/igor -chat <id>` | Continue a specific saved chat. |
 | `bin/igor -delete-chat <id>` | Delete a saved chat and its session logs, without asking first. |
-| `bin/igor -conversations` | List the conversations with people who [write to igor](answering-messages.md) through a thread. They are not among the saved chats. |
+| `bin/igor -conversations` | List the conversations with people who [write to igor](answering-messages.md) through a thread, with the rule that each goes by. They are not among the saved chats. |
 | `bin/igor -conversation <id>` | Show what was said in one. |
 | `bin/igor -delete-conversation <id>` | Delete one with its session logs and the records of its tasks, without asking first. |
 | `bin/igor -tasks` | List schedules, [threads](threads.md) and recent background tasks. |
