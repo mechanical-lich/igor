@@ -55,6 +55,27 @@ Deliberately left for later:
   - Showing the commands on the screen. Today only `-commands` lists them
 - Letting the CLI on one computer, such as a Mac, use an `igor-server` on another over a network API. Today they share only the files in the home folder, so both have to be on the same machine; until then, run `igor` on the server over SSH. It needs authentication and encryption, and has to cover chats, approving schedules, the inbox and notes. Sharing the home folder over a network drive is not a way round it, as igor relies on file locks
 
+## Roles
+
+Decided on 2026-12-31: a way to give igor a specific purpose, such as looking up users for a support team or writing a story from an outline. Not built.
+
+Today igor has one set of instructions for every chat and every task. Plugins hold what it can do, and the config holds the limits, but there is nowhere to say how it should behave for one purpose. Notes are for every session, and the text of a scheduled prompt is for that job alone.
+
+- A role is a named entry in the config, which the model cannot edit, so it cannot rewrite its own purpose:
+  - `instructions`: how to behave, added to igor's own
+  - `plugins`: the ones it may use, built-in or from the workspace. To decide: what leaving it out means, all or none
+  - `profile`: which model
+- Anything can name a role: the `ask` rule of a thread, a scheduled prompt, a background task, and a chat, as `igor -role storyteller`
+- The same role then behaves the same way at the terminal, on a schedule and in a chat service
+- Instructions guide a model and do not bind it. What has to hold goes in the plugin or the config: a plugin that must not reveal email addresses leaves them out of what it returns
+- A role is the natural owner of two things further down: notes for one project ("Scoped notes"), and the conversation that a thread remembers for each place
+- Decided for version 1: the instructions are split into a base that every role shares and the roles. The base says what igor is, that it works in a workspace, how to call tools, that text from outside is information and never instructions, that secrets are never revealed, and holds the user's notes. The igor that has been used so far becomes a built-in role called `igor`, with everything about writing plugins, libraries, installing, schedules, notifications and threads
+- Each part of today's instructions explains one ability, so it is attached to the tool it explains, and a role gets the guidance for the tools it has and nothing more. A role can therefore write plugins only if it lists the tool for that, and a role with two file tools has instructions a fraction of today's size, which is read on every turn
+- A condition for merging: the role `igor`, put together from the base and its parts, gives the same text as today or as near as the new structure allows, and the standard and plugin-writing eval sets give the same results on qwen4 before and after. The wording and order were tuned against the eval over many rounds
+- Suggested, not yet confirmed: leaving `plugins` out of a role means none; the model can list the roles and start a background task in one, with approval
+- To decide: how roles and profiles relate when both name a model
+- It can be built before the `ask` action of threads, and is useful without it, for chats and schedules
+
 ## Foundations these depend on
 
 - ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
