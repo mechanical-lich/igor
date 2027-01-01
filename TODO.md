@@ -110,6 +110,12 @@ Still open:
 - ~~Conversation memory limits~~ done: old tool output is cut, then old turns are folded into a summary note. Possible follow-up: have the model write the summary of removed turns.
 - ~~Persistence~~ done: chats are saved after every turn and resumed with `-resume` or `-chat <id>`; notes are saved only when the user asks, through the remember and forget tools. Everything lives in one home folder.
 - ~~Secrets: let a plugin use an API key or bot token without it being readable from the workspace~~ done: `secrets.json` in the home folder, `secret("name")` in plugins, approval of each plugin version that uses one, a list of hosts for each secret, and blanking. See [Secrets](docs/secrets.md)
+- Keeping secrets more safely (wanted on 2026-12-31, not started). Checked then: no secret, token or personal id is in the history of this repository or of the bookshelf
+  - Setting and removing from the command line: `igor -secret-set <name>` asks for the value with typing hidden, so it is never on the screen, in the shell's history or in a command's arguments, and for the hosts; it writes the file readable by the user alone. `-secret-remove`, and `-secrets` to list names, where each comes from and its hosts, never a value. From a terminal only; the model has no tool for it
+  - More places a value can come from, beside `value` and `env`: a file holding one value, as systemd credentials and Docker secrets give, and the keychain of the system. With the keychain the secrets file holds only names and hosts, which is encryption at rest on a Mac with no passphrase to look after
+  - A secrets file that other users can read should stop igor starting, with the command that puts it right. Today it is a warning
+  - Encrypting the file itself comes last, and only if wanted for a machine with no keychain. It guards against backups, synced folders, a copied disk and other users, not against anything running as the user, and it moves the problem to the key: a passphrase typed at start cannot start `igor-server` unattended, and a key in a file is hardly better than a file with tight permissions
+  - To know first: whether `igor-server` is to run on a headless Linux machine
 
 ## Open design questions
 
