@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/mechanical-lich/igor/internal/config"
@@ -100,7 +101,13 @@ const notifierIs = `has "notifier": true in its manifest and no params, gets arg
 // sentence, on how to write one, and nothing for a model that cannot. It is made
 // when a chat starts, like the list of secrets. Of a plugin written later the model
 // is told in the result of writing it.
-func notifyPrompt(plugins *plugin.Registry, limits config.Tasks, write bool) string {
+//
+// It is about the tools that have work done later, so a role without any gets nothing.
+func notifyPrompt(t told, limits config.Tasks) string {
+	if !t.has(startingTools...) {
+		return ""
+	}
+	plugins, write := t.plugins, t.write
 	destinations, is := plugins.Destinations(), notifierIs
 	if len(destinations) > 0 {
 		is += notifierDestinations
@@ -111,12 +118,16 @@ func notifyPrompt(plugins *plugin.Registry, limits config.Tasks, write bool) str
 	}
 	if len(names) == 0 {
 		if !write {
-			return ""
+			if t.role.EveryPlugin() {
+				return ""
+			}
+			// It does not have the plugin that serves them.
+			return strings.TrimSpace(destinationList(destinations))
 		}
 		return "To have what scheduled or background work produces sent to a service such as Discord or Slack, write a notification plugin, which " + is +
 			"; test it with run_plugin and a text, then give its name as notify when you schedule or queue the work." + destinationList(destinations)
 	}
-	text := "igor-server can send what scheduled and background work produces, and its failures, through a notification plugin: give its name as notify to schedule_plugin, schedule_prompt or start_background_task. The work itself then sends nothing. There are: " + strings.Join(names, ", ") + "."
+	text := "igor-server can send what scheduled and background work produces, and its failures, through a notification plugin: give its name as notify to " + t.starters() + ". The work itself then sends nothing. There are: " + strings.Join(names, ", ") + "."
 	text += destinationList(destinations)
 	if to := limits.NotifyThrough(""); to != "" {
 		text += " Without notify, " + to + " is used."
@@ -147,11 +158,16 @@ func destinationList(all config.Destinations) string {
 }
 
 // notifyNews is what the result of writing a notification plugin says about it.
-func notifyNews(t *plugin.Tool) string {
-	if !t.Notifier {
+func notifyNews(t *plugin.Tool, to told) string {
+	if !t.Notifier || !to.has(startingTools...) {
 		return ""
 	}
-	return ". It is a notification plugin: to have work send its results through it, give its name as notify to schedule_plugin, schedule_prompt or start_background_task"
+	return ". It is a notification plugin: to have work send its results through it, give its name as notify to " + to.starters()
+}
+
+// starters names the tools that have work done later, as in "a or b".
+func (t told) starters() string {
+	return oneOf(slices.DeleteFunc(slices.Clone(startingTools), func(name string) bool { return !t.has(name) }))
 }
 
 // withNotify adds a parameter for the destination or notification plugin to a tool, if
@@ -227,7 +243,11 @@ func chooseNotify(ctx context.Context, plugins *plugin.Registry, limits config.T
 	if name == "" {
 		return given, sendTo{}, nil
 	}
-	if to.plugin, to.destination, err = plugins.SendTo(name); err != nil {
+	find := plugins.SendTo
+	if given == "" { // it is the user who chose it
+		find = plugins.SendToDefault
+	}
+	if to.plugin, to.destination, err = find(name); err != nil {
 		if given == "" {
 			return "", sendTo{}, fmt.Errorf(`the user's config has "notify": %q for all such work, but %w. Tell the user, or give "none" as notify to send nothing`, name, err)
 		}

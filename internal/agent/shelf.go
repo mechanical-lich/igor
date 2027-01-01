@@ -45,7 +45,7 @@ func AskToInstall(ask func(ctx context.Context, q Question) (Answer, error)) she
 // that may not write plugins, as this is another way to get one. That is settled when
 // the chat is opened, since both the text and the tools are at the start of the prompt.
 func (a *Agent) UseShelf(s *shelf.Shelf, opts TaskOptions) {
-	if a.noWriting || !s.Usable() {
+	if a.noWriting || !a.role.Has(SearchPluginsTool) || !s.Usable() {
 		return
 	}
 	a.AddToSystemPrompt(shelfPrompt)

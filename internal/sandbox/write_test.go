@@ -250,7 +250,7 @@ func TestAProtectedFolderCanOnlyBeRead(t *testing.T) {
 	defer sb.Close()
 	f := funcs{}
 	sb.registerFiles(f)
-	sb.Protect("plugins")
+	sb.Protect("plugins", "with this model")
 	refused := func(fn string, args ...any) {
 		t.Helper()
 		if _, err := f[fn](args...); err == nil || !strings.Contains(err.Error(), "nothing in plugins may be changed") {

@@ -14,10 +14,12 @@ import (
 // words. summarize.go has the request that does so.
 
 // withSummaryProfile is withProfile for the summary of a plugin. The profiles
-// are not described again: schedule_prompt does that, and is always there too.
+// are not described again if schedule_prompt is there, which does that.
 func (t *taskTools) withSummaryProfile(params map[string]any) map[string]any {
 	params = t.withProfile(params)
-	if p, ok := params["properties"].(map[string]any)["profile"].(map[string]any); ok {
+	if p, ok := params["properties"].(map[string]any)["profile"].(map[string]any); ok && !t.told.has("schedule_prompt") {
+		p["description"] = "Only with summarize. " + p["description"].(string)
+	} else if ok {
 		p["description"] = "Only with summarize: which model words the summary, chosen as for schedule_prompt. Leave it out to use this chat's own, " + t.Profile.Profile
 	}
 	return params

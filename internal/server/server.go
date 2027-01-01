@@ -747,8 +747,22 @@ func (b *bench) close() {
 func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	defer caught(&err)
 	b = &bench{cfg: s.cfg}
+	chosen := t.Profile
+	if t.Kind == tasks.KindPrompt {
+		role, err := s.cfg.FindRole(t.InRole)
+		if err != nil {
+			return b, fmt.Errorf("not run: %w.%s", err, restartHint)
+		}
+		if chosen == nil && role.Profile != "" {
+			// Nobody chose one for it, such as when it was started by code or written by
+			// hand.
+			if cfg, err := s.cfg.UseProfile(role.Profile); err == nil {
+				chosen = cfg.Target()
+			}
+		}
+	}
 	if t.UsesModel() {
-		cfg, profile := s.lookUpProfile(t.Profile)
+		cfg, profile := s.lookUpProfile(chosen)
 		b.profile = profile
 		if laneOf(t) == tasks.KindPrompt { // a plugin runs as any other does
 			b.cfg = cfg
@@ -760,13 +774,18 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	if t.AtSummary() {
 		return b, nil // it gets no tools
 	}
+	if t.Kind == tasks.KindPrompt {
+		if b.cfg, err = b.cfg.UseRole(t.InRole); err != nil {
+			return b, err
+		}
+	}
 	if b.sandbox, err = sandbox.New(b.cfg); err != nil {
 		return b, err
 	}
 	if t.Kind == tasks.KindPrompt {
 		b.sandbox.OnChange(func(path string) { s.writing(t.ID, path) })
 		if !b.cfg.WritePlugins {
-			b.sandbox.Protect(plugin.Dir)
+			b.sandbox.Protect(plugin.Dir, b.cfg.WhyNoWriting())
 		}
 	}
 	if b.plugins, err = plugin.Open(b.sandbox, b.cfg); err != nil {
@@ -1128,7 +1147,8 @@ const inboxPrompt = `The user's inbox shows the beginning of your final answer, 
 
 // runPrompt gives the prompt to the model in a fresh conversation, set up as
 // cmd/igor does for a chat but without the tools that manage tasks, so a
-// background task cannot create more of them.
+// background task cannot create more of them, whatever its role has. The role is in the
+// plugins, which prepare has opened for it.
 func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string, error) {
 	ctx, over := s.limitTime(ctx)
 	defer over.cancel()
@@ -1192,7 +1212,7 @@ func (s *Server) openLog(t *tasks.Task, b *bench) (*sessionlog.Log, error) {
 	}
 	log.Record("session", map[string]any{
 		"model": b.cfg.Model.Name, "base_url": b.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
-		"plugin_mode": b.cfg.PluginMode, "profile": b.cfg.Profile,
+		"plugin_mode": b.cfg.PluginMode, "profile": b.cfg.Profile, "role": b.cfg.Role,
 	})
 	// Saved now rather than at the end, so a task can be followed while it runs.
 	if _, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error { t.Log = log.Path(); return nil }); err != nil {

@@ -272,8 +272,9 @@ func (s *Sandbox) resolve(clean string) (string, error) {
 }
 
 // Protect keeps scripts from changing anything in a folder, or the folder
-// itself. They can still read it. WriteFile is igor's own and is not affected.
-func (s *Sandbox) Protect(folder string) { s.protected = folder }
+// itself. They can still read it. WriteFile is igor's own and is not affected. why ends
+// the sentence that tells a script or model so, such as "with this model".
+func (s *Sandbox) Protect(folder, why string) { s.protected, s.protectedWhy = folder, why }
 
 // mayChange returns an error if a cleaned path is in the protected folder, under
 // whatever name. In doubt it is: names that differ only in case are one folder
@@ -293,7 +294,7 @@ func (s *Sandbox) mayChange(op, p, clean string) error {
 		}
 		for _, folder := range folders {
 			if n := len(folder); strings.EqualFold(found, folder) || len(found) > n && found[n] == '/' && strings.EqualFold(found[:n], folder) {
-				return fmt.Errorf("%s %q: nothing in %s may be changed with this model. Use the plugins there are, or tell the user what is missing", op, p, s.protected)
+				return fmt.Errorf("%s %q: nothing in %s may be changed %s. Use the plugins there are, or tell the user what is missing", op, p, s.protected, s.protectedWhy)
 			}
 		}
 	}

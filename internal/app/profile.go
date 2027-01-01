@@ -169,37 +169,47 @@ func (s *Session) SetProfile(ctx context.Context, name string) (string, error) {
 		return "", err
 	}
 	defer s.end()
-	cfg, err := s.app.cfg.UseProfile(name)
+	now := s.Config()
+	cfg, err := now.UseProfile(name) // in the same role
 	if err != nil {
 		return "", err
 	}
-	if cfg.Profile == s.Config().Profile {
+	if cfg.Profile == now.Profile {
 		return "This chat is on that profile already.", nil
 	}
-	if err := s.clear(ctx, cfg); err != nil {
+	if err := s.carryOn(ctx, cfg); err != nil {
 		return "", fmt.Errorf("the profile was not changed: %w", err)
+	}
+	s.picked = true
+	said := "Now using " + cfg.Using() + "."
+	if s.spoken() {
+		said += " It reads the whole conversation again first, so the next answer may take longer to start."
+	}
+	return said, nil
+}
+
+// carryOn has the chat go on with the settings of cfg.
+func (s *Session) carryOn(ctx context.Context, cfg config.Config) error {
+	if err := s.clear(ctx, cfg); err != nil {
+		return err
 	}
 	messages := s.agent.Messages()
 	old := s.bench
 	if err := s.equip(cfg); err != nil {
-		return "", err
+		return err
 	}
 	old.sandbox.Close()
 	s.agent.Restore(messages)
 	s.context.Store(int64(s.agent.ContextUse()))
 	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.note = ""
 	if s.log != nil {
 		s.agent.SetRecorder(s.log)
-		s.log.Record("profile", map[string]any{"profile": cfg.Profile, "model": cfg.Model.Name, "base_url": cfg.Model.Server(), "plugin_mode": cfg.PluginMode})
+		s.log.Record("profile", map[string]any{"profile": cfg.Profile, "model": cfg.Model.Name, "base_url": cfg.Model.Server(), "plugin_mode": cfg.PluginMode, "role": cfg.Role})
 	}
 	s.unsaved = s.unsaved || len(messages) > 1
-	s.mu.Unlock()
-	said := "Now using " + cfg.Using() + "."
-	if len(messages) > 1 {
-		said += " It reads the whole conversation again first, so the next answer may take longer to start."
-	}
-	return said, nil
+	return nil
 }
 
 // clear makes sure that the conversation may be sent to the server that cfg

@@ -80,6 +80,12 @@ func run() error {
 			say("warning: " + tasks.OneLine(warning, 1000))
 		}
 	}
+	if len(cfg.Roles) > 0 {
+		say("roles: " + strings.Join(cfg.RoleNames(), ", ") + ". Restart igor-server when you change them in the config")
+		for _, warning := range agent.RoleWarnings(cfg) {
+			say("warning: " + tasks.OneLine(warning, 1000))
+		}
+	}
 	if len(cfg.Threads) > 0 {
 		say("threads in the config: " + strings.Join(cfg.Threads.Names(), ", ") + ". Restart igor-server when you change them")
 		for _, warning := range agent.ThreadWarnings(cfg, store) {

@@ -86,6 +86,10 @@ type App struct {
 	// asked is set if the profile in use was asked for by name, which goes
 	// before the one a saved chat remembers.
 	asked bool
+	// role is the one for new chats, or empty for the default. If roleAsked is set,
+	// saved chats carry on in it as well.
+	role      string
+	roleAsked bool
 	// home is the address of the model server that the config itself names.
 	home    string
 	secrets *secrets.Store
@@ -99,6 +103,9 @@ type App struct {
 func (a *App) Warnings() []string {
 	out := append(a.secrets.Warnings(), a.cfg.CommandWarnings()...)
 	for _, warning := range append(agent.DestinationWarnings(a.cfg, a.tasks), agent.ThreadWarnings(a.cfg, a.tasks)...) {
+		out = append(out, tasks.OneLine(warning, 1000))
+	}
+	for _, warning := range agent.RoleWarnings(a.cfg) {
 		out = append(out, tasks.OneLine(warning, 1000))
 	}
 	return out
@@ -206,7 +213,7 @@ func (a *App) openWorkbench(cfg config.Config) (*workbench, error) {
 		return nil, err
 	}
 	if !cfg.WritePlugins {
-		w.sandbox.Protect(plugin.Dir)
+		w.sandbox.Protect(plugin.Dir, cfg.WhyNoWriting())
 	}
 	w.plugins.Reload()
 	return w, nil
@@ -237,9 +244,17 @@ type Tools struct {
 	Warnings map[string][]string // by plugin file name
 }
 
-// Tools loads the plugins and reports on them.
+// Tools loads the plugins and reports on them. If a role was asked for, it is about the
+// tools of that.
 func (a *App) Tools() (*Tools, error) {
-	w, err := a.openWorkbench(a.cfg)
+	cfg := a.cfg
+	if a.roleAsked {
+		var err error
+		if cfg, err = a.cfg.UseRole(a.role); err != nil {
+			return nil, err
+		}
+	}
+	w, err := a.openWorkbench(cfg)
 	if err != nil {
 		return nil, err
 	}
@@ -265,9 +280,15 @@ func (a *App) taskOptions(cfg config.Config) agent.TaskOptions {
 			profiles = append(profiles, agent.ProfileInfo{Name: name, Description: p.Description(), WritesPlugins: p.WritePlugins})
 		}
 	}
+	var roles []config.Role
+	for _, name := range a.cfg.RoleNames() {
+		if r, err := a.cfg.FindRole(name); err == nil {
+			roles = append(roles, r)
+		}
+	}
 	return agent.TaskOptions{
-		Profiles: profiles,
-		Profile:  cfg.Target(), Target: a.target, MayMove: a.cfg.MayMove,
+		Profiles: profiles, Roles: roles,
+		Profile: cfg.Target(), Target: a.target, MayMove: a.cfg.MayMove,
 		Store: a.tasks, Limits: a.cfg.Tasks, ServerRunning: a.ServerRunning, Seen: a.seen,
 		Confirm: func(ctx context.Context, question string) (bool, error) {
 			if a.approver == nil {

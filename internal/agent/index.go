@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -97,20 +98,23 @@ func (a *Agent) SetPluginMode(mode string) {
 
 // SetWritePlugins says whether the model may write plugins, which an agent
 // starts with. If not, its instructions leave out how to, which is most of them.
-// This is only about what it is told: the sandbox is what stops it. Call it
-// before SetPluginMode and UseTasks.
+// This is only about what it is told: the sandbox is what stops it. A role that may not
+// write any stays that way. Call it before SetPluginMode and UseTasks.
 func (a *Agent) SetWritePlugins(may bool) {
-	a.noWriting = !may
+	a.noWriting = !may || !a.role.WritePlugins
 	a.setBase()
 	a.messages = a.withInstructions(a.index)
 	a.toolChars = 0
 }
 
+// told is what the instructions depend on, as it is now.
+func (a *Agent) told() told { return told{a.plugins, a.role, a.index.on, !a.noWriting} }
+
 // setBase makes the part of the instructions that does not change during a chat. The
 // secrets are kept with it, so that the section about them can be worded for the
 // libraries there are without also bringing in new secrets.
 func (a *Agent) setBase() {
-	a.base = systemPrompt(a.plugins, a.index.on, !a.noWriting)
+	a.base = systemPrompt(a.told())
 	a.secrets = a.plugins.Sandbox().Secrets().List()
 	a.secretsText = secretsSection(a.secrets, nil)
 }
@@ -499,6 +503,9 @@ func distance(a, b string) int {
 // that for another question.
 func (a *Agent) afterPluginCall(name, args string, err error) (note string, _ error) {
 	if !a.index.on {
+		return "", err
+	}
+	if errors.Is(err, plugin.ErrNotInRole) {
 		return "", err
 	}
 	t, ok := a.plugins.Lookup(name)

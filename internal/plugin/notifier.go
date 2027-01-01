@@ -225,11 +225,21 @@ func (r *Registry) SendTo(name string) (*Tool, *config.Destination, error) {
 		tool, err := r.Notifier(name)
 		return tool, nil, err
 	}
-	tool, ok := r.Lookup(d.Plugin)
-	if !ok || !tool.Notifier {
+	tool := r.find(d.Plugin) // in any role: the user has said that things may go there
+	if tool == nil || !tool.Notifier {
 		return nil, nil, fmt.Errorf("the destination %s cannot be used: %s", d.Name, r.noNotifier(d.Plugin, "notification plugin"))
 	}
 	return tool, &d, nil
+}
+
+// SendToDefault is SendTo for what the config names, which a role need not have.
+func (r *Registry) SendToDefault(name string) (*Tool, *config.Destination, error) {
+	if _, ok := r.destinations.Find(name); !ok {
+		if tool := r.find(name); tool != nil && tool.Notifier {
+			return tool, nil, nil
+		}
+	}
+	return r.SendTo(name)
 }
 
 // Notifiers returns the notification plugins that are loaded, sorted by name.

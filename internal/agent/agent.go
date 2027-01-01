@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -68,6 +70,8 @@ type Agent struct {
 	secretsText string
 	// noWriting is set if the model may not write plugins.
 	noWriting bool
+	// role is what the registry was opened for.
+	role config.Role
 
 	// turnTools is the tool list sent to the model for the whole of the
 	// current turn. See Send for why it is not refreshed between steps.
@@ -96,7 +100,13 @@ type nativeTool struct {
 // AddTool gives the model a tool implemented by the host. Unlike a plugin it
 // is not confined to the workspace, so it should do one narrow thing. A
 // workspace plugin cannot take the same name.
+//
+// If it is not for the role, the model does not get it.
 func (a *Agent) AddTool(name, description string, parameters map[string]any, run ToolFunc) {
+	a.plugins.Reserve(name)
+	if !a.role.Has(name) {
+		return
+	}
 	if a.native == nil {
 		a.native = map[string]nativeTool{}
 	}
@@ -107,7 +117,6 @@ func (a *Agent) AddTool(name, description string, parameters map[string]any, run
 		def: llm.ToolDef{Type: "function", Function: llm.FunctionDef{Name: name, Description: description, Parameters: parameters}},
 		run: run,
 	}
-	a.plugins.Reserve(name)
 }
 
 // AddToSystemPrompt appends a section to the system prompt. Call it before
@@ -173,7 +182,8 @@ var indexedRunPluginDef = llm.ToolDef{
 }
 
 // New starts a conversation with the system prompt in place. Hide any built-in
-// tools before calling it, as the prompt only mentions tools that are there.
+// tools before calling it, as the prompt only mentions tools that are there. The role is
+// that of the registry, so that what the model is told and what it can do always agree.
 func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, observer Observer) *Agent {
 	plugins.Reserve(RunPluginTool)
 	// In both modes, so that switching does not stop a plugin from loading.
@@ -187,7 +197,9 @@ func New(model llm.Client, plugins *plugin.Registry, limits config.Limits, obser
 		plugins:  plugins,
 		limits:   limits,
 		observer: observer,
+		role:     plugins.Role(),
 	}
+	a.noWriting = !a.role.WritePlugins
 	a.setBase()
 	a.messages = []llm.Message{{Role: llm.RoleSystem, Content: a.base}}
 	a.useCommands()
@@ -247,9 +259,7 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 	// A plugin written during the turn is called through run_plugin instead,
 	// and joins the list at the start of the next turn. In index mode it never
 	// does; see index.go.
-	a.plugins.Reload()
-	a.startTurnIndex()
-	a.turnTools = a.toolDefs()
+	a.turnTools = a.startTurn()
 	if encoded, err := json.Marshal(a.turnTools); err == nil {
 		a.toolChars = len(encoded)
 	}
@@ -305,6 +315,18 @@ func (a *Agent) Send(ctx context.Context, text string) (string, error) {
 
 	a.record("error", map[string]any{"error": "step limit reached", "max_steps": a.limits.MaxSteps})
 	return "", fmt.Errorf("stopped after %d steps without a final answer", a.limits.MaxSteps)
+}
+
+func (a *Agent) startTurn() []llm.ToolDef {
+	a.plugins.Reload()
+	a.startTurnIndex()
+	return a.toolDefs()
+}
+
+// Preview returns the instructions and the tools that the next turn would begin with.
+func (a *Agent) Preview() (instructions string, tools []llm.ToolDef) {
+	tools = a.startTurn()
+	return a.messages[0].Content, tools
 }
 
 // maxAttempts is how many times one model request is tried before the turn
@@ -457,9 +479,11 @@ func (a *Agent) toolDefs() []llm.ToolDef {
 	for _, name := range a.nativeOrder {
 		defs = append(defs, a.native[name].def)
 	}
-	if a.index.on {
+	switch {
+	case !a.told().runsPlugins():
+	case a.index.on:
 		defs = append(defs, indexedRunPluginDef, describePluginDef)
-	} else {
+	default:
 		defs = append(defs, runPluginDef)
 	}
 	if a.index.libraryText != "" {
@@ -514,6 +538,22 @@ func UnwrapRunPlugin(rawArgs string) (name, args string, err error) {
 	return req.Name, args, nil
 }
 
+// notInRole returns an error if name is a tool of igor's that the role does not have. For
+// plugins, built in or not, the registry does this.
+func (a *Agent) notInRole(name string) error {
+	if !slices.Contains(config.HostTools(), name) {
+		return nil
+	}
+	has := a.role.Has(name)
+	if name == RunPluginTool || name == DescribePluginTool {
+		has = a.told().runsPlugins()
+	}
+	if has {
+		return nil
+	}
+	return fmt.Errorf("the role %s does not have %s; %w", a.role.Name, name, plugin.ErrNotInRole)
+}
+
 // runTool executes one tool call and returns the text the model will see.
 // Failures are reported to the model as text, not returned as Go errors, so
 // it can read them and try something else.
@@ -531,7 +571,9 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 		result, err = a.plugins.Call(ctx, name, args)
 		note, err = a.afterPluginCall(name, args, err)
 	}
-	if name == RunPluginTool {
+	if refused := a.notInRole(name); refused != nil {
+		err = refused
+	} else if name == RunPluginTool {
 		var inner, innerArgs string
 		if inner, innerArgs, err = UnwrapRunPlugin(args); err == nil {
 			callPlugin(inner, innerArgs)
@@ -582,7 +624,9 @@ func (a *Agent) pluginReport() string {
 	var b strings.Builder
 	b.WriteString(a.libraryReport())
 
-	if errs := a.plugins.Errors(); len(errs) > 0 {
+	errs := maps.Clone(a.plugins.Errors())
+	maps.DeleteFunc(errs, func(file, _ string) bool { return !a.role.HasPlugin(strings.TrimSuffix(file, ".bas")) })
+	if len(errs) > 0 {
 		b.WriteString("\n\n" + LoadFailureHeader)
 		for _, file := range sortedKeys(errs) {
 			fmt.Fprintf(&b, "\n- %s/%s: %s", plugin.Dir, file, errs[file])
@@ -593,7 +637,7 @@ func (a *Agent) pluginReport() string {
 	if a.index.on {
 		tools, removed = a.indexNews()
 	}
-	if len(tools) > 0 {
+	if len(tools) > 0 && a.told().runsPlugins() {
 		b.WriteString("\n\n" + NewToolHeader)
 		for _, t := range tools {
 			params := make([]string, len(t.Params))
@@ -601,11 +645,11 @@ func (a *Agent) pluginReport() string {
 				params[i] = p.Name
 			}
 			fmt.Fprintf(&b, "\n- %s (arguments: %s)", t.Name, strings.Join(params, ", "))
-			b.WriteString(notifyNews(t))
+			b.WriteString(notifyNews(t, a.told()))
 		}
 	}
 
-	if warnings := a.plugins.NewWarnings(); len(warnings) > 0 {
+	if warnings := a.plugins.NewWarnings(); len(warnings) > 0 && a.role.WritePlugins {
 		b.WriteString("\n\n" + WarningHeader)
 		for _, file := range sortedKeys(warnings) {
 			for _, w := range warnings[file] {

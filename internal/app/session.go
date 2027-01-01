@@ -77,6 +77,7 @@ type Session struct {
 	calling llm.FunctionCall // the tool call that is running
 	note    string
 	cleared string // the server the user agreed to send this chat to
+	picked  bool   // the profile was chosen for this chat, and not by its role
 	coming  comingCall
 
 	mu     sync.Mutex
@@ -91,7 +92,9 @@ type Session struct {
 
 // NewChat starts a chat. It is saved after its first turn.
 func (a *App) NewChat() (*Session, error) {
-	return a.open(a.chats.New(a.cfg.Model.Name), false)
+	c := a.chats.New(a.cfg.Model.Name)
+	c.Role = a.role
+	return a.open(c, false)
 }
 
 // OpenChat continues the saved chat with this id.
@@ -115,17 +118,47 @@ func (a *App) OpenLatest() (*Session, error) {
 	return a.open(c, true)
 }
 
+func roleName(saved string) string {
+	if saved == "" {
+		return config.DefaultRole
+	}
+	return saved
+}
+
 func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
-	s := &Session{app: a, chat: c, resumed: resumed}
-	cfg := a.cfg
-	if c.Profile != "" && c.Profile != cfg.Profile && !a.asked {
-		if own, err := a.cfg.UseProfile(c.Profile); err == nil {
+	s := &Session{app: a, chat: c, resumed: resumed, picked: a.asked}
+	role := c.Role
+	if a.roleAsked {
+		role = a.role
+	}
+	cfg, err := a.chatConfig(role, "")
+	if err != nil {
+		if resumed && !a.roleAsked {
+			// Not in the default role instead, which may be allowed much more.
+			return nil, fmt.Errorf("the chat %s cannot be opened in its role: %w. Put the role back, or carry on in another with: igor -chat %s -role <name>", c.ID, err, c.ID)
+		}
+		return nil, err
+	}
+	if resumed {
+		if was, err := a.cfg.FindRole(c.Role); err != nil || was.Name != cfg.Role {
+			s.note = "This chat was in the role " + roleName(c.Role) + " and is now in " + cfg.Role + ". " + afterRoleChange(roleName(c.Role))
+		}
+	}
+	// A profile that is not the usual one of the role it was used in was chosen. If that
+	// role is gone, so is what was usual.
+	if was, err := a.cfg.FindRole(c.Role); err == nil && c.Profile != "" && c.Profile != a.usualProfile(was) {
+		s.picked = true
+	}
+	// A chat goes on with the profile it used last, but not if that was only the usual
+	// one of a role that it is no longer in.
+	if c.Profile != "" && c.Profile != cfg.Profile && !a.asked && (s.picked || roleName(c.Role) == cfg.Role) {
+		if own, err := cfg.UseProfile(c.Profile); err == nil {
 			cfg = own
 			if config.ServerKey(cfg.Model.BaseURL) != config.ServerKey(a.cfg.Model.BaseURL) {
-				s.note = "This chat goes on with the profile it used last, which is on another server than your usual one."
+				s.addNote("This chat goes on with the profile it used last, which is on another server than your usual one.")
 			}
 		} else {
-			s.note = "The profile this chat used last, " + c.Profile + ", is no longer in the config."
+			s.addNote("The profile this chat used last, " + c.Profile + ", is no longer in the config.")
 		}
 	}
 	if err := s.equip(cfg); err != nil {
@@ -138,6 +171,8 @@ func (a *App) open(c *chat.Chat, resumed bool) (*Session, error) {
 	s.context.Store(int64(s.agent.ContextUse()))
 	return s, nil
 }
+
+func (s *Session) addNote(text string) { s.note = strings.TrimSpace(s.note + " " + text) }
 
 // equip gives the chat a new agent, with the model and settings of cfg. The
 // conversation has to be put back afterwards.
@@ -254,7 +289,7 @@ func (s *Session) StartLog() (path string, err error) {
 	}
 	log.Record("session", map[string]any{
 		"model": cfg.Model.Name, "base_url": cfg.Model.BaseURL, "workspace": cfg.Workspace,
-		"chat": s.chat.ID, "resumed": s.resumed, "plugin_mode": cfg.PluginMode, "profile": cfg.Profile,
+		"chat": s.chat.ID, "resumed": s.resumed, "plugin_mode": cfg.PluginMode, "profile": cfg.Profile, "role": cfg.Role,
 	})
 	s.log = log
 	s.agent.SetRecorder(log)
@@ -351,7 +386,10 @@ func (s *Session) save() error {
 	if !s.unsaved || s.closed {
 		return nil
 	}
-	s.chat.Profile, s.chat.Model = s.cfg.Profile, s.cfg.Model.Name
+	s.chat.Profile, s.chat.Model, s.chat.Role = s.cfg.Profile, s.cfg.Model.Name, s.cfg.Role
+	if s.chat.Role == config.DefaultRole {
+		s.chat.Role = ""
+	}
 	if err := s.app.chats.Save(s.chat, s.agent.Messages()); err != nil {
 		return err
 	}

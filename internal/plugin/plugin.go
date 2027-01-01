@@ -130,6 +130,9 @@ type Registry struct {
 	// reserved holds tool names the host keeps for itself.
 	reserved map[string]bool
 	disabled map[string]bool // built-in tools hidden by Disable
+	// role limits what a model may see and call. It does not limit what igor does itself:
+	// run a job, or send something to the user.
+	role config.Role
 	// noRunCommand is set if the config turns off the tool for running commands.
 	noRunCommand bool
 
@@ -160,6 +163,7 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 		user:    map[string]*Tool{},
 		errs:    map[string]string{},
 		callCtx: context.Background(),
+		role:    config.BuiltinRole(),
 	}
 	r.taken = r.ownFunctions()
 
@@ -184,13 +188,14 @@ func NewRegistry(sb *sandbox.Sandbox, limits config.Limits) (*Registry, error) {
 
 // Open is NewRegistry with the config's disabled tools hidden. Whatever runs
 // plugins for the user goes through it, so that a tool turned off is off
-// everywhere.
+// everywhere, and a role has what it has everywhere.
 func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 	r, err := NewRegistry(sb, cfg.Limits)
 	if err != nil {
 		return nil, err
 	}
 	r.destinations, r.threads = cfg.Destinations, cfg.Threads
+	r.role = cfg.RoleInUse()
 	r.jobsLonger = cfg.Tasks.MaxPluginTimeoutSeconds > cfg.Limits.ToolTimeoutSeconds
 	if len(cfg.Commands.List()) > 0 {
 		r.Reserve(config.RunCommandTool)
@@ -207,7 +212,32 @@ func Open(sb *sandbox.Sandbox, cfg config.Config) (*Registry, error) {
 
 // MayRunCommands reports whether the model gets the tool that runs commands. If
 // not, plugins can still run them.
-func (r *Registry) MayRunCommands() bool { return !r.noRunCommand && len(r.sb.Commands().List()) > 0 }
+func (r *Registry) MayRunCommands() bool {
+	return !r.noRunCommand && r.role.Has(config.RunCommandTool) && len(r.sb.Commands().List()) > 0
+}
+
+// Role is the role whose tools these are.
+func (r *Registry) Role() config.Role { return r.role }
+
+// inRole reports whether the role may use a tool.
+func (r *Registry) inRole(t *Tool) bool {
+	if t.Builtin {
+		return r.role.Has(t.Name)
+	}
+	return r.role.HasPlugin(t.Name)
+}
+
+// ErrNotInRole is the cause of the error for a tool that there is, but not for the role.
+var ErrNotInRole = errors.New("use the tools you have, or tell the user what is missing")
+
+// NotInRole returns an error if there is a tool with this name that the role does not
+// have.
+func (r *Registry) NotInRole(name string) error {
+	if t := r.find(name); t != nil && !r.inRole(t) {
+		return fmt.Errorf("the role %s does not have %s; %w", r.role.Name, name, ErrNotInRole)
+	}
+	return nil
+}
 
 // Reload rescans the workspace plugins folder. Unchanged files keep their
 // loaded state; new files, and ones that changed or import something that
@@ -314,14 +344,24 @@ func (r *Registry) Errors() map[string]string { return r.errs }
 // loaded or reloaded, by file name. Reporting them once, when the file
 // changes, keeps a warning the author chose to ignore from repeating on
 // every step.
-func (r *Registry) NewWarnings() map[string][]string { return r.fresh }
+func (r *Registry) NewWarnings() map[string][]string {
+	out := map[string][]string{}
+	for file, warnings := range r.fresh {
+		if t := r.user[file]; t == nil || r.inRole(t) {
+			out[file] = warnings
+		}
+	}
+	return out
+}
 
 // NewTools returns the plugins that the most recent Reload loaded or
 // reloaded successfully, sorted by name.
 func (r *Registry) NewTools() []*Tool {
 	tools := make([]*Tool, 0, len(r.loaded))
 	for _, t := range r.loaded {
-		tools = append(tools, t)
+		if r.inRole(t) {
+			tools = append(tools, t)
+		}
 	}
 	sort.Slice(tools, func(a, b int) bool { return tools[a].Name < tools[b].Name })
 	return tools
@@ -361,7 +401,7 @@ func (r *Registry) Reserve(name string) {
 	r.reserved[name] = true
 }
 
-// Tools returns every loaded tool, sorted by name.
+// Tools returns every loaded tool that the role has, sorted by name.
 func (r *Registry) Tools() []*Tool {
 	tools := make([]*Tool, 0, len(r.builtin)+len(r.user))
 	for _, t := range r.builtin {
@@ -370,14 +410,18 @@ func (r *Registry) Tools() []*Tool {
 	for _, t := range r.user {
 		tools = append(tools, t)
 	}
+	tools = slices.DeleteFunc(tools, func(t *Tool) bool { return !r.inRole(t) })
 	sort.Slice(tools, func(a, b int) bool { return tools[a].Name < tools[b].Name })
 	return tools
 }
 
-// Lookup returns the loaded tool with the given name.
+// Lookup returns the loaded tool with the given name, if the role has it.
 func (r *Registry) Lookup(name string) (*Tool, bool) {
 	t := r.find(name)
-	return t, t != nil
+	if t == nil || !r.inRole(t) {
+		return nil, false
+	}
+	return t, true
 }
 
 // Fingerprint identifies the exact source a workspace plugin was loaded
@@ -670,6 +714,11 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 	tool := r.find(name)
 	if tool == nil {
 		return "", nil, "", fmt.Errorf("no tool named %q", name)
+	}
+	if as == asTool { // the rest is igor's own doing
+		if err := r.NotInRole(name); err != nil {
+			return "", nil, "", err
+		}
 	}
 
 	args := map[string]any{}

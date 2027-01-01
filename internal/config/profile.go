@@ -39,7 +39,8 @@ func (c *Config) ProfileNames() []string { return slices.Sorted(maps.Keys(c.Prof
 // Description is that of the profile in use.
 func (c *Config) Description() string { return c.Profiles[c.Profile].Description }
 
-// UseProfile returns the config with the settings of another profile.
+// UseProfile returns the config with the settings of another profile. It is for the
+// same role as before.
 func (c *Config) UseProfile(name string) (Config, error) {
 	if c.shared == nil {
 		return Config{}, errors.New("the config has no profiles")
@@ -50,6 +51,9 @@ func (c *Config) UseProfile(name string) (Config, error) {
 	out, err := c.shared.with(name)
 	if err != nil {
 		return Config{}, fmt.Errorf("profile %q: %w", name, err)
+	}
+	if c.Role != "" {
+		return out.UseRole(c.Role)
 	}
 	return out, nil
 }

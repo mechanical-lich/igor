@@ -80,6 +80,10 @@ type Work struct {
 	// Profile is the model profile to use for either, and where it led when it was
 	// chosen. It is nil if the config had no profiles.
 	Profile *config.Target `json:"profile,omitempty"`
+	// InRole is, for KindPrompt, the role to do it in. Empty means the default one. Only the
+	// name is kept: what the role is, the config says when the work is done. It is not
+	// called Role because a Schedule has something else by that name.
+	InRole string `json:"in_role,omitempty"`
 	// Notify names the destination or notification plugin that the outcome is sent to. Empty
 	// means the default in the config, and "none" that it is not sent.
 	Notify string `json:"notify,omitempty"`
@@ -100,6 +104,9 @@ func (w *Work) Validate() error {
 			if err := json.Unmarshal(w.Args, &object); err != nil {
 				return errors.New("the arguments of a plugin task must be a JSON object")
 			}
+		}
+		if w.InRole != "" {
+			return errors.New("only a prompt can have a role")
 		}
 		if w.TimeLimit != "" {
 			if _, err := ParseTimeLimit(w.TimeLimit); err != nil {

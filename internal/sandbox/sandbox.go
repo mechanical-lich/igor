@@ -35,6 +35,7 @@ type Sandbox struct {
 	maxFileBytes int64
 	onChange     func(changed string)
 	protected    string // a folder scripts may not change; "" for none
+	protectedWhy string // ends the sentence that says so
 	secrets      *secrets.Store
 	commands     *commands.Set
 	confirm      func(ctx context.Context, run CommandRun) error

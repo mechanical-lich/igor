@@ -123,7 +123,7 @@ func TestInstructionsAboutDestinations(t *testing.T) {
 		t.Error("a missing plugin can still be written for them")
 	}
 	ag, _ := setup(t, &scriptedModel{}, func(cfg *config.Config) { cfg.Destinations = twoPlaces })
-	if got := notifyPrompt(ag.plugins, config.Tasks{}, false); got != "" {
+	if got := notifyPrompt(toldOf(ag.plugins, false, false), config.Tasks{}); got != "" {
 		t.Errorf("a model that cannot write one has no use for them: %q", got)
 	}
 }

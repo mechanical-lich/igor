@@ -33,6 +33,8 @@ type Chat struct {
 	// of the model server that has been sent the conversation.
 	Profile string `json:"profile,omitempty"`
 	Server  string `json:"server,omitempty"`
+	// Role is the role the chat is in, or empty for the default one.
+	Role string `json:"role,omitempty"`
 	// Title is the start of the first thing the user said.
 	Title    string        `json:"title"`
 	Messages []llm.Message `json:"messages"`

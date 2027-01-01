@@ -311,7 +311,7 @@ func runOne(ctx context.Context, task *Task, run int, opts Options) Result {
 	}
 	defer sb.Close()
 	if !cfg.WritePlugins {
-		sb.Protect(plugin.Dir)
+		sb.Protect(plugin.Dir, cfg.WhyNoWriting())
 	}
 	plugins, err := plugin.Open(sb, cfg)
 	if err != nil {

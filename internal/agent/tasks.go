@@ -34,6 +34,8 @@ type TaskOptions struct {
 	Profile *config.Target
 	// Profiles are all there are, for the model to choose from.
 	Profiles []ProfileInfo
+	// Roles are all there are, with the default. The one of a chat is that of its plugins.
+	Roles []config.Role
 	// Target returns where a profile leads now. MayMove reports whether work may
 	// go from one server to another without asking. Both may be nil.
 	Target  func(profile string) (*config.Target, error)
@@ -77,23 +79,25 @@ type taskTools struct {
 	plugins *plugin.Registry
 	// noWriting is set if the model may not write plugins.
 	noWriting bool
+	told      told // of the chat that has the tools; empty if it is the user who does this
 }
 
 // UseTasks gives the model the tools to schedule plugins, queue background
 // tasks and see how they are going. They only write and read files in the
 // tasks folder; igor-server does the work.
 func (a *Agent) UseTasks(opts TaskOptions) {
-	t := &taskTools{TaskOptions: opts, plugins: a.plugins, noWriting: a.noWriting}
+	is := a.told()
+	t := &taskTools{TaskOptions: opts, plugins: a.plugins, noWriting: a.noWriting, told: is}
 	ReserveTaskTools(a.plugins)
-	a.AddToSystemPrompt(taskPrompt(!a.noWriting))
-	a.AddToSystemPrompt(commandsTaskPrompt(a.plugins, !a.noWriting))
-	a.AddToSystemPrompt(notifyPrompt(a.plugins, opts.Limits, !a.noWriting))
+	a.AddToSystemPrompt(taskPrompt(is))
+	a.AddToSystemPrompt(commandsTaskPrompt(is))
+	a.AddToSystemPrompt(notifyPrompt(is, opts.Limits))
 
 	idParam := func(what string) map[string]any {
 		return map[string]any{
 			"type": "object",
 			"properties": map[string]any{
-				"id": map[string]any{"type": "string", "description": what + ", from list_tasks"},
+				"id": map[string]any{"type": "string", "description": what + fit("[[list_tasks|, from list_tasks]]", is.has)},
 			},
 			"required": []string{"id"},
 		}
@@ -102,7 +106,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 	a.AddTool("schedule_plugin",
 		"Run a plugin later: once, or again and again until it is cancelled. It runs without you, with the same arguments each time. "+
 			"With summarize, a model then words a report on what the plugin returned. "+
-			"Test the plugin with run_plugin first. Give exactly one of once, at and every.",
+			fit("Test the plugin[[run_plugin| with run_plugin]] first. Give", is.has)+" exactly one of once, at and every.",
 		t.withNotify(t.withSummaryProfile(scheduleParams(map[string]any{
 			"plugin":     map[string]any{"type": "string", "description": "The plugin's tool name"},
 			"args":       map[string]any{"type": "object", "description": "The arguments to pass on every run"},
@@ -111,23 +115,23 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 		}, "plugin"))), t.schedulePlugin)
 
 	a.AddTool("schedule_prompt",
-		"Give a prompt to a new conversation with you later: once, or again and again until it is cancelled. Only for work where the model must decide what to look at, or write something fresh; "+
-			"if a script can do it or collect the data for it, use schedule_plugin. Give exactly one of once, at and every.",
-		t.withNotify(t.withProfile(scheduleParams(map[string]any{
+		"Give a prompt to a new conversation with you later: once, or again and again until it is cancelled. Only for work where the model must decide what to look at, or write something fresh"+
+			fit("[[schedule_plugin|; if a script can do it or collect the data for it, use schedule_plugin]]. Give", is.has)+" exactly one of once, at and every.",
+		t.withNotify(t.withRole(t.withProfile(scheduleParams(map[string]any{
 			"prompt": map[string]any{"type": "string", "description": "Complete instructions for one run, which sees nothing of this conversation. If it should differ from or build on earlier runs, tell it to call previous_runs first"},
-		}, "prompt"))), t.schedulePrompt)
+		}, "prompt")))), t.schedulePrompt)
 
 	a.AddTool("start_background_task",
 		"Queue a one-off job for igor-server: a new conversation with you that starts from the prompt and works until it has an answer. "+
-			"It cannot see this conversation and cannot ask questions. Read its answer later with task_status.",
-		t.withNotify(t.withProfile(map[string]any{
+			fit("It cannot see this conversation and cannot ask questions.[[task_status| Read its answer later with task_status.]]", is.has),
+		t.withNotify(t.withRole(t.withProfile(map[string]any{
 			"type": "object",
 			"properties": map[string]any{
 				"prompt": map[string]any{"type": "string", "description": "Complete instructions for the job, including every file name and detail it needs"},
 				"title":  map[string]any{"type": "string", "description": "A few words saying what this is for"},
 			},
 			"required": []string{"prompt", "title"},
-		})), t.startBackgroundTask)
+		}))), t.startBackgroundTask)
 
 	a.AddTool("list_tasks",
 		"List the schedules, with next run and last outcome, and the recent background tasks.",
@@ -146,7 +150,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			}
 			text, err := t.Store.DetailsForModel(strings.TrimSpace(id))
 			if err != nil {
-				return "", hintID(err)
+				return "", t.hintID(err)
 			}
 			return t.withServerState(text), nil
 		})
@@ -176,7 +180,7 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			}
 			said, err := t.Store.Cancel(strings.TrimSpace(id))
 			if err != nil {
-				return "", hintID(err)
+				return "", t.hintID(err)
 			}
 			return t.withServerState(said), nil
 		})
@@ -192,9 +196,11 @@ func (a *Agent) UseTasks(opts TaskOptions) {
 			}
 			id = strings.TrimSpace(id)
 			if sch, err := t.Store.Schedule(id); err != nil {
-				return "", hintID(err)
+				return "", t.hintID(err)
 			} else if sch.Thread != "" {
 				return "", fmt.Errorf("%s belongs to the thread %s in the user's config, and only they can start or approve it. They look at it and decide with: %s", id, sch.Thread, sch.ToResume())
+			} else if err := t.mayResume(sch); err != nil {
+				return "", err
 			}
 			said, err := ResumeSchedule(ctx, t.TaskOptions, t.plugins, id)
 			if err != nil {
@@ -223,7 +229,10 @@ func checkRequired(tool *plugin.Tool, given map[string]json.RawMessage) error {
 	return nil
 }
 
-func hintID(err error) error {
+func (t *taskTools) hintID(err error) error {
+	if !t.told.has("list_tasks") {
+		return err
+	}
 	return fmt.Errorf("%w; list_tasks shows the ids", err)
 }
 
@@ -288,6 +297,9 @@ func (t *taskTools) schedulePlugin(ctx context.Context, raw string) (string, err
 
 	tool, ok := t.plugins.Lookup(req.Plugin)
 	if !ok {
+		if err := t.plugins.NotInRole(req.Plugin); err != nil {
+			return "", fmt.Errorf("the schedule was not created: %w", err)
+		}
 		if t.noWriting {
 			return "", fmt.Errorf("there is no plugin named %q to schedule, and you cannot write one; tell the user", req.Plugin)
 		}
@@ -351,6 +363,7 @@ func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, err
 		Prompt  string `json:"prompt"`
 		Title   string `json:"title"`
 		Profile string `json:"profile"`
+		Role    string `json:"role"`
 		Notify  string `json:"notify"`
 		timingArgs
 	}
@@ -367,23 +380,34 @@ func (t *taskTools) schedulePrompt(ctx context.Context, raw string) (string, err
 	if err != nil {
 		return "", err
 	}
-	profile, moves, err := t.chooseProfile(req.Profile)
+	role, err := t.chooseRole(req.Role)
 	if err != nil {
 		return "", err
 	}
-	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(req.Title, 80), Prompt: prompt, Profile: profile, Notify: req.Notify}
-	if moves && !t.Limits.ConfirmSchedules {
+	profile, moves, err := t.chooseProfile(role.profileFor(req.Profile))
+	if err != nil {
+		return "", err
+	}
+	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(req.Title, 80), Prompt: prompt, Profile: profile, InRole: role.record(), Notify: req.Notify}
+	if moves && !t.Limits.ConfirmSchedules && !role.asks {
 		// Otherwise the question about the schedule says so as well.
 		if err := t.approveServer(ctx, &work, "the schedule was not created: "); err != nil {
 			return "", err
 		}
 	}
-	return t.schedule(ctx, work, p, plugin.Version{}, func(when string) string { return promptQuestion(&work, when, p, moves, unattendedCommands(t.plugins)) })
+	return t.scheduleIf(ctx, work, p, plugin.Version{}, t.Limits.ConfirmSchedules || role.asks, func(when string) string {
+		return promptQuestion(&work, when, p, moves, unattendedCommands(t.plugins), role)
+	})
 }
 
 // schedule asks the user to approve a plan, if the config says so, and puts it
 // in place. question words the question around the lines saying when it runs.
 func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, approved plugin.Version, question func(when string) string) (string, error) {
+	return t.scheduleIf(ctx, work, p, approved, t.Limits.ConfirmSchedules, question)
+}
+
+// scheduleIf is schedule, with whether to ask the user.
+func (t *taskTools) scheduleIf(ctx context.Context, work tasks.Work, p plan, approved plugin.Version, ask bool, question func(when string) string) (string, error) {
 	// Checked again when the schedule is saved, but there is no point asking
 	// the user about something that cannot be done.
 	if n := t.Store.Pending(); n >= t.Limits.MaxSchedules {
@@ -403,12 +427,16 @@ func (t *taskTools) schedule(ctx context.Context, work tasks.Work, p plan, appro
 		return "", fmt.Errorf("the schedule was not created: %w", err)
 	}
 	work.Notify = named
-	if t.Limits.ConfirmSchedules {
+	if ask {
 		when, err := p.lines(t.Store)
 		if err != nil {
 			return "", err
 		}
-		if err := t.approve(ctx, question(when+t.notifyLines(named, to)), "the schedule was not created: "); err != nil {
+		approve := t.approve
+		if !t.Limits.ConfirmSchedules {
+			approve = t.approveInRole
+		}
+		if err := approve(ctx, question(when+t.notifyLines(named, to)), "the schedule was not created: "); err != nil {
 			return "", err
 		}
 	}
@@ -457,22 +485,30 @@ func pluginQuestion(intro, name, file string, work *tasks.Work, when, afterwards
 // each run will do cannot be known, so it says what a run is able to do. The
 // prompt is marked off line by line, so that nothing in it can pass for igor's
 // own words.
-func promptQuestion(work *tasks.Work, when string, p plan, moves bool, commands string) string {
+func promptQuestion(work *tasks.Work, when string, p plan, moves bool, commands string, role chosenRole) string {
 	often, run, use := "again and again", "Each run", "it can look up its own earlier answers, and it uses the model server every time"
 	if !p.once.IsZero() {
 		often, run, use = "later, once", "The run", "and it uses the model server"
 	}
-	when += modelLine(work.Profile)
+	lines := roleLines(role.Role)
+	if lines == "" && role.other {
+		lines = "\n  Role:       " + role.Name
+	}
+	may := "lets it use igor's tools without asking you: it can change files in the workspace, write and run plugins," + commands + " and use the network as far as your settings allow."
+	if !role.Whole() {
+		may = "lets it use what the role has, which is given above, without asking you."
+	}
+	when += lines + modelLine(work.Profile)
 	if moves {
 		when += "\n  NOTE:       that is another model server than this chat uses. The prompt, your notes and whatever it reads, such as files in the workspace, are sent there."
 	}
 	return fmt.Sprintf(`igor wants to give the model a prompt %s, with nobody watching:
 %s
   Purpose:    %s
-%s starts a new conversation with the model and lets it use igor's tools without asking you: it can change files in the workspace, write and run plugins,%s and use the network as far as your settings allow. It sees nothing of this chat, %s.
+%s starts a new conversation with the model and %s It sees nothing of this chat, %s.
 The whole prompt:
   | %s
-%s`, often, when, work.Title, run, commands, use, strings.ReplaceAll(work.Prompt, "\n", "\n  | "), p.afterwards())
+%s`, often, when, work.Title, run, may, use, strings.ReplaceAll(work.Prompt, "\n", "\n  | "), p.afterwards())
 }
 
 // withProfile adds a parameter for the model profile to a tool, if there is more
@@ -588,12 +624,21 @@ func (t *taskTools) startBackgroundTask(ctx context.Context, raw string) (string
 	}
 	title, _ := stringArg(raw, "title") // a missing title is not worth failing for
 	name, _ := stringArg(raw, "profile")
-	profile, moves, err := t.chooseProfile(name)
+	asked, _ := stringArg(raw, "role")
+	role, err := t.chooseRole(asked)
 	if err != nil {
 		return "", err
 	}
-	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(title, 80), Prompt: prompt, Profile: profile}
-	if moves {
+	profile, moves, err := t.chooseProfile(role.profileFor(name))
+	if err != nil {
+		return "", err
+	}
+	work := tasks.Work{Kind: tasks.KindPrompt, Title: tasks.OneLine(title, 80), Prompt: prompt, Profile: profile, InRole: role.record()}
+	// Without approval for schedules, work in a role that can do less needs none either.
+	byRole := role.other && (t.Limits.ConfirmSchedules || role.asks)
+	if byRole {
+		work.Prompt = strings.TrimSpace(safetext.Clean(prompt))
+	} else if moves {
 		// Shown to the user, so what is saved has to be what they saw.
 		work.Prompt = strings.TrimSpace(safetext.Clean(prompt))
 		if err := t.approveServer(ctx, &work, "the task was not queued: "); err != nil {
@@ -606,18 +651,26 @@ func (t *taskTools) startBackgroundTask(ctx context.Context, raw string) (string
 		return "", fmt.Errorf("the task was not queued: %w", err)
 	}
 	work.Notify = named
+	if byRole {
+		if err := t.approveRole(ctx, &work, role, moves, t.notifyLines(named, to)); err != nil {
+			return "", err
+		}
+	}
 	task, err := t.Store.EnqueueBackground(work, t.Limits.MaxQueued)
 	if err != nil {
 		return "", err
 	}
 	on := ""
-	if profile != nil && name != "" {
-		on = " on the model profile " + profile.Profile
+	if role.other {
+		on = " in the role " + role.Name
+	}
+	if profile != nil && role.profileFor(name) != "" {
+		on += " on the model profile " + profile.Profile
 	}
 	if to.plugin != nil {
 		on += "; its outcome will be sent " + to.String()
 	}
-	return t.withServerState(fmt.Sprintf("Queued as %s%s. It runs after any other prompts ahead of it; see how it is going with task_status.", task.ID, on)), nil
+	return t.withServerState(fmt.Sprintf("Queued as %s%s. It runs after any other prompts ahead of it%s.", task.ID, on, fit("[[task_status|; see how it is going with task_status]]", t.told.has))), nil
 }
 
 func decodeArgs(raw string, into any) error {

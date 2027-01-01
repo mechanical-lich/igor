@@ -186,8 +186,15 @@ func (w *Work) kindText() string {
 	if w.Summarized() {
 		kind += " + summary"
 	}
+	var in []string
+	if w.InRole != "" {
+		in = append(in, "as "+OneLine(w.InRole, 64))
+	}
 	if w.UsesModel() && w.Profile != nil {
-		kind += " (" + OneLine(w.Profile.Profile, 64) + ")"
+		in = append(in, OneLine(w.Profile.Profile, 64))
+	}
+	if len(in) > 0 {
+		kind += " (" + strings.Join(in, ", ") + ")"
 	}
 	return kind
 }
@@ -212,6 +219,9 @@ func (w *Work) details(b *strings.Builder, args string) {
 	}
 	if w.UsesModel() && w.Profile != nil {
 		line(b, "Profile", "%s", OneLine(w.Profile.Describe(), 300))
+	}
+	if w.InRole != "" {
+		line(b, "Role", "%s", OneLine(w.InRole, 64))
 	}
 	if w.TimeLimit != "" {
 		line(b, "Limit", "stopped after %s", OneLine(w.TimeLimit, 40))

@@ -56,9 +56,15 @@ type Config struct {
 	// because it is about chats as well, and not in Tasks.AutoApprove because
 	// that lists kinds of change and this lists places.
 	ApprovedServers []string `json:"approved_servers"`
-	// WritePlugins is whether the model may write and change plugins, which only
-	// a profile can turn off.
+	// WritePlugins is whether the model may write and change plugins, which a
+	// profile or a role can turn off.
 	WritePlugins bool `json:"-"`
+	modelWrites  bool // the same without the role; see UseRole
+
+	// Roles are purposes to use igor for, besides the built-in one. Role is the name
+	// of the one that this config is for, or empty; see UseRole.
+	Roles map[string]Role `json:"roles"`
+	Role  string          `json:"-"`
 
 	// CommandsGiven are the programs that plugins and the model may run, as the
 	// file has them. They can be used once OpenCommands has checked them, and are
@@ -553,6 +559,13 @@ func LoadProfile(path, profile string) (cfg Config, found bool, err error) {
 	}
 
 	if err := cfg.resolve(filepath.Dir(path), logDirSet); err != nil {
+		return cfg, true, err
+	}
+	// The roles are part of what every profile shares, so they come first.
+	if len(cfg.Roles) > 0 && (inside(realPath(cfg.Workspace), realPath(path)) || paths.Within(cfg.Workspace, path)) {
+		return cfg, true, fmt.Errorf("roles cannot be defined in a config file inside the workspace %s, where plugins could change it; move %s somewhere else", cfg.Workspace, path)
+	}
+	if err := cfg.checkRoles(); err != nil {
 		return cfg, true, err
 	}
 	if err := cfg.chooseProfile(profile, modelNamed); err != nil {

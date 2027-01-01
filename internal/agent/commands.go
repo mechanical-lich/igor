@@ -115,6 +115,9 @@ func commandArgs(raw string) (name string, params map[string]any, err error) {
 	return name, params, nil
 }
 
+// commandsSection is about run_command, and command() in a plugin.
+func commandsSection(t told) string { return commandsPrompt(t.plugins, t.write) }
+
 // commandsPrompt tells the model which commands there are, and is empty if there
 // are none that it can use, in a plugin or itself.
 func commandsPrompt(plugins *plugin.Registry, write bool) string {
@@ -148,15 +151,15 @@ func commandsPrompt(plugins *plugin.Registry, write bool) string {
 }
 
 // commandsTaskPrompt is what a chat that can schedule work is told as well.
-func commandsTaskPrompt(plugins *plugin.Registry, write bool) string {
-	if len(plugins.Sandbox().Commands().List()) == 0 {
+func commandsTaskPrompt(t told) string {
+	if len(t.plugins.Sandbox().Commands().List()) == 0 || !t.has("schedule_plugin") || !t.has(config.RunCommandTool, config.WritePlugins) {
 		return ""
 	}
 	how := "schedule a plugin that calls the command, if there is one,"
-	if write {
+	if t.write {
 		how = "write a plugin that calls the command and returns what matters in it, and schedule that"
 	}
-	return "For a recurring report on what a command writes, " + how + " with schedule_plugin and summarize. Do not use schedule_prompt for it: the model would then read text from outside while it has tools."
+	return "For a recurring report on what a command writes, " + how + fit(" with schedule_plugin and summarize.[[schedule_prompt| Do not use schedule_prompt for it: the model would then read text from outside while it has tools.]]", t.has)
 }
 
 // commandLines is the part of a question about a schedule that says which commands

@@ -198,7 +198,7 @@ func TestInstructionsAboutNotifications(t *testing.T) {
 
 func TestInstructionsForAModelThatCannotWrite(t *testing.T) {
 	ag, _ := setup(t, &scriptedModel{}, nil)
-	if got := notifyPrompt(ag.plugins, config.Tasks{}, false); got != "" {
+	if got := notifyPrompt(toldOf(ag.plugins, false, false), config.Tasks{}); got != "" {
 		t.Errorf("got %q", got)
 	}
 }
@@ -264,15 +264,15 @@ func TestInstructionsAboutAddressSecrets(t *testing.T) {
 
 func TestInstructionsAboutProgress(t *testing.T) {
 	ag, dir := setup(t, &scriptedModel{}, nil)
-	without := systemPrompt(ag.plugins, false, true)
+	without := systemPrompt(toldOf(ag.plugins, false, true))
 	os.MkdirAll(filepath.Join(dir, "plugins"), 0o755)
 	os.WriteFile(filepath.Join(dir, "plugins/post.bas"), []byte(postPlugin), 0o644)
 	ag.plugins.Reload()
-	with := systemPrompt(ag.plugins, false, true)
+	with := systemPrompt(toldOf(ag.plugins, false, true))
 	if strings.Contains(without, "notify(") || !strings.Contains(with, "\n- Progress: notify(text)") || len(with)-len(without) != len(promptNotify) {
 		t.Error("it should be there only with a notification plugin")
 	}
-	if strings.Contains(systemPrompt(ag.plugins, false, false), "notify(") {
+	if strings.Contains(systemPrompt(toldOf(ag.plugins, false, false)), "notify(") {
 		t.Error("a model that writes no plugins has no use for it")
 	}
 	t.Logf("%d characters", len(promptNotify))
@@ -280,7 +280,7 @@ func TestInstructionsAboutProgress(t *testing.T) {
 
 func TestInstructionsAboutThreads(t *testing.T) {
 	ag, _ := setup(t, &scriptedModel{}, nil)
-	without := systemPrompt(ag.plugins, false, true)
+	without := systemPrompt(toldOf(ag.plugins, false, true))
 	if strings.Contains(without, "emit(") || strings.Contains(without, "wait(") {
 		t.Error("without threads nothing should be said of them")
 	}
@@ -292,10 +292,10 @@ func TestInstructionsAboutThreads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := systemPrompt(with, false, true); strings.Replace(got, promptThreads, "", 1) != without || !strings.Contains(got, promptThreads) {
+	if got := systemPrompt(toldOf(with, false, true)); strings.Replace(got, promptThreads, "", 1) != without || !strings.Contains(got, promptThreads) {
 		t.Error("only that part should be added")
 	}
-	if systemPrompt(with, false, false) != systemPrompt(ag.plugins, false, false) {
+	if systemPrompt(toldOf(with, false, false)) != systemPrompt(toldOf(ag.plugins, false, false)) {
 		t.Error("a model that writes no plugins has no use for it")
 	}
 	t.Logf("%d characters", len(promptThreads))
