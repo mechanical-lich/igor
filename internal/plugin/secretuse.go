@@ -81,7 +81,7 @@ func (r *Registry) lint(mb *basic.MechBasic, src string, libs map[string]library
 	// What is there only because the check is on is about secrets.
 	mb.SetSensitiveValues(basic.SensitiveValues{})
 	others, _ := mb.Lint(src)
-	mb.SetSensitiveValues(sensitive)
+	mb.SetSensitiveValues(sensitiveIn(src, libs))
 	for n, w := range all {
 		if i := slices.Index(others, w); i >= 0 {
 			others = slices.Delete(others, i, i+1)
@@ -114,6 +114,19 @@ var sensitive = basic.SensitiveValues{
 		{Func: "http_request", Arg: 4, Name: "headers"},
 	},
 	EntryFunctions: []string{"run", "manifest"},
+}
+
+// sensitiveIn is sensitive for one plugin. A warning lists all places where a value may go,
+// so those for websockets are only among them in a plugin that uses these.
+func sensitiveIn(src string, libs map[string]library) basic.SensitiveValues {
+	if !usesSockets(src, libs) {
+		return sensitive
+	}
+	more := sensitive
+	more.Allowed = append(slices.Clone(more.Allowed),
+		basic.AllowedArgument{Func: SendSocketFunc, Arg: 2, Name: "text"},
+		basic.AllowedArgument{Func: OpenSocketFunc, Arg: 2, Name: "headers"})
+	return more
 }
 
 // secretsNamed lists the secrets named in a plugin and the scripts it imports: as
@@ -154,7 +167,8 @@ func (r *Registry) blankError(err error) error {
 }
 
 // mayBeOwn are the functions of igor's that came after there were plugins.
-var mayBeOwn = []string{sandbox.SecretFunc, sandbox.LogFunc, sandbox.CommandFunc, NotifyFunc, EmitFunc, WaitFunc}
+var mayBeOwn = []string{sandbox.SecretFunc, sandbox.LogFunc, sandbox.CommandFunc, NotifyFunc, EmitFunc, WaitFunc,
+	OpenSocketFunc, ReadSocketFunc, SendSocketFunc, CloseSocketFunc}
 
 // unlessOwn passes functions on to an interpreter, apart from those that the
 // plugin has one of its own for.

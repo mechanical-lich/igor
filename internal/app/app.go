@@ -559,6 +559,7 @@ type Schedule struct {
 type Thread struct {
 	*tasks.Thread
 	How, Counts string
+	Connected   string // or empty
 }
 
 // Overview is how everything stands at one moment.
@@ -589,7 +590,7 @@ func (a *App) Overview() Overview {
 	o.Tasks = a.tasks.Tasks()
 	slices.Reverse(o.Tasks)
 	for _, th := range a.tasks.Threads() {
-		o.Threads = append(o.Threads, Thread{th, a.tasks.How(th, true), a.tasks.Counts(th)})
+		o.Threads = append(o.Threads, Thread{th, a.tasks.How(th, true), a.tasks.Counts(th), a.tasks.Connected(th)})
 	}
 	for _, sch := range a.tasks.Schedules() {
 		if sch.Thread != "" {

@@ -26,6 +26,20 @@ refused. The check is made on the address actually connected to, so it also
 covers redirects and host names that resolve to a private address. Set
 `allow_hosts` to restrict plugins to specific hosts.
 
+### Websockets
+
+The plugin of a thread can [stay connected](threads.md#staying-connected-to-a-service) to a
+service. The same rules apply as for a request, and the same code checks them: `allow_hosts`, the
+check of the address that is connected to, and no proxy. Besides:
+
+- Only `wss` is allowed, which is encrypted. `ws` is for private addresses, with
+  `http.allow_private`, and for no others.
+- A redirect is not followed. All that is sent later is checked against the address that the
+  plugin gave, so the connection has to be to that one.
+- A plugin can set headers for opening the connection, apart from those that belong to the
+  protocol itself.
+- igor closes all connections of a plugin when that ends or is stopped.
+
 ## Commands
 
 There is one deliberate way out of the workspace: a [command](commands.md), which is a
@@ -48,7 +62,7 @@ Each tool call is stopped at the timeout or the
 iteration limit, whichever comes first. A script cannot catch either.
 
 The one exception is the plugin of a [thread](threads.md), which only the config
-can start. It has neither limit. It is stopped when you stop it or `igor-server`, and when
+can start. It has neither limit. It can also keep up to five connections open. It is stopped when you stop it or `igor-server`, and when
 its code changes, and it cannot catch that either.
 
 ## What is not sandboxed

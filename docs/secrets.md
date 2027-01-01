@@ -68,6 +68,24 @@ adds it to the address. The script never holds the value:
 let reply = http_request("GET", "https://api.weather.example/now?city=Oslo", "", {}, "weather")
 ```
 
+### In a websocket
+
+The plugin of a thread can send a secret on a [connection](threads.md#staying-connected-to-a-service)
+that it keeps open, in the headers with which it opens it or in a message:
+
+```basic
+let ws = ws_open("wss://gateway.example.com", {"Authorization": "Bearer " + secret("gateway")})
+ws_send(ws, json_stringify({"op": "identify", "token": secret("gateway")}))
+```
+
+Each message is checked like a request, against the host that the connection was opened to. So
+`hosts` has to name that host, which is often another than the one for ordinary requests, such as
+`gateway.example.com` beside `api.example.com`. For `wss` the usual port is 443. A name stands for
+that host alone, not for others that end in it. If a service sends you on to a host of its choice,
+list all that it may choose.
+
+A secret with `query` or `address` cannot be used for the address of a websocket.
+
 ### A secret that is a whole address
 
 Some services, such as Discord and Slack, give you an address to send to, and no key.
@@ -119,9 +137,9 @@ are four things around it:
    changed, you are asked again, and `show` begins with what is different.
 2. **It goes only to its hosts,** if you list them. A request with the value in its
    address, headers or body is not sent to a host or port that is not on the list,
-   nor is a redirect to one followed. Without a list it may go to any host, the
+   nor is a redirect to one followed. The same goes for a message on a websocket. Without a list it may go to any host, the
    question to you says so, and your approval is all that decides where it goes. With
-   or without a list, the address has to be `https`, except for a private address if
+   or without a list, the address has to be `https` or `wss`, except for a private address if
    `http.allow_private` is on.
 3. **A check of the code.** When a plugin is written, igor looks for places where the
    value, or something worked out from it such as its length, could be read: a

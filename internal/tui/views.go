@@ -61,7 +61,7 @@ func (m *model) rows(w int) []row {
 	case viewTasks:
 		for i, th := range o.Threads {
 			r := row{id: th.Main.ID, lines: []string{fmt.Sprintf("%-9s  %s", "thread", oneLine(th.Main.Name()))}}
-			r.lines = append(r.lines, indent(wrap(th.How+" · "+th.Counts+threadRestarts(th), w-11), strings.Repeat(" ", 11), strings.Repeat(" ", 11))...)
+			r.lines = append(r.lines, indent(wrap(th.How+threadConnected(th)+" · "+th.Counts+threadRestarts(th), w-11), strings.Repeat(" ", 11), strings.Repeat(" ", 11))...)
 			if i == len(o.Threads)-1 && len(o.Tasks) > 0 {
 				r.lines = append(r.lines, "")
 			}
@@ -148,6 +148,13 @@ func (m *model) rows(w int) []row {
 		}
 	}
 	return rows
+}
+
+func threadConnected(th app.Thread) string {
+	if th.Connected == "" {
+		return ""
+	}
+	return " · " + th.Connected
 }
 
 func threadRestarts(th app.Thread) string {

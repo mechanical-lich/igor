@@ -32,6 +32,7 @@ func (r *Registry) ownFunctions() map[string]bool {
 	r.sb.Register(names, none)
 	r.registerNotify(names)
 	r.registerEvents(names)
+	r.registerSockets(names)
 	registerDataLib(names, none)
 	return names
 }

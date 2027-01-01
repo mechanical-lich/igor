@@ -356,8 +356,12 @@ type ThreadState struct {
 	// LastEnd is why it ended the last time that it did so by itself.
 	LastEnd   string    `json:"last_end,omitempty"`
 	LastEndAt time.Time `json:"last_end_at,omitzero"`
-	// BusySince is set if it has not called wait() for long.
+	// BusySince is set if it has not called wait() or ws_read() for long.
 	BusySince time.Time `json:"busy_since,omitzero"`
+	// Connections are the websockets it has open. NotConnected is since when it has none,
+	// if it is a plugin that uses them.
+	Connections  []Connection `json:"connections,omitempty"`
+	NotConnected time.Time    `json:"not_connected,omitzero"`
 
 	LastEvent time.Time    `json:"last_event,omitzero"`
 	Events    int64        `json:"events,omitempty"` // accepted so far
@@ -370,6 +374,14 @@ type ThreadState struct {
 	Pending  []Event       `json:"pending,omitempty"`
 	Failures []SendFailure `json:"failures,omitempty"`
 	Seen     []string      `json:"seen,omitempty"` // of the ids, a hash
+}
+
+// Connection is a websocket that the plugin of a thread has open.
+type Connection struct {
+	Host  string    `json:"host"`
+	Since time.Time `json:"since"`
+	// LastMessage is when the latest message came, to the minute, or zero.
+	LastMessage time.Time `json:"last_message,omitzero"`
 }
 
 func (s *Store) statePath(name string) string {
@@ -479,6 +491,7 @@ func (s *ThreadState) LastHour(now time.Time) (accepted, dropped int) {
 func (s *ThreadState) Clone() *ThreadState {
 	c := *s
 	c.Hour, c.Pending, c.Failures, c.Seen = slices.Clone(s.Hour), slices.Clone(s.Pending), slices.Clone(s.Failures), slices.Clone(s.Seen)
+	c.Connections = slices.Clone(s.Connections)
 	return &c
 }
 
@@ -556,13 +569,34 @@ func (s *Store) How(th *Thread, long bool) string {
 	case !s.serverRunning():
 		return "not running, as igor-server is not"
 	case state.Life == IsRunning && !state.BusySince.IsZero():
-		return "running since " + s.Show(state.Since) + ", but has not called wait() since " + s.Show(state.BusySince)
+		return "running since " + s.Show(state.Since) + ", but has not called wait() or ws_read() since " + s.Show(state.BusySince)
 	case state.Life == IsRunning:
 		return "running since " + s.Show(state.Since)
 	case state.Life == Restarting:
 		return "ended, starts again at " + s.when(state.Again) + reason(state.LastEnd)
 	}
 	return "not started yet; if it stays so, look at what igor-server says"
+}
+
+// Connected says which websockets a thread has open, or that it has none. It is empty for a
+// thread that does not run or does not use them.
+func (s *Store) Connected(th *Thread) string {
+	state := th.State
+	if state.Life != IsRunning || th.Waits() != nil || !s.serverRunning() {
+		return ""
+	}
+	var all []string
+	for _, c := range state.Connections {
+		last := "no message yet"
+		if !c.LastMessage.IsZero() {
+			last = "last message " + s.Show(c.LastMessage)
+		}
+		all = append(all, fmt.Sprintf("connected to %s since %s, %s", OneLine(c.Host, 100), s.Show(c.Since), last))
+	}
+	if len(all) == 0 && !state.NotConnected.IsZero() {
+		return "not connected since " + s.Show(state.NotConnected)
+	}
+	return strings.Join(all, "; ")
 }
 
 // Counts says how many events there were.
@@ -592,6 +626,9 @@ func (s *Store) threadListing(b *strings.Builder, all []*Thread) {
 	}
 	w.Flush()
 	for _, th := range all {
+		if text := s.Connected(th); text != "" {
+			fmt.Fprintf(b, "  %s is %s\n", th.Name, text)
+		}
 		if waits := th.Waits(); waits != nil && !th.Main.Stopped {
 			fmt.Fprintf(b, "  %s: %s\n    To look at it and decide: %s\n", th.Name, OneLine(waits.PausedReason, 600), waits.ToResume())
 		} else if th.State.LastEnd != "" && waits == nil {
@@ -608,6 +645,9 @@ func (s *Store) threadDetails(b *strings.Builder, sch *Schedule) {
 	}
 	line(b, "Thread", "%s", th.Name)
 	line(b, "State", "%s", s.How(th, true))
+	if text := s.Connected(th); text != "" {
+		line(b, "Websocket", "%s", text)
+	}
 	line(b, "Events", "%s", s.Counts(th))
 	line(b, "Restarts", "%d", th.State.Restarts)
 	if th.State.LastEnd != "" {

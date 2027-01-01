@@ -7,7 +7,8 @@
 //     replaced in one step, so nobody reads one that is half written.
 //   - Network: requests are checked against the host allowlist, and the
 //     address actually dialled is checked so private and loopback addresses
-//     stay unreachable even through redirects or DNS tricks.
+//     stay unreachable even through redirects or DNS tricks. The same goes for
+//     websockets. See websocket.go.
 //   - Secrets: a script gets only those the user approved for its plugin, and
 //     a request or file that contains one is refused unless the user allows it
 //     to go there. See secrets.go.
@@ -40,6 +41,9 @@ type Sandbox struct {
 	commands     *commands.Set
 	confirm      func(ctx context.Context, run CommandRun) error
 	pluginLogs   string // the folder for what plugins log; "" if that is off
+
+	// For opening websockets, with wss and with ws; see websocket.go.
+	secureSockets, plainSockets *http.Client
 }
 
 // New opens the workspace, creating it if needed.
@@ -52,7 +56,11 @@ func New(cfg config.Config) (*Sandbox, error) {
 		return nil, fmt.Errorf("open workspace: %w", err)
 	}
 	kept := secrets.Open(cfg.SecretsPath(), cfg.Workspace, cfg.HTTP.AllowPrivate)
+	secure, plain := newSocketClients(cfg.HTTP)
 	return &Sandbox{
+		secureSockets: secure,
+		plainSockets:  plain,
+
 		secrets:      kept,
 		commands:     cfg.Commands,
 		pluginLogs:   cfg.PluginLogDir(),

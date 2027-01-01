@@ -198,7 +198,7 @@ change. See [Threads](threads.md#settings).
 |---|---|
 | `http.allow_hosts` | Host names plugins may contact. Empty means any public host. It does not count for what igor itself fetches to install. |
 | `http.allow_private` | For plugins, and for what igor fetches to [install](installing.md): allow loopback, private-network and link-local addresses. |
-| `http.timeout_seconds`, `http.max_body_bytes` | Limits on each plugin HTTP request. |
+| `http.timeout_seconds`, `http.max_body_bytes` | Limits on each plugin HTTP request. For a [websocket](threads.md#staying-connected-to-a-service) they are the time for opening it and for sending a message, and the size of one message in either direction. |
 
 ## Limits
 

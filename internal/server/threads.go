@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,7 +31,7 @@ import (
 type pace struct {
 	first, most time.Duration // before a plugin that has ended is started again
 	well        time.Duration // running for so long wipes out how often it ended before
-	busy        time.Duration // without wait() is worth telling the user about
+	busy        time.Duration // without wait() or ws_read() is worth telling the user about
 	flush       time.Duration // between writing down what can wait
 }
 
@@ -112,6 +113,7 @@ func (s *Server) openThreads() {
 		}
 		th := &liveThread{server: s, conf: conf, mainID: rec.Main.ID, state: rec.State}
 		th.state.Life, th.state.Since, th.state.Restarts, th.state.BusySince = tasks.NotRunning, s.store.Now(), 0, time.Time{}
+		th.state.Connections, th.state.NotConnected = nil, time.Time{}
 		if p := th.state.Pending; len(p) > 0 && p[0].Sending {
 			th.failed(p[0], errUnsure)
 			th.state.Pending = p[1:]
@@ -280,6 +282,7 @@ func (th *liveThread) setLife(life tasks.Life, again time.Time) {
 		th.state.Life, th.state.Since = life, now
 	}
 	th.state.Again, th.state.BusySince = again, time.Time{}
+	th.state.Connections, th.state.NotConnected = nil, time.Time{}
 	th.save()
 }
 
@@ -452,6 +455,7 @@ func (th *liveThread) keepRunning(ctx context.Context, rec *tasks.Thread) {
 			return
 		default:
 			th.watchBusy(r)
+			th.watchConnections(r)
 			return
 		}
 	}
@@ -656,6 +660,23 @@ func (th *liveThread) watchBusy(r *liveRun) {
 	th.state.BusySince = since
 	th.save()
 	if !since.IsZero() {
-		th.server.sayf("thread %s has not called wait() for %s. It may be in a loop that never waits", th.conf.Name, th.server.threads.busy)
+		th.server.sayf("thread %s has not called wait() or ws_read() for %s. It may be in a loop that never waits", th.conf.Name, th.server.threads.busy)
 	}
+}
+
+// watchConnections writes down which websockets the plugin has open, for the lists. When the
+// last message came is written once a minute at most, as they can come all the time.
+func (th *liveThread) watchConnections(r *liveRun) {
+	open, none := r.life.Connections()
+	th.mu.Lock()
+	defer th.mu.Unlock()
+	var now []tasks.Connection
+	for _, c := range open {
+		now = append(now, tasks.Connection{Host: c.Host, Since: c.Since.Round(0), LastMessage: c.LastMessage.Truncate(time.Minute)})
+	}
+	if none = none.Round(0); slices.Equal(now, th.state.Connections) && none.Equal(th.state.NotConnected) {
+		return
+	}
+	th.state.Connections, th.state.NotConnected = now, none
+	th.save()
 }

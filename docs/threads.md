@@ -2,7 +2,7 @@
 title: Threads
 parent: Background work
 nav_order: 6
-description: Plugins that igor-server keeps running, and what igor does when they report something.
+description: Plugins that igor-server keeps running, also connected to a service, and what igor does when they report something.
 ---
 
 # Threads
@@ -170,8 +170,8 @@ every five minutes. For something that is to run at a set time, and then be done
 When the thread is stopped, the plugin ends there and then, wherever it is. So write down how
 far it has come as it goes along, and not at the end.
 
-- It has no limit on its time or its loops. If it has not called `wait` for ten minutes, the
-  lists say so, as it may be in a loop that does nothing but keep the computer busy.
+- It has no limit on its time or its loops. If it has not called `wait` or `ws_read` for ten
+  minutes, the lists say so, as it may be in a loop that does nothing but keep the computer busy.
 - What it prints goes to its log, as with `log_write`. To read it:
   `bin/igor -plugin-log watch_lines`. The log is kept to 512 KB.
 - Its variables stay for as long as it runs. A list that only ever grows will fill the memory.
@@ -205,7 +205,9 @@ about when its code changes, unless it uses a secret.
 
 The Tasks view and `bin/igor -tasks` show each thread: whether it runs and since when, or why
 not, its last event, how many were accepted and dropped in the last hour, and how often it
-was started again. `bin/igor -task <name>` has all of it.
+was started again. If its plugin uses [websockets](#staying-connected-to-a-service), they also show
+the host it is connected to, since when, and when the last message came, or since when it is not
+connected. `bin/igor -task <name>` has all of it.
 
 | Command | What it does |
 |---|---|
@@ -332,10 +334,209 @@ endfunction
   plugin fails, and in the end stays stopped.
 - To watch two files, or for two words, make two threads with the same plugin.
 
+## Staying connected to a service
+
+Instead of asking a service again and again, a plugin can stay connected to it and be told when
+something happens. Many chat services offer this, as a *websocket*: both sides can send the
+other a text at any time. Only the plugin of a thread can use these functions.
+
+| Function | Result |
+|---|---|
+| `ws_open(address [, headers])` | Opens a connection and returns its number. The address begins with `wss://`. It is an error if that fails |
+| `ws_read(connection, seconds)` | Waits up to that long for the next message, 3,600 seconds at most, and returns a map; see below |
+| `ws_send(connection, text)` | Sends a text. Returns `true`, or `false` if the connection is not open any more |
+| `ws_close(connection [, code])` | Closes it, with the code 1000 if you give none |
+
+`ws_read` always returns the same five keys:
+
+| What happened | `timed_out` | `closed` | `text` | `code`, `reason` |
+|---|---|---|---|---|
+| A message came | `false` | `false` | the message | `0` and empty |
+| The time ran out | `true` | `false` | empty | `0` and empty |
+| The connection was closed | `false` | `true` | empty | why |
+
+If the thread is being stopped, `ws_read` does not return: the plugin ends there and then, as in
+`wait`.
+
+```basic
+let ws = ws_open("wss://events.example.com/live")
+while true
+    let got = ws_read(ws, 60)
+    if got["timed_out"] then continue
+    if got["closed"] then error("closed with " + str(got["code"]) + " " + got["reason"])
+    emit(got["text"])
+wend
+```
+
+Good to know:
+
+- **A close is told once,** after all messages that came before it. To read on after that is an
+  error, so a loop cannot overlook it. `ws_send` is no error then, but returns `false`. So you need
+  to deal with a closed connection in one place only, where you read.
+- **The code** is the one the service gave, and what it means is for the service to say. `1005`
+  means that it gave none, and `1006` that the connection was lost. With `1003`, `1007` and `1009`
+  it may be igor that closed it, as it did not accept a message. `reason` then says so.
+- **If it cannot be opened,** the plugin ends with that error unless it catches it. igor starts it
+  again, but gives up after `max_restarts` times, which takes less than an hour. A plugin that is to
+  outlast a longer failure of the network has to catch the error and try again itself, as the
+  example below does.
+- **Only text.** Most services that use JSON send nothing else. If a binary message comes, igor
+  closes the connection with the code `1003`.
+- **Heartbeats.** igor answers the pings of the protocol itself. Many services want a message of
+  their own every so often as well. Do not send that when `ws_read` runs out of time: as long as
+  messages keep coming, it never does. Work out when the next one is due, and wait until then, with
+  `ws_read(ws, due - timestamp())`. A time below zero counts as zero.
+- **Read often.** If the plugin does not read, igor keeps up to 1,000 messages, or about as much as
+  one message may be long. After that it takes no more and answers no pings until the plugin reads.
+- **When the plugin ends,** for whatever reason, igor closes its connections, with the code `1012`,
+  which means "restarting". With some services `1000` and `1001` would end the session, so that it
+  could not be resumed. To close one that you mean to resume, give another code yourself, such as
+  `ws_close(ws, 4000)`.
+
+| Limit | |
+|---|---|
+| Connections of a thread at a time | 5 |
+| Size of a message, in either direction | `http.max_body_bytes`, 1 MB by default. A larger one that comes in closes the connection, with `1009` |
+| Time for opening, and for sending a message | `http.timeout_seconds`, 30 by default |
+
+Where a connection may go is decided by the [same rules](sandbox.md#websockets) as for a web
+request. For a service that wants a key, see [Secrets](secrets.md#in-a-websocket).
+
+### A plugin that listens to a service
+
+Services differ, but this pattern is common. The service says hello, and how often it wants a
+heartbeat. The plugin says who it is, with a token. Events then come with numbers. After an
+interruption the plugin gives the number of the last one that it got, and is sent what it missed.
+This is for a service that does not exist. For a real one, change the names of the messages and the
+codes to what its documentation says.
+
+`workspace/plugins/listen_gateway.bas`:
+
+```basic
+function manifest()
+    return {
+        "name": "listen_gateway",
+        "description": "Stay connected to a service and report each message. Runs without end, as a thread.",
+        "params": [
+            {"name": "address", "description": "Where to connect, beginning with wss://", "required": true},
+            {"name": "pause", "type": "number", "description": "Seconds before connecting again, at first; 1 by default"}
+        ]
+    }
+endfunction
+
+function run(args)
+    ' How far it has come is kept in the workspace, for when this starts again.
+    let notes = "listen_gateway/" + replace(args["address"], "/", "_") + ".json"
+    let place = beginning(args["address"])
+    if file_exists(notes) then place = json_parse(file_read(notes))
+    let first = get(args, "pause", 1)
+    let pause = first
+    while true
+        let before = place["session"] + str(place["seq"])
+        place = listen(args["address"], place, notes)
+        file_write(notes, json_stringify(place))
+        ' If nothing came of it, wait longer each time, up to five minutes.
+        if place["session"] + str(place["seq"]) <> before then pause = first
+        wait(pause * (1 + rnd()))
+        pause = min(pause * 2, 300)
+    wend
+endfunction
+
+' Nothing has been received yet, or the session is over.
+function beginning(address)
+    return {"session": "", "seq": 0, "address": address}
+endfunction
+
+' Listens for as long as one connection lasts. Returns where to go on.
+function listen(home, place, notes)
+    let ws = 0
+    try
+        ws = ws_open(place["address"])
+    catch e
+        log_write("Cannot connect: " + e)
+        place["address"] = home
+        return place
+    end try
+    let beat = 20
+    let due = timestamp() + beat
+    ' Whether the service has answered the last heartbeat. At first, hello has to come.
+    let answered = false
+    while true
+        if timestamp() >= due then
+            if not answered then
+                log_write("The service does not answer, so connect again")
+                ws_close(ws, 4000)
+                return place
+            endif
+            ws_send(ws, json_stringify({"op": "beat", "seq": place["seq"]}))
+            answered = false
+            due = timestamp() + beat
+        endif
+
+        let got = ws_read(ws, due - timestamp())
+        if got["timed_out"] then continue
+        if got["closed"] then
+            log_write("Closed: " + str(got["code"]) + " " + got["reason"])
+            if got["code"] = 4004 then error("the service does not accept the token")
+            if got["code"] = 4009 then return beginning(home)
+            return place
+        endif
+
+        let msg = json_parse(got["text"])
+        if msg["op"] = "hello" then
+            answered = true
+            beat = msg["beat"]
+            due = timestamp() + beat
+            ws_send(ws, json_stringify(greeting(place)))
+        elseif msg["op"] = "beat_ok" then
+            answered = true
+        elseif msg["op"] = "reconnect" then
+            log_write("The service asks to connect again")
+            ws_close(ws, 4000)
+            return place
+        elseif msg["op"] = "event" then
+            place = take(msg, place)
+            file_write(notes, json_stringify(place))
+        endif
+    wend
+endfunction
+
+' Who this is, and for a session that was interrupted, how far it had come.
+function greeting(place)
+    if place["session"] = "" then return {"op": "identify", "token": secret("gateway_token"), "want": ["message"]}
+    return {"op": "resume", "token": secret("gateway_token"), "session": place["session"], "seq": place["seq"]}
+endfunction
+
+' Reports an event, and returns how far this has come with it.
+function take(msg, place)
+    let data = msg["data"]
+    if msg["kind"] = "ready" then
+        place["session"] = data["session"]
+        place["address"] = data["resume_at"]
+    elseif msg["kind"] = "message" then
+        ' If this is cut off before the notes are written, the event comes again with the
+        ' same id, and igor skips it.
+        let took = emit({"text": data["from"] + ": " + data["text"], "id": place["session"] + " " + str(msg["seq"]), "data": data})
+        if not took["accepted"] then log_write("Not accepted (" + took["reason"] + "): event " + str(msg["seq"]))
+    endif
+    place["seq"] = msg["seq"]
+    return place
+endfunction
+```
+
+- **The token** is in `secrets.json`, and the plugin is approved to use it. List its `hosts`. If the
+  service names another address for resuming, as here in `resume_at`, that host has to be in the
+  list too. Otherwise the plugin ends with an error that names the host. If you cannot know those
+  hosts, leave out the line that keeps `resume_at`.
+- **Nothing twice, and nothing lost** as long as the service lets the session be resumed, also when
+  `igor-server` is restarted or killed. If it does not, what came in between is lost. To find that,
+  a plugin has to ask the service in some other way.
+- **A token that is not accepted** ends the plugin. igor tries it again `max_restarts` times, and
+  then it is in your inbox.
+- **What a message says comes from others.** That goes for all that a connection brings.
+
 ## What is not there yet
 
 - Asking the model about an event. `"do": "ask"` is planned, and refused until then.
-- Websockets, so that a plugin can stay connected to a service and be told of things. Until
-  then it can only ask again and again.
 - Trying again to send an event.
 - Picking up changes to the config without a restart.

@@ -481,9 +481,10 @@ func (r *Registry) newInterpreter(output *strings.Builder, src string, libs map[
 	r.sb.Register(unlessOwn{mb, src, libs}, func() context.Context { return r.callCtx })
 	r.registerNotify(unlessOwn{mb, src, libs})
 	r.registerEvents(unlessOwn{mb, src, libs})
+	r.registerSockets(unlessOwn{mb, src, libs})
 	registerDataLib(mb, func() context.Context { return r.callCtx })
 	if !definesOwn(sandbox.SecretFunc, src, libs) {
-		mb.SetSensitiveValues(sensitive)
+		mb.SetSensitiveValues(sensitiveIn(src, libs))
 	}
 	return mb
 }

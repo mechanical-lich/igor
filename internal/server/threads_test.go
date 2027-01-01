@@ -658,7 +658,7 @@ func TestAPluginThatNeverWaits(t *testing.T) {
 	r.approve("feed")
 	r.stepUntil("the user is told", func() bool { return !r.thread("feed").State.BusySince.IsZero() })
 	r.store.SetServerCheck(func() bool { return true })
-	if !strings.Contains(r.store.Listing(), "but has not called wait() since") || r.thread("feed").State.Life != tasks.IsRunning {
+	if !strings.Contains(r.store.Listing(), "but has not called wait() or ws_read() since") || r.thread("feed").State.Life != tasks.IsRunning {
 		t.Errorf("listing:\n%s", r.store.Listing())
 	}
 	r.store.StopThread("feed") // which works in such a loop too

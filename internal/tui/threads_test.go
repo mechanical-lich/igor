@@ -3,6 +3,10 @@ package tui
 import (
 	"path/filepath"
 	"testing"
+	"time"
+
+	"github.com/mechanical-lich/igor/internal/filelock"
+	"github.com/mechanical-lich/igor/internal/tasks"
 )
 
 const threadSettings = plainSettings + `, "threads": {"feed": {"plugin": "watch", "events": {"do": "notify", "to": "post"}}}`
@@ -25,6 +29,16 @@ func TestThreadsOnTheScreen(t *testing.T) {
 	s.write("yes")
 	s.press("enter")
 	s.shows("not running, as igor-server is not")
+	// As if igor-server ran.
+	cfg := s.app.Config()
+	lock, err := filelock.TryAcquire(cfg.ServerLockPath())
+	if err != nil || lock == nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	at := time.Now()
+	s.store.SaveThreadState(&tasks.ThreadState{Name: "feed", Life: tasks.IsRunning, Since: at, Connections: []tasks.Connection{{Host: "gateway.example.com", Since: at}}})
+	s.shows("connected to gateway.example.com since")
 	s.press("x")
 	s.shows("Stop this thread?")
 	s.press("y")

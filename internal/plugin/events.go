@@ -73,10 +73,13 @@ func (r *Registry) OnEmit(take func(ctx context.Context, e Event) (Verdict, erro
 func (r *Registry) Threads() config.Threads { return r.threads }
 
 // Life is how a plugin that runs without end is doing. It can be read while that runs.
-type Life struct{ busySince atomic.Int64 }
+type Life struct {
+	busySince atomic.Int64
+	sockets   sockets
+}
 
-// BusySince is when the plugin last came back from wait(), or began. It is zero while it
-// waits.
+// BusySince is when the plugin last came back from wait() or ws_read(), or began. It is
+// zero while it waits.
 func (l *Life) BusySince() time.Time {
 	if at := l.busySince.Load(); at != neverWaits && at != 0 {
 		return time.Unix(0, at)
@@ -90,10 +93,12 @@ func (l *Life) waits() { l.busySince.Store(neverWaits) }
 // Continue runs a plugin until it ends by itself or ctx is done, with no limit on its time
 // or its loops. It returns what the plugin returned, as text.
 //
-// Nothing is collected while it runs: what it prints goes to its log.
+// Nothing is collected while it runs: what it prints goes to its log. When it returns, all
+// connections of the plugin are closed.
 func (r *Registry) Continue(ctx context.Context, name, argsJSON string, life *Life) (string, error) {
 	r.life = life
 	defer func() { r.life = nil }()
+	defer life.sockets.closeAll()
 	life.busy()
 	printed, value, _, err := r.callValue(ctx, name, argsJSON, asContinuous)
 	if err != nil {
@@ -138,7 +143,7 @@ func (r *Registry) registerEvents(to sandbox.Registrar) {
 		}
 		life := r.life
 		if r.running == nil || life == nil {
-			return nil, errors.New(`wait can only be used in a plugin that igor-server runs without end, which only the user can set up, under "threads" in the config. Anywhere else a plugin has to finish. Up to here this one worked`)
+			return nil, onlyInThread(WaitFunc)
 		}
 		life.waits()
 		defer life.busy()

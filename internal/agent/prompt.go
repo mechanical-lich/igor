@@ -448,7 +448,8 @@ const promptNotify = `
 
 // promptThreads is only there if the user's config has threads.
 const promptThreads = `
-- Events: a plugin that the user's config names as a thread is kept running by igor-server, so its run loops without end. It reports events with emit(text) or emit({"text": ..., "id": ..., "data": ...}); one with an id seen before is skipped. It returns {"accepted", "reason"}. wait(seconds) pauses the loop; it works only in a thread, so run_plugin stops there. Editing a thread's plugin stops the thread until the user approves it`
+- Events: a plugin that the user's config names as a thread is kept running by igor-server, so its run loops without end. It reports events with emit(text) or emit({"text": ..., "id": ..., "data": ...}); one with an id seen before is skipped. It returns {"accepted", "reason"}. wait(seconds) pauses the loop; it works only in a thread, so run_plugin stops there. Editing a thread's plugin stops the thread until the user approves it
+- Websockets, only in a thread: ws_open("wss://...", headers) connects and returns a number c. ws_read(c, seconds) waits for the next message and returns {"text", "timed_out", "closed", "code", "reason"}; once closed is true, open a new one. ws_send(c, text) sends. ws_close(c, code) closes. If the service wants heartbeats, keep the time the next one is due and read with ws_read(c, due - timestamp()): while messages keep coming, no read times out`
 
 const promptPrint = `
 

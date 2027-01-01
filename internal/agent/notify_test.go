@@ -281,7 +281,7 @@ func TestInstructionsAboutProgress(t *testing.T) {
 func TestInstructionsAboutThreads(t *testing.T) {
 	ag, _ := setup(t, &scriptedModel{}, nil)
 	without := systemPrompt(toldOf(ag.plugins, false, true))
-	if strings.Contains(without, "emit(") || strings.Contains(without, "wait(") {
+	if strings.Contains(without, "emit(") || strings.Contains(without, "wait(") || strings.Contains(without, "ws_") {
 		t.Error("without threads nothing should be said of them")
 	}
 	cfg := config.Default()
