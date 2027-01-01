@@ -182,8 +182,8 @@ The first version of the full-screen interface is done. Left for later:
 
 - ~~Random numbers in plugins: the model wrote `rnd` without parentheses~~ done: a function that takes no arguments can be called without them, since mechanical-basic v1.5.0
 - ~~Whole-number division in plugins: both of qwen4's wrong answers on the first plugin-writing run came from it~~ done on 2026-12-30: the language notes now say when a variable is whole without looking it, and mechanical-basic v1.6.0 warns when a plugin is saved with a `/` between two values that are not visibly decimal. With both, 41 of 42 runs were correct and none failed on division
-- Warn when a profile's `reasoning_effort` is not one the model accepts. gemma4 ignores `low` without saying so
-- An option in `igor-eval` to unload the server's models before a run, for comparing profiles fairly
+- ~~Warn when a profile's `reasoning_effort` is not one the model accepts. gemma4 ignores `low` without saying so~~ done, for Ollama 0.35.0 or later. See [Thinking levels](docs/model-profiles.md#thinking-levels)
+- ~~An option in `igor-eval` to unload the server's models before a run, for comparing profiles fairly~~ done: `-unload`, which `make eval-profiles` uses. See [Comparing profiles](docs/evaluating.md#comparing-profiles)
 - Eval tasks for schedules, the inbox and notes, which no task set covers
 - Checks in the eval on what a run left in the workspace, not only on its answer: that a plugin was written, or what a file contains
 - ~~Switching chats from inside a running session~~ done: the full-screen interface. See [The screen](docs/screen.md)

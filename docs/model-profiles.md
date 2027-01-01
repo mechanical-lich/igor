@@ -59,6 +59,38 @@ choosing another model never changes what plugins may reach.
 - **Mistakes.** Every profile is checked when igor starts, not only the one in use.
   If there are profiles, one has to be chosen, by `profile` or `-profile`.
 
+## Thinking levels
+
+Which values of `reasoning_effort` do something depends on the model. On Ollama there are
+these kinds:
+
+| The model | What to set |
+|---|---|
+| Has levels, such as `low`, `medium` and `high` | One of its own levels. Some also accept `"none"`, for no thinking. |
+| Can only think or not think | `"none"`, or nothing to let it think. `"low"` does not make it think less: it counts as thinking on. |
+| Always thinks | One of its levels if it has any. With `"none"` it thinks at its lowest level. |
+| Does not think | Nothing. Ollama may refuse requests that ask for thinking. |
+
+Ollama does not say so when it is given a value the model does not have. It uses the model's
+default. So igor asks Ollama what the model accepts and warns you, with what the model does
+accept, what igor sends and what Ollama makes of it. You see the warning when a chat starts
+or changes to the profile, when `igor-server` starts, in the output of `igor-eval` and in
+`bin/igor -profiles`. The last two wait for the answer, for up to 10 seconds, and say so if they could not find
+out what the model accepts. A chat does not
+wait, so with `-plain` a late warning comes before a later prompt, and with `-p` it can be
+missing.
+
+There is nothing to check if the server is not Ollama or `reasoning_effort` is empty. Ollama
+can say what a model accepts since version 0.35.0, but does not know it of every model. If a
+chat shows no warning, `bin/igor -profiles` tells you whether that is because all is well.
+To see its answer yourself, look for `thinking` in:
+
+```bash
+curl -s http://localhost:11434/api/show -d '{"model": "qwen4:latest"}'
+```
+
+`false` there is igor's `"none"`, and `true` is thinking without a level.
+
 ## Changing profile in a chat
 
 Press Ctrl-P to choose another profile, or type `/profile <name>` with

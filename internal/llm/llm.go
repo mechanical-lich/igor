@@ -343,6 +343,10 @@ func send(ctx context.Context, client *http.Client, endpoint, apiKey string, req
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	return do(client, req, apiKey)
+}
+
+func do(client *http.Client, req *http.Request, apiKey string) (*http.Response, error) {
 	if apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 	}

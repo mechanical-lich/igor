@@ -103,6 +103,13 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	// Beside the work, which must not wait for a model server. A prompt task can
+	// be on any profile, so all of them count.
+	go llm.ThinkingWarnings(ctx, cfg, func(_, warning string, _ error) {
+		if warning != "" {
+			say("warning: " + warning)
+		}
+	})
 	told := make(chan struct{})
 	go func() {
 		defer close(told)

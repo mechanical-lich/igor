@@ -12,15 +12,18 @@ WITHOUT  =
 OUT      =
 PROFILES =
 SUITE    = standard
+UNLOAD   =
 
 PLATFORMS    = darwin-arm64 darwin-amd64 linux-arm64 linux-amd64 linux-arm
 DIST_TARGETS = $(addprefix dist-,$(PLATFORMS))
 
+UNLOAD_FLAG  = $(if $(UNLOAD),$(if $(filter yes,$(UNLOAD)),-unload,$(if $(filter no,$(UNLOAD)),,$(error UNLOAD must be yes or no, not "$(UNLOAD)"))))
 PROFILE_FLAG = $(if $(PROFILE),-profile '$(PROFILE)')
 EVAL = go run ./cmd/igor-eval $(PROFILE_FLAG) \
 	$(if $(RUNS),-runs '$(RUNS)') \
 	$(if $(TASK),-task '$(TASK)') \
-	$(if $(WITHOUT),-without '$(WITHOUT)')
+	$(if $(WITHOUT),-without '$(WITHOUT)') \
+	$(UNLOAD_FLAG)
 EVAL_OUT  = $(if $(OUT),-out '$(OUT)')
 EVAL_MODE = $(if $(MODE),-mode '$(MODE)')
 
@@ -42,7 +45,7 @@ help: ## List the targets
 	@awk -F ':.*## ' '/^[a-z-]+:.*## / { printf "  %-15s %s\n", $$1, $$2 }' Makefile
 	@echo
 	@echo "One platform: $(DIST_TARGETS)"
-	@echo "Variables:    PROFILE, ARGS (extra flags); for evals also RUNS, TASK, MODE, WITHOUT, OUT"
+	@echo "Variables:    PROFILE, ARGS (extra flags); for evals also RUNS, TASK, MODE, WITHOUT, OUT, UNLOAD=yes|no"
 
 run: ## Run igor from source, e.g. make run ARGS="-resume"
 	@go run ./cmd/igor $(PROFILE_FLAG) $(ARGS)
@@ -93,14 +96,17 @@ else
 	$(EVAL) $(EVAL_MODE) -seed eval/plugins -tasks eval/plugin-tasks.json $(EVAL_OUT) $(ARGS)
 endif
 
+# Each profile starts with no model loaded, unless UNLOAD=no: one left over from
+# the profile before would take memory from the next and make it look slow.
 # The trap stops the whole comparison on Ctrl-C, not just the current profile.
 eval-profiles: ## Run SUITE (standard, writing or plugins) for each of PROFILES in turn
 	$(if $(strip $(PROFILES)),,$(error Say which profiles, e.g. make eval-profiles PROFILES="qwen4 gemma4"))
 	$(if $(SUITE_TARGET),,$(error SUITE must be standard, writing or plugins, not "$(SUITE)"))
+	$(if $(UNLOAD_FLAG),)
 	@trap 'exit 130' INT; \
 	out='$(OUT)'; out=$${out:-eval-results/profiles-$(SUITE)-$$(date +%Y%m%d-%H%M%S)}; \
 	for p in $(PROFILES); do \
-		$(MAKE) --no-print-directory $(SUITE_TARGET) PROFILE="$$p" OUT="$$out/$$p" || exit 1; \
+		$(MAKE) --no-print-directory $(SUITE_TARGET) PROFILE="$$p" OUT="$$out/$$p" UNLOAD='$(or $(UNLOAD),yes)' || exit 1; \
 	done; \
 	echo "Results are in $$out"
 

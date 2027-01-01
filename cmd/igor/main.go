@@ -14,6 +14,7 @@ import (
 
 	"github.com/mechanical-lich/igor/internal/app"
 	"github.com/mechanical-lich/igor/internal/config"
+	"github.com/mechanical-lich/igor/internal/llm"
 	"github.com/mechanical-lich/igor/internal/plugin"
 	"github.com/mechanical-lich/igor/internal/safetext"
 )
@@ -225,8 +226,19 @@ func removeChat(a *app.App, id string) error {
 
 func printProfiles(a *app.App) {
 	cfg := a.Config()
+	thinking := map[string]string{}
+	llm.ThinkingWarnings(context.Background(), cfg, func(profile, warning string, err error) {
+		if err != nil {
+			thinking[profile] = "could not check reasoning_effort: " + oneLine(err.Error(), 500)
+			return
+		}
+		thinking[profile] = "warning: " + strings.TrimPrefix(warning, "profile "+profile+": ")
+	})
 	if len(cfg.Profiles) == 0 {
 		fmt.Printf("There are no profiles in the config. igor uses %s.\n", cfg.Using())
+		if text := thinking[""]; text != "" {
+			fmt.Println(text)
+		}
 		return
 	}
 	for _, name := range cfg.ProfileNames() {
@@ -244,6 +256,9 @@ func printProfiles(a *app.App) {
 		}
 		if !p.WritePlugins {
 			fmt.Println("    May not write plugins.")
+		}
+		if text := thinking[name]; text != "" {
+			fmt.Println("    " + text)
 		}
 	}
 	fmt.Println("\n* is in use. For another, start igor, igor-server or igor-eval with: -profile <name>")

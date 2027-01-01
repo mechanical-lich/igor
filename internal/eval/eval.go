@@ -162,6 +162,9 @@ type Options struct {
 	// NewModel returns the client for a run. A fresh client per run keeps
 	// runs independent.
 	NewModel func() llm.Client
+	// Before, if set, is called once, just before the first run and after
+	// everything that can be wrong with the options has been checked.
+	Before func(context.Context)
 	// Progress, if set, is called after each run.
 	Progress func(Result)
 }
@@ -181,6 +184,10 @@ func Run(ctx context.Context, tasks []Task, opts Options) ([]Result, error) {
 	// Before the runs, so that it is there if they are cut short.
 	if err := SaveSettings(opts); err != nil {
 		return nil, err
+	}
+
+	if opts.Before != nil {
+		opts.Before(ctx)
 	}
 
 	var results []Result
