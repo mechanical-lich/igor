@@ -46,9 +46,11 @@ func TestListingAndShowingRoles(t *testing.T) {
 	if _, stderr, code = c.run("", "-role", "nobody", "-p", "x"); code != 1 || !strings.Contains(stderr, `no role "nobody" in the config; there are: igor, storyteller, support`) {
 		t.Errorf("exit %d, %q", code, stderr)
 	}
+	c.mu.Lock()
 	if len(c.requests) != 0 {
 		t.Error("the model was asked something")
 	}
+	c.mu.Unlock()
 
 	c.roles(`{"igor": {"description": "Mine.", "tools": ["read_file"]}}`)
 	if stdout, _, _ = c.run("", "-roles"); !strings.Contains(stdout, "igor (from the config, in place of the built-in one): Mine.") || !strings.Contains(stdout, "warning: the role igor in the config replaces the built-in one") {
@@ -65,6 +67,8 @@ func TestUsingARole(t *testing.T) {
 	c.roles(twoRoles)
 	told := func(want bool) {
 		t.Helper()
+		c.mu.Lock()
+		defer c.mu.Unlock()
 		if last := c.requests[len(c.requests)-1]; strings.Contains(last, "You write stories.") != want {
 			t.Errorf("the model was sent %.300s", last)
 		}
