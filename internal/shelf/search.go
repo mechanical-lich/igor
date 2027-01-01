@@ -83,11 +83,7 @@ func (s *Shelf) Sources(ctx context.Context) string {
 }
 
 func entryLine(e *Entry, r *records, most int) string {
-	what := string(e.Kind)
-	if slices.Contains(e.Flags, flagNotifier) {
-		what = "notification plugin"
-	}
-	text := fmt.Sprintf(`%s %s (%s): "%s"`, e.Name, versionText(e.Version), what, label(e.Description, most))
+	text := fmt.Sprintf(`%s %s (%s): "%s"`, e.Name, versionText(e.Version), e.what(), label(e.Description, most))
 	if rec := r.find(e.Kind, e.Name); rec != nil {
 		text += " [installed: " + versionText(rec.Version) + "]"
 	}
@@ -135,7 +131,7 @@ func (s *Shelf) Search(ctx context.Context, query string) (string, error) {
 		}
 		read++
 		for _, e := range x.Items {
-			in := strings.ToLower(e.Name + " " + e.Description + " " + strings.Join(e.Flags, " "))
+			in := strings.ToLower(e.Name + " " + e.Description + " " + strings.Join(e.Flags, " ") + " " + e.what())
 			score := 0
 			for _, word := range words {
 				if strings.Contains(in, word) {

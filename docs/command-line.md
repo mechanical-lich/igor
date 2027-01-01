@@ -20,7 +20,7 @@ description: Every flag of igor and igor-server.
 | `bin/igor -role <name>` | Use igor in a role. Works with every kind of chat, with `-p`, and with `-resume` and `-chat`, where it changes the role of the saved chat. See [Roles](roles.md). |
 | `bin/igor -roles` | List the roles, with what each can use, and warn about plugins that are not there. |
 | `bin/igor -role <name> -show` | Print the instructions and the names of the tools that the model gets in a role. Without `-role`, those of `igor`. |
-| `bin/igor -tools` | List the loaded tools and any plugins that failed to load. With `-role`, only those of the role. |
+| `bin/igor -tools` | List the loaded tools, the [reply plugins](answering-messages.md#the-reply-plugin) and any plugins that failed to load. With `-role`, only those of the role. |
 | `bin/igor -libraries` | List the libraries in the workspace, with their versions, the plugins that use them and any problems. See [Libraries](libraries.md). |
 | `bin/igor -install <name>` | Install a plugin or library: a name, `<source>/<name>`, an `https` address or a folder, after showing you what it is. With `-replace`, also over what is there. See [Installing plugins](installing.md). |
 | `bin/igor -installed` | List what was installed, from where, and what has been changed since. |

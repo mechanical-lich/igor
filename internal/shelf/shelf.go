@@ -787,7 +787,9 @@ func (s *Shelf) usesOf(rec *Record) []string {
 		}
 	}
 	for _, sch := range s.store.Schedules() {
-		check("the schedule", sch.ID, sch.Name(), sch.Work)
+		if sch.Thread == "" { // for the others the config counts
+			check("the schedule", sch.ID, sch.Name(), sch.Work)
+		}
 	}
 	for _, t := range s.store.Tasks() {
 		if t.Waiting() {
@@ -795,6 +797,12 @@ func (s *Shelf) usesOf(rec *Record) []string {
 		}
 	}
 	for _, th := range s.cfg.Threads {
+		if th.Plugin == rec.Name || slices.ContainsFunc(th.Rules, func(r config.EventRule) bool { return r.Plugin == rec.Name }) {
+			out = append(out, "the thread "+th.Name+" in the config runs it")
+		}
+		if slices.ContainsFunc(th.Rules, func(r config.EventRule) bool { return r.Ask != nil && r.Ask.Reply == rec.Name }) {
+			out = append(out, "the thread "+th.Name+" in the config sends its answers through it")
+		}
 		if slices.ContainsFunc(th.Rules, func(r config.EventRule) bool { return r.To != "" && s.cfg.Destinations.PluginOf(r.To) == rec.Name }) {
 			out = append(out, "the thread "+th.Name+" in the config sends its events through it")
 		}

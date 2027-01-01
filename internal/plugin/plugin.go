@@ -432,7 +432,15 @@ func (r *Registry) Tools() []*Tool {
 	return tools
 }
 
-// Lookup returns the loaded tool with the given name, if the role has it.
+// Plugins returns every plugin of the workspace that is loaded, sorted by name, whatever
+// the role and also if it is not for the model, as a reply plugin is not. It is for those
+// who deal with plugins as such. What a model is offered is Tools.
+func (r *Registry) Plugins() []*Tool {
+	return slices.SortedFunc(maps.Values(r.user), func(a, b *Tool) int { return strings.Compare(a.Name, b.Name) })
+}
+
+// Lookup returns the loaded tool with the given name, if the role has it. That can be a
+// reply plugin, which no model can call.
 func (r *Registry) Lookup(name string) (*Tool, bool) {
 	t := r.find(name)
 	if t == nil || !r.inRole(t) {

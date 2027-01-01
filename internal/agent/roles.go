@@ -211,7 +211,10 @@ func RoleWarnings(cfg config.Config) []string {
 			plugins.ReloadOnly(func(src plugin.Source) bool { return slices.ContainsFunc(named, src.MayDefine) })
 		}
 		for _, one := range r.Plugins {
-			if _, ok := plugins.Lookup(one); ok {
+			if t, ok := plugins.Lookup(one); ok {
+				if t.Replier {
+					out = append(out, fmt.Sprintf("the role %s lists %s, which is a reply plugin. Only igor-server calls those, so the role does not have it", name, one))
+				}
 				continue
 			}
 			why := "but there is no such plugin in the workspace"

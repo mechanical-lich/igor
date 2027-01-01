@@ -60,8 +60,10 @@ const (
 	IndexFormat = 1
 
 	readmeFile = "README.md"
-	// flagNotifier is in the flags of a notification plugin.
+	// flagNotifier is in the flags of a notification plugin, and flagReplier in those of a
+	// reply plugin. The plugin of a thread has no mark in its manifest, and so no flag.
 	flagNotifier = "notifier"
+	flagReplier  = "replier"
 	maxItems     = 5000
 )
 
@@ -87,6 +89,18 @@ type Entry struct {
 	// Files are those of the item, by their name in its folder, each with the SHA-256
 	// of what is in it. There are no paths here, so there is none to check.
 	Files map[string]string `json:"files"`
+}
+
+// what says what it is, in words. Flags that it does not know are ignored, for lists from a
+// later igor.
+func (e *Entry) what() string {
+	switch {
+	case slices.Contains(e.Flags, flagNotifier):
+		return "notification plugin"
+	case slices.Contains(e.Flags, flagReplier):
+		return "reply plugin"
+	}
+	return string(e.Kind)
 }
 
 // Uses is what the code of an item names.
@@ -283,7 +297,7 @@ func facts(reg *plugin.Registry, kind Kind, name string, files map[string]string
 		}
 		return e, lib.Warnings, nil
 	}
-	for _, t := range reg.Tools() {
+	for _, t := range reg.Plugins() {
 		if t.File != path {
 			continue
 		}
@@ -292,7 +306,10 @@ func facts(reg *plugin.Registry, kind Kind, name string, files map[string]string
 		}
 		e.Version, e.Description, e.Requires = t.Release, t.Description, t.Requires
 		if t.Notifier {
-			e.Flags = []string{flagNotifier}
+			e.Flags = append(e.Flags, flagNotifier)
+		}
+		if t.Replier {
+			e.Flags = append(e.Flags, flagReplier)
 		}
 		e.Uses = Uses{t.Secrets().Names, t.Commands()}
 		return e, t.Warnings, nil

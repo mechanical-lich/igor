@@ -242,6 +242,7 @@ func (a *App) openTools(cfg config.Config) (*workbench, error) {
 // Tools is what igor can call, and what is wrong with the plugins it cannot.
 type Tools struct {
 	Tools    []*plugin.Tool
+	Repliers []*plugin.Tool      // reply plugins, which only igor-server calls
 	Errors   map[string]string   // by plugin file name
 	Warnings map[string][]string // by plugin file name
 }
@@ -261,7 +262,8 @@ func (a *App) Tools() (*Tools, error) {
 		return nil, err
 	}
 	defer w.sandbox.Close()
-	return &Tools{w.plugins.Tools(), w.plugins.Errors(), w.plugins.NewWarnings()}, nil
+	repliers := slices.DeleteFunc(w.plugins.Plugins(), func(t *plugin.Tool) bool { return !t.Replier })
+	return &Tools{w.plugins.Tools(), repliers, w.plugins.Errors(), w.plugins.NewWarnings()}, nil
 }
 
 // Libraries reports on the libraries in the workspace. Like Tools it loads the

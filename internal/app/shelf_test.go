@@ -203,3 +203,55 @@ func TestAnUpdateHasToBeApprovedAgain(t *testing.T) {
 		t.Errorf("%q", u.asked)
 	}
 }
+
+// The model can find and propose a reply plugin, but it never has it as a tool.
+func TestTheModelProposesAReplyPlugin(t *testing.T) {
+	for _, mode := range []string{config.PluginsFull, config.PluginsIndex} {
+		a := newApp(t)
+		a.cfg.PluginMode, a.cfg.Limits.MaxSteps = mode, 10
+		folder := putShelf(t, a)
+		code := strings.NewReplacer("chat_tell", "chat_reply", `\"requires\"`, `"requires"`, `"version"`, `"replier": true, "version"`).Replace(chatPlugin)
+		os.MkdirAll(filepath.Join(folder, "plugins/chat_reply"), 0o755)
+		os.WriteFile(filepath.Join(folder, "plugins/chat_reply/chat_reply.bas"), []byte(code), 0o644)
+		if _, _, err := shelf.WriteIndex(folder, false); err != nil {
+			t.Fatal(err)
+		}
+		a.Sources(context.Background())
+		a.SetApprover(&user{yes: true})
+		m := &seenModel{replies: []llm.Message{
+			call("search_plugins", map[string]any{"query": "reply"}),
+			call("install_plugin", map[string]any{"name": "friends/chat_reply"}),
+			call("run_plugin", map[string]any{"name": "chat_reply", "args": map[string]any{"text": "x"}}),
+			call("describe_plugin", map[string]any{"name": "chat_reply"}),
+			call("schedule_plugin", map[string]any{"plugin": "chat_reply", "title": "T", "every": "1h"}),
+		}}
+		turn(t, a, m)
+		for i, want := range []string{"friends/chat_reply 1.0 (reply plugin)", "These reply plugins loaded. You cannot call them", "Only igor-server calls it", "", "Only igor-server calls it"} {
+			if !strings.Contains(m.results[i], want) {
+				t.Errorf("%s, %d: %q is not in %s", mode, i, want, m.results[i])
+			}
+		}
+		if mode == config.PluginsIndex && !strings.Contains(m.results[3], "Only igor-server calls it") {
+			t.Errorf("described: %s", m.results[3])
+		}
+		m = &seenModel{}
+		turn(t, a, m)
+		if strings.Contains(m.tools[0]+m.prompts[0], "chat_reply") {
+			t.Errorf("%s: the model is told of it", mode)
+		}
+		tools, err := a.Tools()
+		if err != nil || len(tools.Repliers) != 1 || tools.Repliers[0].Name != "chat_reply" {
+			t.Errorf("for the user: %+v, %v", tools, err)
+		}
+	}
+}
+
+func TestARoleWithAReplyPlugin(t *testing.T) {
+	a := newApp(t)
+	os.MkdirAll(filepath.Join(a.cfg.Workspace, "plugins"), 0o755)
+	os.WriteFile(filepath.Join(a.cfg.Workspace, "plugins/r1.bas"), []byte("function manifest()\nreturn {\"name\": \"r1\", \"description\": \"D\", \"replier\": true}\nendfunction\nfunction run(args)\nendfunction\n"), 0o644)
+	a.cfg.Roles = map[string]config.Role{"helper": {Description: "D", Plugins: []string{"r1"}}}
+	if got := strings.Join(a.Warnings(), "\n"); !strings.Contains(got, "the role helper lists r1, which is a reply plugin") {
+		t.Errorf("warned: %s", got)
+	}
+}

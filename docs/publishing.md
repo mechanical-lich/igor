@@ -180,7 +180,7 @@ For each item:
 | `name` | Its name. A plugin's has letters, digits, `_` and `-`, 64 at most. A library's has small letters, digits and `_`, begins with a letter and has 40 at most |
 | `version` | From its manifest. Left out for a plugin that has none |
 | `description` | From its manifest |
-| `flags` | `notifier` for a [notification plugin](notifications.md). Left out if there are none |
+| `flags` | `notifier` for a [notification plugin](notifications.md), `replier` for a [reply plugin](answering-messages.md#the-reply-plugin). Left out if there are none |
 | `requires` | The libraries it requires, each with the lowest version. Left out if there are none |
 | `uses` | `secrets` and `commands`: the names of those that the code uses. Left out if there are none |
 | `needs` | For a library, `needs` from its manifest. Left out if there is none |
@@ -190,7 +190,10 @@ For each item:
 The path of a file is not in the list. It follows from the kind and the name:
 `plugins/<name>/` or `libs/<name>/`.
 
-igor ignores fields that it does not know. It refuses the whole list if an item has a name or a
+The plugin of a [thread](threads.md) has no mark in its manifest, so it has no flag either. Say in its
+description that it runs without end, as a thread.
+
+igor ignores fields and flags that it does not know. It refuses the whole list if an item has a name or a
 file that is not allowed, is there twice, or lacks a fingerprint. The list may be 4 MB
 large and have 5000 items.
 

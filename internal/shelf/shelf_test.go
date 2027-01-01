@@ -836,3 +836,103 @@ func TestProposing(t *testing.T) {
 	}
 	contains(t, r.must(r.install("two", Options{})), "the library chat 1.5 and the plugin two 1.0")
 }
+
+const (
+	replyCode  = "import \"chat\"\nfunction manifest()\n    return {\"name\": \"chat_reply\", \"version\": \"1.0\", \"description\": \"Answer in the chat.\", \"replier\": true, \"requires\": {\"chat\": \"1.0\"}}\nendfunction\nfunction run(args)\n    chat_send(\"chat_alerts\", args[\"text\"])\nendfunction\n"
+	aloneCode  = "function manifest()\n    return {\"name\": \"alone_reply\", \"version\": \"1.0\", \"description\": \"Answer.\", \"replier\": true}\nendfunction\nfunction run(args)\nendfunction\n"
+	listenCode = "function manifest()\n    return {\"name\": \"listen\", \"version\": \"1.0\", \"description\": \"Listen, as a thread.\"}\nendfunction\nfunction run(args)\n    while true\n        wait(1)\n    wend\nendfunction\n"
+)
+
+// A reply plugin is one like any other for all that has to do with repositories, beside a
+// notification plugin and the plugin of a thread.
+func TestReplyPluginsInARepository(t *testing.T) {
+	files := shelfFiles()
+	files["plugins/chat_reply/chat_reply.bas"], files["plugins/alone_reply/alone_reply.bas"], files["plugins/listen/listen.bas"] = replyCode, aloneCode, listenCode
+	r := newRig(t, files)
+	ctx := context.Background()
+	publish(t, r.folder)
+	if _, _, err := WriteIndex(r.folder, true); err != nil {
+		t.Error(err)
+	}
+	data, _ := os.ReadFile(filepath.Join(r.folder, IndexFile))
+	x, err := ReadIndex(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"chat_reply": "replier", "alone_reply": "replier", "chat_notify": "notifier", "listen": "", "greet": ""} {
+		if e := x.find(Plugin, name); e == nil || strings.Join(e.Flags, " ") != want {
+			t.Errorf("%s: %+v", name, e)
+		}
+	}
+	if e := x.find(Plugin, "chat_reply"); x.Format != 1 || e.Requires["chat"] != "1.0" || !slices.Equal(e.Uses.Secrets, []string{"chat_alerts"}) {
+		t.Errorf("%+v", e)
+	}
+	contains(t, r.shelf.Sources(ctx), "chat_reply 1.0 (reply plugin)", "chat_notify 1.0 (notification plugin)", "listen 1.0 (plugin)")
+	contains(t, r.must(r.shelf.Search(ctx, "reply")), "friends/chat_reply 1.0 (reply plugin)", "friends/alone_reply 1.0 (reply plugin)")
+
+	// By name with its library, by address, and from a folder.
+	r.must(r.install("chat_reply", Options{}))
+	contains(t, r.asked[0].Text, "chat_reply 1.0, a reply plugin", "chat 1.0, a library that it needs", "Uses the secret chat_alerts")
+	r.must(r.install(r.server.URL+"/plugins/alone_reply", Options{}))
+	contains(t, r.asked[0].Text, "alone_reply 1.0, a reply plugin")
+	r.must(r.install(filepath.Join(r.folder, "plugins", "listen"), Options{}))
+	if got := r.workspace(); got != "plugins/alone_reply.bas plugins/chat_reply.bas plugins/lib/chat.bas plugins/lib/chat.json plugins/listen.bas" {
+		t.Error(got)
+	}
+	contains(t, r.must(r.shelf.Installed(r.registry().Sandbox())), "chat_reply", "alone_reply", "listen")
+
+	// It is there, and not for the model.
+	reg := r.registry()
+	for _, tool := range reg.Tools() {
+		if tool.Replier {
+			t.Errorf("the model is offered %s", tool.Name)
+		}
+	}
+	if got := reg.Plugins(); len(got) != 3 {
+		t.Errorf("%d plugins", len(got))
+	}
+	if _, err := reg.Notifier("chat_reply"); err == nil {
+		t.Error("it is taken for a notification plugin")
+	}
+	if got := usersOf(reg, "chat", nil); !slices.Equal(got, []string{"chat_reply"}) {
+		t.Errorf("the library is used by %q", got)
+	}
+
+	// A thread uses them. An update stops it, and without them it fails.
+	r.cfg.Threads = config.Threads{{Name: "room", Plugin: "listen", Rules: []config.EventRule{{Key: "r", Do: config.DoAsk, Allow: &config.Allow{}, Ask: &config.AskRule{InRole: "igor", Reply: "chat_reply"}}}}}
+	r.open()
+	if _, err := r.store.SyncThread(r.cfg.Threads[0]); err != nil {
+		t.Fatal(err)
+	}
+	put(t, r.folder, map[string]string{"plugins/chat_reply/chat_reply.bas": strings.Replace(replyCode, `"version": "1.0"`, `"version": "1.1"`, 1)})
+	if _, _, err := WriteIndex(r.folder, true); err == nil || !strings.Contains(err.Error(), "plugins/chat_reply was changed") {
+		t.Errorf("checked: %v", err)
+	}
+	publish(t, r.folder)
+	contains(t, r.must(r.shelf.Updates(ctx, reg.Sandbox())), "chat_reply: ")
+	r.asked = nil
+	contains(t, r.must(r.shelf.Update(ctx, r.registry(), "chat_reply", Options{Ask: r.ask})), "Updated to the plugin chat_reply 1.1")
+	contains(t, r.asked[0].Text, "These threads use something that changes. Each stops until you approve it: room.")
+	if strings.Contains(r.asked[0].Text, "These schedules") {
+		t.Errorf("a thread is no schedule:\n%s", r.asked[0].Text)
+	}
+	remove := func(name string, opts Options) string {
+		r.asked = nil
+		opts.Ask = r.ask
+		r.must(r.shelf.Uninstall(ctx, r.registry(), name, opts))
+		return r.asked[0].Text
+	}
+	r.refused("needed by: chat_reply")(r.shelf.Uninstall(ctx, r.registry(), "chat", Options{Ask: r.ask}))
+	contains(t, remove("chat_reply", Options{WithLibraries: true}), "WARNING: this plugin is still in use", "the thread room in the config sends its answers through it", "Deletes: plugins/lib/chat.bas")
+	contains(t, remove("listen", Options{}), "the thread room in the config runs it")
+	if text := remove("alone_reply", Options{}); strings.Contains(text, "WARNING") || r.workspace() != "" {
+		t.Errorf("%q, %s", r.workspace(), text)
+	}
+}
+
+func TestFlagsOfALaterIgor(t *testing.T) {
+	x, err := ReadIndex([]byte(`{"format": 1, "items": [{"kind": "plugin", "name": "p", "description": "d", "flags": ["from_later"], "files": {"p.bas": "` + strings.Repeat("0", 64) + `"}}]}`))
+	if err != nil || x.Items[0].what() != "plugin" {
+		t.Errorf("%+v, %v", x, err)
+	}
+}

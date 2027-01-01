@@ -470,6 +470,12 @@ func printTools(a *app.App) error {
 		}
 		fmt.Printf("%-16s %-9s %s\n", t.Name, kind, t.Description)
 	}
+	for i, t := range tools.Repliers {
+		if i == 0 {
+			fmt.Println("\nReply plugins, which only igor-server calls:")
+		}
+		fmt.Printf("%-16s %-9s %s\n", t.Name, "plugin", t.Description)
+	}
 	for file, msg := range tools.Errors {
 		fmt.Fprintf(os.Stderr, "failed to load %s/%s: %s\n", plugin.Dir, file, msg)
 	}

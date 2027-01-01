@@ -63,6 +63,11 @@ A plugin with `"notifier": true` in its manifest can be used by `igor-server` to
 the results of scheduled work, for example to a chat service. See
 [Notifications](notifications.md) for what it is given, and for two to copy.
 
+## Reply plugins
+
+A plugin with `"replier": true` in its manifest sends the answers to messages that people write to
+igor. Only `igor-server` calls it. See [Answering messages](answering-messages.md#the-reply-plugin).
+
 ## Plugins by others
 
 igor can [install](installing.md) plugins and libraries from the official repository or from

@@ -399,10 +399,7 @@ func (s *Shelf) summary(p *plan, reg *plugin.Registry) string {
 	line(&b, "%s %s:", verb, strings.Join(names, ", with "))
 
 	for _, it := range p.items {
-		what := "a " + string(it.kind)
-		if slices.Contains(it.about.Flags, flagNotifier) {
-			what = "a notification plugin"
-		}
+		what := "a " + it.about.what()
 		if !it.main {
 			what += " that it needs"
 		}
@@ -468,7 +465,11 @@ func (s *Shelf) summary(p *plan, reg *plugin.Registry) string {
 	if len(p.affected) > 0 {
 		line(&b, "These plugins use a library that changes, and run its new code from then on: %s.", strings.Join(p.affected, ", "))
 	}
-	if jobs := s.jobsOf(p); len(jobs) > 0 {
+	jobs, threads := s.jobsOf(p)
+	if len(threads) > 0 {
+		line(&b, "These threads use something that changes. Each stops until you approve it: %s.", strings.Join(threads, ", "))
+	}
+	if len(jobs) > 0 {
 		line(&b, "These schedules use something that changes. Unless the config accepts that, each is paused at its next run until you approve it: %s.", strings.Join(jobs, ", "))
 	}
 	if s.cfg.Tasks.AutoApproves(config.SecretUse) && slices.ContainsFunc(p.items, func(it *planned) bool { return len(it.about.Uses.Secrets) > 0 }) {
@@ -543,18 +544,21 @@ func (s *Shelf) secretsOf(it *planned, reg *plugin.Registry) []secretUse {
 }
 
 // jobsOf names the schedules whose plugin runs other code after this.
-func (s *Shelf) jobsOf(p *plan) []string {
+func (s *Shelf) jobsOf(p *plan) (schedules, threads []string) {
 	changed := slices.Clone(p.affected)
 	if m := p.main(); m.kind == Plugin && m.there() && !m.same() {
 		changed = append(changed, m.name)
 	}
-	var out []string
 	for _, sch := range s.store.Schedules() {
-		if sch.Kind == tasks.KindPlugin && slices.Contains(changed, sch.Plugin) {
-			out = append(out, sch.ID+" ("+tasks.OneLine(sch.Name(), 60)+")")
+		switch {
+		case sch.Kind != tasks.KindPlugin || !slices.Contains(changed, sch.Plugin):
+		case sch.Thread == "":
+			schedules = append(schedules, sch.ID+" ("+tasks.OneLine(sch.Name(), 60)+")")
+		case !slices.Contains(threads, sch.Thread):
+			threads = append(threads, sch.Thread)
 		}
 	}
-	return out
+	return schedules, threads
 }
 
 var secretNameRE = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,63}$`)

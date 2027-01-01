@@ -419,6 +419,9 @@ func (a *Agent) describePlugin(_ context.Context, args string) (string, error) {
 	if !ok {
 		return "", fmt.Errorf("no plugin named %q; %s", name, a.insteadOf(name))
 	}
+	if t.Replier {
+		return "", plugin.OnlyForReplies(t.Name)
+	}
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "%s: %s\n", t.Name, t.Description)

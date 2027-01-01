@@ -265,10 +265,8 @@ func seed(cfg config.Config, dir string) error {
 // by tool name.
 func workspacePlugins(plugins *plugin.Registry) map[string]string {
 	files := map[string]string{}
-	for _, t := range plugins.Tools() {
-		if !t.Builtin {
-			files[t.Name] = strings.TrimPrefix(t.File, plugin.Dir+"/")
-		}
+	for _, t := range plugins.Plugins() {
+		files[t.Name] = strings.TrimPrefix(t.File, plugin.Dir+"/")
 	}
 	return files
 }
