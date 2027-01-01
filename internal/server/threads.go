@@ -62,6 +62,12 @@ type liveThread struct {
 	retry    time.Time     // when to start it again
 	sending  chan struct{} // closed when the event being sent is
 	heldSaid bool
+
+	// These are about messages for the model; see ask.go.
+	looked   bool            // as checked, for those that were accepted
+	replying chan struct{}   // closed when what is being sent about one is
+	stopped  bool            // none are answered now
+	waits    map[string]bool // reply plugins that the user has to look at
 }
 
 // liveRun is one run of the plugin of a thread.
@@ -103,8 +109,10 @@ func (s *Server) openThreads() {
 		s.sayf("what is left of threads that are no longer in the config could not be deleted: %v", err)
 	}
 	for _, name := range gone {
+		s.forgetConversations(name)
 		s.sayf("the thread %s is not in the config any more, so its approval and what was known of it are deleted", name)
 	}
+	defer s.recoverMessages()
 	for _, conf := range s.cfg.Threads {
 		rec, err := s.store.SyncThread(conf)
 		if err != nil {
@@ -114,6 +122,10 @@ func (s *Server) openThreads() {
 		th := &liveThread{server: s, conf: conf, mainID: rec.Main.ID, state: rec.State}
 		th.state.Life, th.state.Since, th.state.Restarts, th.state.BusySince = tasks.NotRunning, s.store.Now(), 0, time.Time{}
 		th.state.Connections, th.state.NotConnected = nil, time.Time{}
+		if i := slices.IndexFunc(th.state.Outbox, func(d tasks.Delivery) bool { return d.Sending }); i >= 0 {
+			th.failedDelivery(th.state.Outbox[i].Through, errUnsure)
+			th.state.Outbox = slices.Delete(slices.Clone(th.state.Outbox), i, i+1)
+		}
 		if p := th.state.Pending; len(p) > 0 && p[0].Sending {
 			th.failed(p[0], errUnsure)
 			th.state.Pending = p[1:]
@@ -147,6 +159,7 @@ func (s *Server) stepThreads(ctx context.Context) {
 			// The record was deleted by hand, or the user changed the config and has
 			// approved something that this server knows nothing of.
 			th.stop(errThreadStopped)
+			th.stopped = true
 			if !th.oldSaid {
 				th.oldSaid = true
 				s.sayf("thread %s is not what it was in the config when igor-server started. It does not run until you restart igor-server", th.conf.Name)
@@ -165,10 +178,12 @@ func (th *liveThread) fits(rec *tasks.Thread) bool {
 	if rec == nil || rec.Main.ID != th.mainID || rec.Main.Plugin != th.conf.Plugin {
 		return false
 	}
-	if th.conf.Rule.Do != config.DoRun {
-		return rec.Handler == nil
+	for i := range th.conf.Rules {
+		if r := &th.conf.Rules[i]; r.Do != config.DoNotify && rec.HandlerFor(r) == nil {
+			return false
+		}
 	}
-	return rec.Handler != nil && rec.Handler.Plugin == th.conf.Rule.Plugin
+	return len(rec.Handlers) == tasks.HandlersOf(th.conf)
 }
 
 // stopThreads stops the plugins of all threads, and waits until they have and until an event
@@ -186,6 +201,9 @@ func (s *Server) stopThreads() {
 		if th.sending != nil {
 			<-th.sending
 		}
+		if th.replying != nil {
+			<-th.replying
+		}
 		th.setLife(tasks.NotRunning, time.Time{})
 	}
 }
@@ -197,10 +215,28 @@ func (s *Server) stopThreads() {
 // take is what emit() calls, in the goroutine of the script.
 func (th *liveThread) take(_ context.Context, e plugin.Event) (plugin.Verdict, error) {
 	s := th.server
+	event := tasks.Event{ID: e.ID, Text: e.Text, Data: e.Data}
+	sender, place := "", ""
+	if m := e.Message; m != nil {
+		event.Message = &tasks.Message{Sender: m.Sender, SenderName: m.SenderName, Place: m.Place, PlaceName: m.PlaceName,
+			Conversation: m.Conversation, Reply: m.Reply, StartOver: m.StartOver}
+		sender, place = m.Sender, m.Place
+	}
+	rule := th.conf.Match(sender, place)
+	if rule == nil || rule.Do == config.DoAsk {
+		return th.takeMessage(event, e.Message, rule)
+	}
+	if e.Text == "" {
+		// Only a message for the model may have none. Here there is nothing to do with it.
+		return plugin.Verdict{Reason: plugin.Incomplete}, nil
+	}
+	if len(th.conf.Rules) > 1 {
+		event.Rule = rule.Key
+	}
 	th.mu.Lock()
 	defer th.mu.Unlock()
 	before := th.state.Clone()
-	v, first := th.state.Take(tasks.Event{ID: e.ID, Text: e.Text, Data: e.Data}, s.store.Now(), th.conf.MaxPerHour)
+	v, first := th.state.Take(event, s.store.Now(), th.conf.MaxPerHour)
 	switch v {
 	case tasks.EventSeen:
 		th.unsaved = true
@@ -226,10 +262,19 @@ func (th *liveThread) take(_ context.Context, e plugin.Event) (plugin.Verdict, e
 	return plugin.Verdict{Accepted: true}, nil
 }
 
-// noticeTo is where the user is told that events are dropped, or "".
+// ruleOf returns the rule for an event that was accepted, as the config is now.
+func (th *liveThread) ruleOf(e *tasks.Event) *config.EventRule {
+	if e.Message == nil {
+		return th.conf.Match("", "")
+	}
+	return th.conf.Match(e.Message.Sender, e.Message.Place)
+}
+
+// noticeTo is where the user is told that events are dropped, or "": where those go, if they
+// all go to one place, and else their default.
 func (th *liveThread) noticeTo() string {
-	if th.conf.Rule.Do == config.DoNotify {
-		return th.conf.Rule.To
+	if rules := th.conf.Rules; len(rules) == 1 && rules[0].Do == config.DoNotify {
+		return rules[0].To
 	}
 	return th.server.cfg.Tasks.NotifyThrough("")
 }
@@ -293,6 +338,9 @@ func (th *liveThread) setLife(life tasks.Life, again time.Time) {
 // handleEvents deals with the first event that waits, unless the one before is not done.
 // What the rule says is for igor to carry out. The plugin has no part in it.
 func (th *liveThread) handleEvents(ctx context.Context, rec *tasks.Thread) {
+	if th.conf.Asks() {
+		th.handleMessages(ctx, rec)
+	}
 	if th.sending != nil {
 		if !isClosed(th.sending) {
 			return
@@ -312,18 +360,23 @@ func (th *liveThread) handleEvents(ctx context.Context, rec *tasks.Thread) {
 		e := th.state.Pending[0]
 		th.mu.Unlock()
 
+		rule := th.ruleOf(&e)
 		switch {
 		case e.Notice:
 			th.sending = th.send(ctx, e, th.noticeTo(), plugin.NoticeMessage)
 			return
-		case th.conf.Rule.Do == config.DoNotify:
-			th.sending = th.send(ctx, e, th.conf.Rule.To, plugin.NoticeEvent)
+		case rule == nil: // the config has changed since it came
+			s := th.server
+			s.sayf("thread %s: event %d is dropped, as no rule allows it any more", th.conf.Name, e.Number)
+			th.dealtWith(nil)
+		case rule.Do == config.DoNotify:
+			th.sending = th.send(ctx, e, rule.To, plugin.NoticeEvent)
 			return
-		case th.conf.Rule.Do == config.DoRun:
-			if !th.runHandler(rec.Handler, e) {
+		case rule.Do == config.DoRun:
+			if !th.runHandler(rec.HandlerFor(rule), e) {
 				return
 			}
-		default: // which the config does not let through
+		default: // a message that came just now, which queueMessages takes out next time
 			return
 		}
 	}
@@ -381,9 +434,9 @@ func (th *liveThread) dealtWith(failure error) {
 // failed records that an event could not be sent. It is not tried again, like any other
 // notification.
 func (th *liveThread) failed(e tasks.Event, why error) {
-	to := th.conf.Rule.To
-	if e.Notice {
-		to = th.noticeTo()
+	to := th.noticeTo()
+	if rule := th.ruleOf(&e); rule != nil && !e.Notice {
+		to = rule.To
 	}
 	th.state.NotSent(tasks.SendFailure{At: th.server.store.Now(), To: to, Plugin: th.server.serves(to), Error: clip(why.Error(), maxNoticeError)})
 }
@@ -449,7 +502,7 @@ func (th *liveThread) keepRunning(ctx context.Context, rec *tasks.Thread) {
 		case waits != nil:
 			r.stop(errThreadStopped)
 			return
-		case th.changed(rec.Main, r.version) || th.changed(rec.Handler, plugin.Version{}):
+		case th.changed(rec.Main, r.version) || slices.ContainsFunc(rec.Handlers, func(sch *tasks.Schedule) bool { return th.changed(sch, plugin.Version{}) }):
 			s.sayf("thread %s: a plugin of it was changed, so it is stopped", name)
 			r.stop(errThreadChanged)
 			return
@@ -469,9 +522,9 @@ func (th *liveThread) keepRunning(ctx context.Context, rec *tasks.Thread) {
 		return
 	}
 
-	// The plugin that gets the events first: without it there is no point in any.
-	if rec.Handler != nil {
-		b, ready := th.ready(ctx, rec.Handler)
+	// The plugins that get the events first: without them there is no point in any.
+	for _, sch := range rec.Handlers {
+		b, ready := th.ready(ctx, sch)
 		b.close()
 		if !ready {
 			return
@@ -510,6 +563,8 @@ func (th *liveThread) ready(ctx context.Context, sch *tasks.Schedule) (b *bench,
 	wrong := ""
 	if tool, there := b.plugins.Lookup(sch.Plugin); !there {
 		wrong = "its plugin " + sch.Plugin + " does not load"
+	} else if why := wrongKind(sch, tool); why != nil {
+		wrong = why.Error()
 	} else if err := b.plugins.CheckSecrets(ctx, tool); err != nil {
 		wrong = err.Error()
 	}
@@ -614,6 +669,14 @@ func (th *liveThread) over(ctx context.Context, r *liveRun) bool {
 
 	now := s.store.Now()
 	ran := now.Sub(r.began)
+	if why := r.life.Stopped(); why != "" {
+		th.mu.Lock()
+		th.state.LastEnd, th.state.LastEndAt, th.unsaved = "it stopped for good: "+tasks.OneLine(why, 600), now, true
+		th.mu.Unlock()
+		th.setLife(tasks.NotRunning, time.Time{})
+		s.pause(th.mainID, "its plugin has stopped it, and it is not started again by itself. The reason it gave: "+why)
+		return false
+	}
 	if ran >= s.threads.well {
 		th.failures = 0
 	}

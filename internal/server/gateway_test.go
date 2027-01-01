@@ -323,7 +323,7 @@ func TestTheExampleWithATokenThatIsNotAccepted(t *testing.T) {
 	os.WriteFile(r.cfg.SecretsPath(), []byte(`{"gateway_token": {"value": "another-token-1234"}}`), 0o600)
 	r.write("plugins/listen_gateway.bas", example(t, "listen_gateway"))
 	r.approve("feed")
-	r.stepUntil("it ended", func() bool { return r.thread("feed").State.Life == tasks.Restarting })
+	r.stepUntil("it stopped", func() bool { return r.thread("feed").Main.Paused })
 	if why := r.thread("feed").State.LastEnd; !strings.Contains(why, "does not accept the token") {
 		t.Errorf("it ended with %q", why)
 	}

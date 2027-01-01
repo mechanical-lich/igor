@@ -160,6 +160,9 @@ func (s *Store) notifyNews(since Seen, all []*Task, schedules []*Schedule, in *I
 		}
 	}
 	for _, t := range all {
+		if t.Message != nil {
+			continue // see messageNews
+		}
 		id := t.ID
 		if t.ScheduleID != "" {
 			if id = t.ScheduleID; !there[id] {
@@ -226,6 +229,8 @@ func (s *Store) SetNotify(id, notify string) error {
 // if so.
 func (t *Task) MayChangeNotify() error {
 	switch {
+	case t.Message != nil:
+		return fmt.Errorf("task %s answers a message, and the answer goes back to where that came from", t.ID)
 	case t.Status.Finished():
 		return fmt.Errorf("task %s has already finished", t.ID)
 	case t.ScheduleID != "":

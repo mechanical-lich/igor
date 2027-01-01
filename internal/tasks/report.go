@@ -81,6 +81,9 @@ func (s *Store) Listing() string {
 		if t.Quiet {
 			outcome = "nothing to report"
 		}
+		if t.Message != nil && t.Status == Done {
+			outcome = "answered"
+		}
 		if t.AtSummary() && !t.Status.Finished() {
 			outcome = t.stage()
 		}
@@ -91,7 +94,7 @@ func (s *Store) Listing() string {
 		if t.HeldBack() {
 			outcome, width = "held back: "+t.Held, 160
 		}
-		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.kindText(),
+		fmt.Fprintf(w, "  %s\t%s\t%s\t%s\t%s\t%s\n", t.ID, s.Show(t.Created), t.Status, t.kindShown(),
 			OneLine(t.Name(), 40), OneLine(outcome, width))
 	}
 	w.Flush()
@@ -199,6 +202,14 @@ func (w *Work) kindText() string {
 	return kind
 }
 
+// kindShown is kindText, or says that it is a message from outside.
+func (t *Task) kindShown() string {
+	if t.Message != nil {
+		return strings.Replace(t.kindText(), string(KindPrompt), "message", 1)
+	}
+	return t.kindText()
+}
+
 // details describes the work. args is for in place of the arguments, if they are not to be
 // shown.
 func (w *Work) details(b *strings.Builder, args string) {
@@ -211,6 +222,8 @@ func (w *Work) details(b *strings.Builder, args string) {
 			args = w.ArgsText()
 		}
 		line(b, "Arguments", "%s", args)
+	} else if args != "" {
+		line(b, "Prompt", "%s", args)
 	} else {
 		line(b, "Prompt", "%s", w.Prompt)
 	}
@@ -241,7 +254,19 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 		if t.Event != nil && !collected {
 			args = "one event of the thread " + t.Event.Thread + ", which is not shown to you because it can hold text from outsiders. The user can read it with: igor -task " + t.ID
 		}
+		if t.Message != nil && !collected {
+			args = "a message that came in through the thread " + t.Event.Thread + ", which is not shown to you, nor is the answer, because outsiders can read and write there. The user can read both with: igor -task " + t.ID
+		}
 		t.Work.details(&b, args)
+	}
+	if m := t.Message; m != nil {
+		line(&b, "Thread", "%s, by its rule %s", t.Event.Thread, OneLine(m.Rule, 100))
+		if collected {
+			line(&b, "From", "%s", OneLine(named(m.Sender, m.SenderName), 300))
+			line(&b, "Place", "%s", OneLine(named(m.Place, m.PlaceName), 300))
+			line(&b, "Talk", "%s", OneLine(m.Conversation, 300))
+			line(&b, "Reply to", "%s, through %s", OneLine((&Work{Args: m.Reply}).ArgsText(), 4000), OneLine(m.Through, 64))
+		}
 	}
 	status := string(t.Status)
 	if t.CancelRequested && t.Status == Running {
@@ -293,7 +318,7 @@ func (s *Store) taskDetails(t *Task, work, collected bool) string {
 	if t.Error != "" {
 		line(&b, "Error", "%s", t.Error)
 	}
-	if t.Result != "" {
+	if t.Result != "" && (t.Message == nil || collected) {
 		fmt.Fprintf(&b, "Result:\n%s\n", t.Result)
 	}
 	if c := t.Collected; c != nil && collected {
@@ -333,7 +358,7 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 	if sch.Failures > 0 {
 		inARow = fmt.Sprintf(" (%d in a row, most recently)", sch.Failures)
 	}
-	if sch.Role == RoleThread {
+	if sch.Role == RoleThread || sch.Role == RoleReply {
 		return b.String() // it has no runs that end up as tasks
 	}
 	line(&b, "So far", "%d finished, %d failed%s", sch.Runs, sch.FailedRuns, inARow)
@@ -358,4 +383,12 @@ func (s *Store) scheduleDetails(sch *Schedule, collected bool) string {
 		}
 	}
 	return b.String()
+}
+
+// named is an id with the name that goes with it, if there is one.
+func named(id, name string) string {
+	if name == "" {
+		return id
+	}
+	return id + " (" + name + ")"
 }

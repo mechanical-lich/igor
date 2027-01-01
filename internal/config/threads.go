@@ -25,9 +25,11 @@ type Thread struct {
 	Plugin      string
 	// Args are the arguments of the plugin, a JSON object, or empty.
 	Args json.RawMessage
-	Rule EventRule
-	// MaxPerHour is how many events are accepted in any hour.
-	MaxPerHour int
+	// Rules say what comes of its events. The first that matches decides; see allow.go.
+	Rules []EventRule
+	// MaxPerHour is how many events are accepted in any hour, by all rules together, and
+	// MaxWaiting how many messages may wait for the model.
+	MaxPerHour, MaxWaiting int
 	// MaxRestarts is how many times in a row the plugin is started again after it
 	// has ended.
 	MaxRestarts int
@@ -35,13 +37,19 @@ type Thread struct {
 
 // EventRule says what igor does with an event.
 type EventRule struct {
-	Do EventAction
+	// Key tells it from the other rules of the thread.
+	Key string
+	Do  EventAction
+	// Allow is which events it is for, or nil for all.
+	Allow *Allow
 	// To is, for DoNotify, the destination or notification plugin.
 	To string
 	// Plugin and Args are, for DoRun, the plugin that gets the event and the arguments
 	// it gets besides.
 	Plugin string
 	Args   json.RawMessage
+	// Ask is there for DoAsk.
+	Ask *AskRule
 }
 
 // EventAction is a kind of rule. A new one needs a constant here, a case in check and
@@ -51,10 +59,8 @@ type EventAction string
 const (
 	DoNotify EventAction = "notify" // send its text
 	DoRun    EventAction = "run"    // call a plugin with it
+	DoAsk    EventAction = "ask"    // have the model answer it; see ask.go
 )
-
-// laterActions are planned. A config that uses one is refused with that reason.
-var laterActions = []EventAction{"ask"}
 
 // EventArg is the argument in which the plugin of a DoRun rule gets the event.
 const EventArg = "event"
@@ -135,6 +141,7 @@ func readThread(name string, data []byte) (Thread, error) {
 		Args        json.RawMessage `json:"args"`
 		Events      json.RawMessage `json:"events"`
 		MaxPerHour  int             `json:"max_per_hour"`
+		MaxWaiting  *int            `json:"max_waiting"`
 		MaxRestarts *int            `json:"max_restarts"`
 	}{MaxPerHour: defaultEventsPerHour}
 	members, _ := membersOf(data)
@@ -157,26 +164,83 @@ func readThread(name string, data []byte) (Thread, error) {
 	if len(given.Events) == 0 {
 		return s, errors.New(`it needs "events", which says what comes of them, such as {"do": "notify", "to": "ops"}`)
 	}
+	if s.Rules, err = readRules(given.Events); err != nil {
+		return s, err
+	}
+	s.setKeys()
+	s.MaxWaiting = defaultAskWaiting
+	if given.MaxWaiting != nil {
+		if s.MaxWaiting = *given.MaxWaiting; !s.Asks() {
+			return s, errors.New(`"max_waiting" is about messages for the model, and no rule of this thread has "do": "ask"`)
+		}
+	}
+	return s, nil
+}
+
+// readRules reads one rule, or a list of them.
+func readRules(data []byte) ([]EventRule, error) {
+	if data = bytes.TrimSpace(data); data[0] != '[' {
+		r, err := readRule(data)
+		return []EventRule{r}, inEvents(1, 1, err)
+	}
+	var given []json.RawMessage
+	if err := json.Unmarshal(data, &given); err != nil {
+		return nil, inEvents(1, 1, err)
+	}
+	if len(given) == 0 || len(given) > maxRules {
+		return nil, fmt.Errorf(`"events" has to be a rule or a list of 1 to %d rules, got a list of %d`, maxRules, len(given))
+	}
+	var out []EventRule
+	for i, one := range given {
+		r, err := readRule(one)
+		if err != nil {
+			return nil, inEvents(i+1, len(given), err)
+		}
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// inEvents says where a mistake is.
+func inEvents(rule, of int, err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case of > 1:
+		return fmt.Errorf(`"events": rule %d: %w`, rule, err)
+	}
+	return fmt.Errorf(`"events": %w`, err)
+}
+
+func readRule(data []byte) (r EventRule, err error) {
+	var first struct {
+		Do    EventAction     `json:"do"`
+		Allow json.RawMessage `json:"allow"`
+	}
+	if json.Unmarshal(data, &first) == nil && len(first.Allow) > 0 && string(first.Allow) != "null" {
+		r.Allow = &Allow{}
+		if err := readStrictly(first.Allow, r.Allow); err != nil {
+			return r, fmt.Errorf(`"allow": %w. It has two lists of texts, each in quotes, such as {"senders": ["1234"], "places": ["5678"]}`, err)
+		}
+	}
+	if first.Do == DoAsk {
+		r.Do = DoAsk
+		r.Ask, err = readAskRule(data)
+		return r, err
+	}
 	rule := struct {
 		Do     EventAction     `json:"do"`
+		Allow  json.RawMessage `json:"allow"`
 		To     string          `json:"to"`
 		Plugin string          `json:"plugin"`
 		Args   json.RawMessage `json:"args"`
 	}{}
-	if err := readStrictly(given.Events, &rule); err != nil {
-		// What a later version knows can have settings of its own. That it is not
-		// there yet is the better thing to say.
-		var only struct {
-			Do EventAction `json:"do"`
-		}
-		if json.Unmarshal(given.Events, &only) == nil && slices.Contains(laterActions, only.Do) {
-			return s, only.Do.unknown()
-		}
-		return s, fmt.Errorf(`"events": %w`, err)
+	if err := readStrictly(data, &rule); err != nil {
+		return r, err
 	}
-	s.Rule = EventRule{Do: rule.Do, To: rule.To, Plugin: rule.Plugin}
-	s.Rule.Args, err = readArgs("args of events", rule.Args)
-	return s, err
+	r.Do, r.To, r.Plugin = rule.Do, rule.To, rule.Plugin
+	r.Args, err = readArgs("args of events", rule.Args)
+	return r, err
 }
 
 func readStrictly(data []byte, into any) error {
@@ -216,12 +280,9 @@ func readArgs(what string, raw json.RawMessage) (json.RawMessage, error) {
 }
 
 func (a EventAction) unknown() error {
-	knows := fmt.Sprintf("This version of igor knows %q, which sends the text of an event, and %q, which gives it to a plugin", DoNotify, DoRun)
-	switch {
-	case a == "":
-		return errors.New(`"events" needs a "do". ` + knows)
-	case slices.Contains(laterActions, a):
-		return fmt.Errorf(`"do": %q is planned, but not available yet. %s`, a, knows)
+	knows := fmt.Sprintf("This version of igor knows %q, which sends the text of an event, %q, which gives it to a plugin, and %q, which has the model answer it", DoNotify, DoRun, DoAsk)
+	if a == "" {
+		return errors.New(`it needs a "do". ` + knows)
 	}
 	return fmt.Errorf(`"do": %q is not something that can be done with an event. %s`, a, knows)
 }
@@ -253,29 +314,55 @@ func (c *Config) checkThread(s Thread) error {
 	if s.MaxRestarts < 0 || s.MaxRestarts > maxRestarts {
 		return fmt.Errorf(`"max_restarts" must be from 0 to %d, got %d`, maxRestarts, s.MaxRestarts)
 	}
-	switch rule := s.Rule; rule.Do {
+	if s.MaxWaiting < 1 || s.MaxWaiting > maxAskWaiting {
+		return fmt.Errorf(`"max_waiting" must be from 1 to %d, got %d`, maxAskWaiting, s.MaxWaiting)
+	}
+	for i, rule := range s.Rules {
+		err := c.checkRule(s, rule)
+		if err == nil && rule.Allow == nil && i < len(s.Rules)-1 {
+			err = errors.New(`it has no "allow", so it is for every event and none would come to the rules after it. Only the last rule can do without`)
+		}
+		if err != nil {
+			return inEvents(i+1, len(s.Rules), err)
+		}
+	}
+	return nil
+}
+
+func (c *Config) checkRule(s Thread, rule EventRule) error {
+	if rule.Allow != nil {
+		if err := rule.Allow.check(); err != nil {
+			return fmt.Errorf(`"allow": %w`, err)
+		}
+	}
+	switch rule.Do {
 	case DoNotify:
 		switch {
 		case rule.Plugin != "" || rule.Args != nil:
-			return fmt.Errorf(`"events": "plugin" and "args" go with "do": %q. With %q, say where to send it with "to"`, DoRun, DoNotify)
+			return fmt.Errorf(`"plugin" and "args" go with "do": %q. With %q, say where to send it with "to"`, DoRun, DoNotify)
 		case rule.To == "":
-			return errors.New(`"events": "do": "notify" needs "to", the name of a destination or a notification plugin`)
+			return errors.New(`"do": "notify" needs "to", the name of a destination or a notification plugin`)
 		case rule.To == NoNotify || rule.To == DefaultNotify || !toolNameRE.MatchString(rule.To):
-			return fmt.Errorf(`"events": "to" must be the name of a destination or a notification plugin, got %q`, rule.To)
+			return fmt.Errorf(`"to" must be the name of a destination or a notification plugin, got %q`, rule.To)
 		}
 	case DoRun:
 		if rule.To != "" {
-			return fmt.Errorf(`"events": "to" goes with "do": %q. With %q, say which plugin gets the event with "plugin"`, DoNotify, DoRun)
+			return fmt.Errorf(`"to" goes with "do": %q. With %q, say which plugin gets the event with "plugin"`, DoNotify, DoRun)
 		}
 		if err := c.pluginOfThread("plugin", rule.Plugin, "the plugin that gets each event"); err != nil {
-			return fmt.Errorf(`"events": %w`, err)
+			return err
 		}
 		members, _ := membersOf(rule.Args)
 		for _, m := range members {
 			if eventArgRE.MatchString(m.name) {
-				return fmt.Errorf(`"events": "args" cannot have %q, in which igor gives the plugin the event`, m.name)
+				return fmt.Errorf(`"args" cannot have %q, in which igor gives the plugin the event`, m.name)
 			}
 		}
+	case DoAsk:
+		if rule.Allow == nil {
+			return fmt.Errorf(`"do": "ask" needs "allow", which says who may ask and where, such as %s. With empty lists nobody may yet`, `{"senders": ["1234"], "places": ["5678"]}`)
+		}
+		return c.checkAsk(s, rule.Ask)
 	default:
 		return rule.Do.unknown()
 	}

@@ -242,6 +242,8 @@ type Task struct {
 	Progress *Progress `json:"progress,omitempty"`
 	// Event is set if the task is to deal with an event of a thread.
 	Event *TaskEvent `json:"event,omitempty"`
+	// Message is set, beside Event, if that is a message for the model to answer.
+	Message *Message `json:"message,omitempty"`
 	// NotRun is set for such a task if its plugin was not run, as it was not the approved
 	// version. The event then waits for the version that the user approves.
 	NotRun bool `json:"not_run,omitempty"`
@@ -507,7 +509,7 @@ func (s *Store) EnqueueBackground(work Work, max int) (*Task, error) {
 	return s.enqueue(work, "", func(*Task) error {
 		waiting := 0
 		for _, t := range s.Unfinished() {
-			if t.Status == Queued && t.ScheduleID == "" && t.NotBefore.IsZero() {
+			if t.Status == Queued && t.ScheduleID == "" && t.NotBefore.IsZero() && t.Message == nil {
 				waiting++
 			}
 		}
@@ -844,6 +846,8 @@ func (t *Task) MayChangeProfile() error {
 	switch {
 	case t.hasProfile() != nil:
 		return t.hasProfile()
+	case t.Message != nil:
+		return fmt.Errorf("task %s answers a message, and goes by the profile of its role", t.ID)
 	case t.Status == Running:
 		return fmt.Errorf("task %s is running, and its profile cannot be changed while it does", t.ID)
 	case t.Status.Finished():
@@ -950,6 +954,9 @@ func (s *Store) Cancel(id string) (string, error) {
 		switch t.Status {
 		case Queued:
 			t.Status, t.Finished = Cancelled, s.now()
+			if t.Message != nil {
+				t.Notification = t.answered(s.now()) // somebody waits for that
+			}
 			before := "it started"
 			if t.AtSummary() {
 				before = "its summary was made. Its plugin had already run"

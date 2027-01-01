@@ -332,7 +332,7 @@ func (c *Config) readRoleFile(name string) (string, error) {
 	if in(c.Workspace) {
 		return "", errors.New("is in the workspace, where the model and its plugins could change it")
 	}
-	for _, own := range []string{c.LogDir, c.ChatDir(), c.TaskDir(), c.SourceDir(), c.NotesPath(), c.SecretsPath(), c.ServerLockPath()} {
+	for _, own := range []string{c.LogDir, c.ChatDir(), filepath.Join(c.Home, "conversations"), c.TaskDir(), c.SourceDir(), c.NotesPath(), c.SecretsPath(), c.ServerLockPath()} {
 		if in(own) {
 			return "", errors.New("is a file that igor keeps for something else. Put the instructions in a file of their own")
 		}

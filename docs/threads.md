@@ -9,7 +9,8 @@ description: Plugins that igor-server keeps running, also connected to a service
 
 A thread is a plugin that `igor-server` keeps running. A [schedule](schedules.md) does its
 work and is done. A thread keeps watch, and tells igor each time that something has happened.
-igor then sends you a message, or runs another plugin. The model has no part in it.
+igor then sends you a message, or runs another plugin, and the model has no part in that. Or, for
+messages that people write, it has the model [answer](answering-messages.md).
 
 The word is used for other things too. A thread here is neither one of the operating system
 nor a thread of messages in a chat service such as Discord or Slack.
@@ -60,8 +61,9 @@ the workspace.
 | The name | Small letters, digits, `-` and `_`, 40 at most |
 | `plugin` | The plugin that reports the events. It needs no mark in its manifest |
 | `args` | Optional. The arguments for the plugin |
-| `events` | The [rule](#the-rule) |
+| `events` | The [rule](#the-rule), or a [list of them](#several-rules) |
 | `max_per_hour` | How many events are accepted in an hour: 60 by default, 3,600 at most |
+| `max_waiting` | How many [messages](answering-messages.md#the-rule) can wait for the model. 5 by default |
 | `max_restarts` | How many times in a row it is [started again](#when-it-ends-by-itself). 10 by default, 1,000 at most, and `0` for never |
 | `description` | Optional. A few words for the lists, 200 characters at most |
 
@@ -76,8 +78,37 @@ the server next starts.
 |---|---|---|
 | `"notify"` | Sends the text of the event | `to`, the name of a [destination](notifications.md#destinations) or a notification plugin |
 | `"run"` | Runs another plugin with the event | `plugin`, and `args` if it takes others as well |
+| `"ask"` | Has the model answer it, as a message that somebody wrote | `role`, `reply`, `allow` and more; see [Answering messages](answering-messages.md) |
 
-Events are dealt with one after the other, in the order in which they came.
+Events are dealt with one after the other, in the order in which they came. For messages it is
+[a little different](answering-messages.md#who-waits-for-whom).
+
+### Several rules
+
+`events` can also be a list, for a thread whose events are not all to be treated alike. Each rule then says
+with `allow` which events it is for:
+
+```json
+{
+  "events": [
+    {"do": "run", "plugin": "status", "allow": {"senders": ["u-ada"], "places": ["c-ops"]}},
+    {"do": "notify", "to": "ops"}
+  ]
+}
+```
+
+- They are tried in order, and the **first** that matches decides. An event that none matches is refused:
+  `emit` returns `refused`, and nothing comes of it.
+- `allow` has two lists, `senders` and `places`, and the event needs to have both its `sender` and its `place`
+  in them, as its [plugin](answering-messages.md#what-an-event-needs) gives them. An empty or missing list
+  matches nothing, and `["*"]` matches all. An event that does not say both matches no `allow`.
+- **Without `allow` a rule is for every event.** So only the last one can do without. A rule with
+  `"do": "ask"` always needs it, also as the only one: who may ask has to be written down.
+- A single rule can have `allow` too.
+- `max_per_hour` counts for all rules together.
+
+There can be 20 rules. If one of them has a mistake, the error names its place in the list. igor also warns you
+of a rule that is never used because those before it allow all that it does.
 
 ### Sending
 
@@ -101,6 +132,9 @@ The plugin gets the event as an argument called `event`, beside those in `args`:
   }
 }
 ```
+
+If the thread said who sent it, as for a [message](answering-messages.md#what-an-event-needs), the event also has
+`sender`, `sender_name`, `place`, `place_name`, `conversation` and `reply`.
 
 `id` is empty and `data` is `null` if the thread gave none. So a plugin might begin with
 `let event = args["event"]`, and use `event["text"]`. If it lists `event` in its manifest,
@@ -130,6 +164,10 @@ emit({"text": "Order 1004 failed", "id": "order-1004", "data": {"order": 1004}})
 | `id` | Optional, text or a whole number, 200 characters at most. igor skips an event whose id this thread has used before |
 | `data` | Optional. Anything else for a plugin that the rule runs, up to 32 KB as JSON |
 
+With the rule `"ask"`, a [message needs more](answering-messages.md#what-an-event-needs): who wrote it,
+where, and what it takes to answer. Other rules can do with less: `sender` and `place`, if they have
+an `allow`.
+
 It returns a map that says whether igor accepted the event:
 
 | `accepted` | `reason` | |
@@ -138,6 +176,8 @@ It returns a map that says whether igor accepted the event:
 | `false` | `duplicate` | There was one with this id |
 | `false` | `limit` | There were too many in the last hour, or 100 are waiting. Its id does not count as used, so it can be tried again later |
 | `false` | `not a thread` | This plugin is not running as a thread |
+| `false` | `refused` | [No rule](#several-rules) is for it |
+| `false` | `incomplete`, `busy` | Only for [messages](answering-messages.md#what-an-event-needs) |
 
 A plugin that starts again often does not know how far it had come. Give events an id, and
 it can report too much and not too little. igor remembers the last 5,000 ids of each thread,
@@ -179,6 +219,14 @@ far it has come as it goes along, and not at the end.
 - It runs beside the scheduled plugins, not in turn with them. If another plugin uses the
   same files, the last to write wins.
 
+### `stop_thread(reason)`
+
+Ends the plugin and the thread, and igor does not start it again. It is for when that would be of
+no use, such as for a token that the service refuses. The reason is shown to you in the lists and the
+inbox, and is sent to your default in `tasks.notify`, if you have one. Once it is dealt with, start the
+thread with `bin/igor -start-thread <name>`. Only the plugin of a thread can use this function, and it
+does not return, not even in `try`.
+
 ## Approval
 
 You define the thread, but a plugin's code can be changed by igor. So the version that runs
@@ -216,7 +264,7 @@ connected. `bin/igor -task <name>` has all of it.
 
 ### When it ends by itself
 
-If the plugin fails, or simply comes to its end, it is started again after 5
+Unless it called [`stop_thread`](#stop_threadreason), a plugin that fails or simply comes to its end is started again after 5
 seconds, then 10, then 20 and so on, up to 15 minutes. If it has run well for ten minutes,
 that starts afresh. After `max_restarts` times in a row it stays stopped. That is in your
 inbox, and is sent to your default in `tasks.notify`, if you have one.
@@ -224,7 +272,7 @@ inbox, and is sent to your default in `tasks.notify`, if you have one.
 ### Too many events
 
 Events over `max_per_hour` are dropped. You are told once, with a message where the events go
-(for a `run` rule, to your default) and in the inbox, and not again until an hour has passed
+(for a `run` rule or a list of rules, to your default) and in the inbox, and not again until an hour has passed
 in which none were dropped.
 
 ### Stopping and starting igor-server
@@ -385,7 +433,8 @@ Good to know:
 - **Heartbeats.** igor answers the pings of the protocol itself. Many services want a message of
   their own every so often as well. Do not send that when `ws_read` runs out of time: as long as
   messages keep coming, it never does. Work out when the next one is due, and wait until then, with
-  `ws_read(ws, due - timestamp())`. A time below zero counts as zero.
+  `ws_read(ws, due - timestamp())`. A time below zero counts as zero. For intervals of less than some
+  seconds, use `timestamp_exact()`, which has fractions of a second.
 - **Read often.** If the plugin does not read, igor keeps up to 1,000 messages, or about as much as
   one message may be long. After that it takes no more and answers no pings until the plugin reads.
 - **When the plugin ends,** for whatever reason, igor closes its connections, with the code `1012`,
@@ -477,7 +526,7 @@ function listen(home, place, notes)
         if got["timed_out"] then continue
         if got["closed"] then
             log_write("Closed: " + str(got["code"]) + " " + got["reason"])
-            if got["code"] = 4004 then error("the service does not accept the token")
+            if got["code"] = 4004 then stop_thread("The service does not accept the token gateway_token")
             if got["code"] = 4009 then return beginning(home)
             return place
         endif
@@ -532,12 +581,10 @@ endfunction
 - **Nothing twice, and nothing lost** as long as the service lets the session be resumed, also when
   `igor-server` is restarted or killed. If it does not, what came in between is lost. To find that,
   a plugin has to ask the service in some other way.
-- **A token that is not accepted** ends the plugin. igor tries it again `max_restarts` times, and
-  then it is in your inbox.
+- **A token that is not accepted** ends the thread with `stop_thread`, and that is in your inbox.
 - **What a message says comes from others.** That goes for all that a connection brings.
 
 ## What is not there yet
 
-- Asking the model about an event. `"do": "ask"` is planned, and refused until then.
 - Trying again to send an event.
 - Picking up changes to the config without a restart.

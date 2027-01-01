@@ -11,7 +11,8 @@
 // run is over. See notify.go.
 //
 // The plugins of threads run beside the lanes, each in a place of its own. See
-// threads.go.
+// threads.go. Messages that the model answers have a lane of their own, which shares the
+// model with that for prompts and goes first. See ask.go and floor.go.
 //
 // The core is Step, which looks at the tasks folder once and starts whatever is
 // due in each lane that is free. Run calls Step on a timer and when a task
@@ -70,7 +71,8 @@ type Server struct {
 	// running.
 	poll, cancelPoll time.Duration
 
-	plugins, prompts lane
+	plugins, prompts, messages lane
+	floor                      *floor // for the last two
 	// ended is sent to when a lane has become free after running a task.
 	ended chan struct{}
 
@@ -93,6 +95,11 @@ type Server struct {
 	batchFrom time.Time
 
 	threads threads
+
+	// served is when each conversation had its latest turn, as a number that only grows,
+	// while there are messages. It is for whoever has the lane for messages.
+	served map[string]int
+	turns  int
 }
 
 // lane is where tasks of one kind run, one after the other.
@@ -128,8 +135,9 @@ func New(cfg config.Config, store *tasks.Store, newModel func(config.Config) llm
 		cfg: cfg, store: store, newModel: newModel, report: report,
 		poll: time.Second, cancelPoll: 500 * time.Millisecond,
 		plugins: lane{kind: tasks.KindPlugin}, prompts: lane{kind: tasks.KindPrompt},
-		ended:   make(chan struct{}, 1),
-		threads: threads{pace: usualPace},
+		ended:    make(chan struct{}, 1),
+		threads:  threads{pace: usualPace},
+		messages: lane{kind: tasks.KindPrompt}, floor: newFloor(),
 	}
 }
 
@@ -165,7 +173,7 @@ func called(t *tasks.Task) string {
 }
 
 // Run recovers from any earlier interruption and then works until ctx is
-// cancelled, and returns when both lanes have stopped. A plugin task in progress
+// cancelled, and returns when all lanes have stopped. A plugin task in progress
 // at that point is allowed to finish, which can take as long as
 // tasks.plugin_timeout_seconds allows; a prompt task is stopped.
 func (s *Server) Run(ctx context.Context) {
@@ -198,6 +206,7 @@ func (s *Server) Run(ctx context.Context) {
 	s.sayWaiting()
 	s.plugins.wait()
 	s.prompts.wait()
+	s.messages.wait()
 }
 
 // jobLimit is how long the plugin of a task may run: what its schedule says, or the
@@ -293,11 +302,26 @@ func (s *Server) Step(ctx context.Context) bool {
 	s.stepThreads(ctx)
 	s.fireSchedules()
 	started := false
-	for _, l := range []*lane{&s.plugins, &s.prompts} {
+	messages := s.nextMessages()
+	s.floor.expect(len(messages) > 0 || !s.messages.free())
+	for _, l := range []*lane{&s.messages, &s.plugins, &s.prompts} {
 		if ctx.Err() != nil || !l.free() {
 			continue
 		}
 		var next []func() bool
+		if l == &s.messages {
+			for _, t := range messages {
+				next = append(next, func() bool { return s.answer(ctx, t) })
+			}
+			if len(next) > 0 {
+				s.start(ctx, l, next)
+				started = true
+			}
+			continue
+		}
+		if l == &s.prompts && s.floor.expected() {
+			continue // they go first
+		}
 		if l.kind == tasks.KindPlugin {
 			for _, n := range s.notices() {
 				if n.sending.State == tasks.NotifyWaiting && !s.edits.holds(n.key()) {
@@ -306,7 +330,14 @@ func (s *Server) Step(ctx context.Context) bool {
 			}
 		}
 		for _, t := range s.runnable(l.kind) {
-			next = append(next, func() bool { return s.runTask(ctx, t) })
+			next = append(next, func() bool {
+				if l != &s.prompts {
+					return s.runTask(ctx, t, nil)
+				}
+				has := &turn{s.floor, s.floor.take(ctx, false)}
+				defer has.end()
+				return has.has && s.runTask(ctx, t, has)
+			})
 		}
 		if len(next) > 0 {
 			s.start(ctx, l, next)
@@ -326,7 +357,7 @@ func (s *Server) runnable(kind tasks.Kind) []*tasks.Task {
 	}
 	var out []*tasks.Task
 	for _, t := range s.store.Unfinished() {
-		if laneOf(t) != kind || t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) || s.edits.holds(t.ID) {
+		if laneOf(t) != kind || t.Message != nil || t.Status != tasks.Queued || t.NotBefore.After(s.store.Now()) || s.edits.holds(t.ID) {
 			continue
 		}
 		if chatInUse {
@@ -514,13 +545,15 @@ func (s *Server) updateSchedule(id string, change func(*tasks.Schedule) error) b
 
 // runTask runs a task to its end, or to the end of its step in this lane. It
 // reports whether it did: the task may have been cancelled a moment ago, or have
-// to wait until its plugin is finished.
-func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
+// to wait until its plugin is finished. has is the turn with the model that it has, or nil
+// for a plugin.
+func (s *Server) runTask(ctx context.Context, queued *tasks.Task, has *turn) bool {
 	// Before the task is marked as started, because whether it may start
 	// depends on which files its plugin is made of.
 	b, prepareErr := s.prepare(queued)
 	defer b.close()
-	if queued.Kind == tasks.KindPrompt {
+	b.turn = has
+	if queued.Kind == tasks.KindPrompt && queued.Message == nil { // which cannot change any, and another may be at it
 		defer s.edits.over()
 	}
 	if prepareErr == nil && laneOf(queued) == tasks.KindPlugin && s.holdBack(queued, b) {
@@ -555,6 +588,8 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 	}
 	if t.AtSummary() {
 		s.sayf("%s: the model is asked for its summary", called(t))
+	} else if t.Message != nil {
+		s.sayf("%s started", called(t)) // what people write is not for the terminal
 	} else {
 		s.sayf("%s started: %s", called(t), t.Describe())
 	}
@@ -602,12 +637,15 @@ func (s *Server) runTask(ctx context.Context, queued *tasks.Task) bool {
 		status = tasks.Failed
 	}
 
-	if t.Kind == tasks.KindPrompt && b.sandbox != nil {
+	if t.Kind == tasks.KindPrompt && b.sandbox != nil && t.Message == nil {
 		s.wrote(t.ID, b.sandbox)
 	}
 	s.settling.Lock()
 	defer s.settling.Unlock()
 	s.finish(t, status, out, err)
+	if t.Message != nil && status != tasks.Done {
+		s.countFailure(t)
+	}
 	if t.ScheduleID != "" && out.notRun == "" {
 		s.recordRun(t, status, out, err)
 	}
@@ -730,6 +768,7 @@ type bench struct {
 	accepted *plugin.Version
 	unfit    string
 	progress *progress // the messages of the run
+	turn     *turn     // with the model
 
 	// held is why the task has to wait, if it does, and heldBy the prompt task
 	// it waits for.
@@ -775,7 +814,11 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 		return b, nil // it gets no tools
 	}
 	if t.Kind == tasks.KindPrompt {
-		if b.cfg, err = b.cfg.UseRole(t.InRole); err != nil {
+		use := b.cfg.UseRole
+		if t.Message != nil {
+			use = b.cfg.UseRoleForMessages
+		}
+		if b.cfg, err = use(t.InRole); err != nil {
 			return b, err
 		}
 	}
@@ -783,7 +826,9 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 		return b, err
 	}
 	if t.Kind == tasks.KindPrompt {
-		b.sandbox.OnChange(func(path string) { s.writing(t.ID, path) })
+		if t.Message == nil {
+			b.sandbox.OnChange(func(path string) { s.writing(t.ID, path) })
+		}
 		if !b.cfg.WritePlugins {
 			b.sandbox.Protect(plugin.Dir, b.cfg.WhyNoWriting())
 		}
@@ -793,7 +838,11 @@ func (s *Server) prepare(t *tasks.Task) (b *bench, err error) {
 	}
 	agent.ReserveTaskTools(b.plugins)
 	agent.GuardSecrets(b.plugins, agent.TaskOptions{Store: s.store, Limits: s.cfg.Tasks}, t.ID)
-	b.progress = s.sendProgress(t, b)
+	if t.Message != nil {
+		s.restrict(b)
+	} else {
+		b.progress = s.sendProgress(t, b)
+	}
 	b.plugins.LimitJobs(s.jobLimit(t))
 	if t.Kind == tasks.KindPlugin {
 		s.loadPlugin(t, b)
@@ -934,6 +983,8 @@ func (s *Server) carryOut(ctx context.Context, t *tasks.Task, b *bench) (out out
 		return s.collect(ctx, t, b)
 	case t.Kind == tasks.KindPlugin:
 		out.result, out.quiet, out.silent, err = b.plugins.CallReport(ctx, t.Plugin, string(t.Args))
+	case t.Message != nil:
+		out.result, err = s.runMessage(ctx, t, b)
 	default:
 		out.result, err = s.runPrompt(ctx, t, b)
 	}
@@ -1153,7 +1204,12 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string
 	ctx, over := s.limitTime(ctx)
 	defer over.cancel()
 
-	ag := agent.New(s.newModel(b.cfg), b.plugins, b.cfg.Limits, agent.Observer{})
+	ag := agent.New(s.newModel(b.cfg), b.plugins, b.cfg.Limits, agent.Observer{Step: func(int) {
+		defer over.pause()() // it does not count against this one
+		if b.turn.giveWay(ctx, func() { s.sayf("%s waits while messages are answered", called(t)) }) {
+			s.sayf("%s goes on", called(t))
+		}
+	}})
 	ag.SetWritePlugins(b.cfg.WritePlugins)
 	ag.SetPluginMode(b.cfg.PluginMode)
 	ag.SetContextTokens(b.cfg.Model.ContextTokens)
@@ -1166,7 +1222,7 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string
 	}
 	ag.UseNotes(notes.Open(s.cfg.NotesPath()))
 
-	log, err := s.openLog(t, b)
+	log, err := s.openLog(t, b, "")
 	if err != nil {
 		return "", err
 	}
@@ -1179,21 +1235,13 @@ func (s *Server) runPrompt(ctx context.Context, t *tasks.Task, b *bench) (string
 	return answer, over.explain(ctx, err)
 }
 
-// timeLimit is how long a task may use the model.
-type timeLimit struct {
-	cancel context.CancelFunc
-	err    error // what ending it says
-}
-
-func (s *Server) limitTime(ctx context.Context) (context.Context, timeLimit) {
+func (s *Server) limitTime(ctx context.Context) (context.Context, *timeLimit) {
 	limit := time.Duration(s.cfg.Tasks.PromptTimeoutSeconds) * time.Second
-	err := fmt.Errorf("stopped after running for %s, the limit set by tasks.prompt_timeout_seconds", limit)
-	ctx, cancel := context.WithTimeoutCause(ctx, limit, err)
-	return ctx, timeLimit{cancel, err}
+	return limited(ctx, limit, fmt.Errorf("stopped after running for %s, the limit set by tasks.prompt_timeout_seconds", limit))
 }
 
 // explain returns the limit in place of an error that it caused.
-func (l timeLimit) explain(ctx context.Context, err error) error {
+func (l *timeLimit) explain(ctx context.Context, err error) error {
 	if err != nil && errors.Is(context.Cause(ctx), l.err) {
 		return l.err
 	}
@@ -1201,8 +1249,9 @@ func (l timeLimit) explain(ctx context.Context, err error) error {
 }
 
 // openLog begins the session log of a task that uses the model. It is nil if the
-// config turns logs off.
-func (s *Server) openLog(t *tasks.Task, b *bench) (*sessionlog.Log, error) {
+// config turns logs off. conversation is what the log is a part of, if it is, so that it is
+// deleted with that.
+func (s *Server) openLog(t *tasks.Task, b *bench, conversation string) (*sessionlog.Log, error) {
 	if s.cfg.LogDir == "" {
 		return nil, nil
 	}
@@ -1210,10 +1259,14 @@ func (s *Server) openLog(t *tasks.Task, b *bench) (*sessionlog.Log, error) {
 	if err != nil {
 		return nil, err
 	}
-	log.Record("session", map[string]any{
+	about := map[string]any{
 		"model": b.cfg.Model.Name, "base_url": b.cfg.Model.BaseURL, "workspace": s.cfg.Workspace, "task": t.ID,
 		"plugin_mode": b.cfg.PluginMode, "profile": b.cfg.Profile, "role": b.cfg.Role,
-	})
+	}
+	if conversation != "" {
+		about["chat"] = conversation
+	}
+	log.Record("session", about)
 	// Saved now rather than at the end, so a task can be followed while it runs.
 	if _, err := s.store.UpdateTask(t.ID, func(t *tasks.Task) error { t.Log = log.Path(); return nil }); err != nil {
 		log.Close()

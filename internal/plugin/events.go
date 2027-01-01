@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -31,6 +32,11 @@ import (
 const (
 	EmitFunc = "emit"
 	WaitFunc = "wait"
+	// StopFunc ends a thread for good.
+	StopFunc = "stop_thread"
+	// ClockFunc is timestamp() with the fraction of the second. That one counts whole
+	// seconds, which is too coarse for when a heartbeat is due.
+	ClockFunc = "timestamp_exact"
 )
 
 const (
@@ -50,12 +56,14 @@ type Event struct {
 	Text string
 	ID   string          // or empty; the same event has the same one each time
 	Data json.RawMessage // or empty
+	// Message is there if the event says that somebody wrote this; see message.go.
+	Message *Message
 }
 
 // Verdict is what the script is told.
 type Verdict struct {
 	Accepted bool
-	Reason   string // why not: "duplicate", "limit" or "not a thread"
+	Reason   string // why not
 }
 
 // Why an event is not accepted.
@@ -63,6 +71,10 @@ const (
 	Duplicate = "duplicate"
 	OverLimit = "limit"
 	NoThread  = "not a thread"
+	// These are for messages that the model is to answer.
+	Incomplete = "incomplete" // it does not say all that is needed
+	Refused    = "refused"    // the sender or the place is not allowed
+	Busy       = "busy"       // too many are waiting
 )
 
 // OnEmit sets what takes the events. An error ends the script: the event may be lost, and
@@ -76,6 +88,17 @@ func (r *Registry) Threads() config.Threads { return r.threads }
 type Life struct {
 	busySince atomic.Int64
 	sockets   sockets
+	end       context.CancelFunc
+	why       atomic.Pointer[string]
+}
+
+// Stopped is the reason that the plugin gave for not wanting to be started again, with
+// stop_thread(reason), or "".
+func (l *Life) Stopped() string {
+	if why := l.why.Load(); why != nil {
+		return *why
+	}
+	return ""
 }
 
 // BusySince is when the plugin last came back from wait() or ws_read(), or began. It is
@@ -98,6 +121,8 @@ func (l *Life) waits() { l.busySince.Store(neverWaits) }
 func (r *Registry) Continue(ctx context.Context, name, argsJSON string, life *Life) (string, error) {
 	r.life = life
 	defer func() { r.life = nil }()
+	ctx, life.end = context.WithCancel(ctx)
+	defer life.end()
 	defer life.sockets.closeAll()
 	life.busy()
 	printed, value, _, err := r.callValue(ctx, name, argsJSON, asContinuous)
@@ -108,6 +133,7 @@ func (r *Registry) Continue(ctx context.Context, name, argsJSON string, life *Li
 }
 
 func (r *Registry) registerEvents(to sandbox.Registrar) {
+	r.registerThreadHelpers(to)
 	to.RegisterFunc(EmitFunc, func(args ...any) (any, error) {
 		if len(args) != 1 {
 			return nil, fmt.Errorf("%s expects 1 argument, the event, got %d", EmitFunc, len(args))
@@ -158,6 +184,42 @@ func (r *Registry) registerEvents(to sandbox.Registrar) {
 	})
 }
 
+// maxStopReason is how much is kept of why a plugin stops its thread, in characters.
+const maxStopReason = 600
+
+func (r *Registry) registerThreadHelpers(to sandbox.Registrar) {
+	to.RegisterFunc(StopFunc, func(args ...any) (any, error) {
+		if len(args) != 1 {
+			return nil, fmt.Errorf("%s expects 1 argument, the reason, got %d", StopFunc, len(args))
+		}
+		text, _ := args[0].(string)
+		if text = r.safe(text); text == "" {
+			return nil, fmt.Errorf("%s expects a text that says why, for the user to read", StopFunc)
+		}
+		life := r.life
+		if r.running == nil || life == nil {
+			return nil, onlyInThread(StopFunc)
+		}
+		text = CutNotice(text, maxStopReason, "")
+		life.why.Store(&text)
+		life.end()
+		return nil, r.callCtx.Err() // which no script can catch
+	})
+
+	to.RegisterFunc(ClockFunc, func(args ...any) (any, error) {
+		if len(args) != 0 {
+			return nil, fmt.Errorf("%s expects no arguments, got %d", ClockFunc, len(args))
+		}
+		return float64(clock().UnixMicro()) / 1e6, nil
+	})
+}
+
+// safe makes a text from a script safe to show, with no secrets in it.
+func (r *Registry) safe(s string) string {
+	blank := r.sb.Secrets().Blank
+	return strings.TrimSpace(blank(safetext.Clean(blank(s))))
+}
+
 func number(v any) (float64, bool) {
 	switch n := v.(type) {
 	case int:
@@ -183,8 +245,11 @@ func (r *Registry) readEvent(given any) (e Event, err error) {
 		if !ok {
 			return wrong(eventShape)
 		}
+		if e.Message, err = r.readMessage(m); err != nil {
+			return wrong("%w", err)
+		}
 		for key := range m {
-			if key != "text" && key != "id" && key != "data" {
+			if key != "text" && key != "id" && key != "data" && !slices.Contains(messageKeys, key) {
 				return wrong("%s cannot be in it: %s. Put anything else in \"data\"", quoted(key), eventShape)
 			}
 		}
@@ -204,15 +269,13 @@ func (r *Registry) readEvent(given any) (e Event, err error) {
 			return wrong(`"data" %w`, err)
 		}
 	}
-	safe := func(s string) string {
-		blank := r.sb.Secrets().Blank
-		return strings.TrimSpace(blank(safetext.Clean(blank(s))))
-	}
-	if e.Text = CutNotice(safe(text), MaxNotice, ""); e.Text == "" {
+	// That a message has no text, such as one that is only a picture, is up to whoever wrote
+	// it and no mistake of the plugin's.
+	if e.Text = CutNotice(r.safe(text), MaxNotice, ""); e.Text == "" && e.Message == nil {
 		return wrong("its text is empty")
 	}
 	// Not cut, as two events could then have the same.
-	if e.ID = strings.ReplaceAll(safe(e.ID), "\n", " "); utf8.RuneCountInString(e.ID) > maxEventID {
+	if e.ID = strings.ReplaceAll(r.safe(e.ID), "\n", " "); utf8.RuneCountInString(e.ID) > maxEventID {
 		return wrong(`"id" is longer than %d characters`, maxEventID)
 	}
 	return e, nil

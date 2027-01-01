@@ -19,6 +19,7 @@ beside the config file unless you change it:
 |---|---|
 | `workspace/` | The files plugins can read and write, including `plugins/` |
 | `chats/` | Saved conversations |
+| `conversations/` | Conversations with people who [write to igor](answering-messages.md#memory) through a thread |
 | `logs/` | Session logs, and in `logs/plugins/` what plugins log |
 | `secrets.json` | Keys that plugins may use, if you make this file. See [Secrets](secrets.md). |
 | `sources/` | What was [installed](installing.md) from where, and the lists of the sources |
@@ -174,7 +175,9 @@ Each has a name, a `plugin` that `igor-server` keeps running and that reports ev
 `events` what igor does with them. `args`, `max_per_hour`, `max_restarts` and `description` can be left out. None by default. Not possible with a config file inside
 the workspace. A new one does not run until you have approved its plugin with
 `igor -start-thread <name>`. `igor-server` reads them when it starts, so restart it after a
-change. See [Threads](threads.md#settings).
+change. See [Threads](threads.md#settings). With `"do": "ask"` the model answers what people write, for
+which the rule has [more settings](answering-messages.md#the-rule). `events` can also be a
+[list of rules](threads.md#several-rules).
 
 ## Model settings
 

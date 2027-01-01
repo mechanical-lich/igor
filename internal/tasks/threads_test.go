@@ -71,21 +71,59 @@ func TestTakingEvents(t *testing.T) {
 	}
 }
 
+func TestTheRecordsOfSeveralRules(t *testing.T) {
+	s := Open(t.TempDir())
+	ask := func(reply string) config.EventRule {
+		return config.EventRule{Do: config.DoAsk, Ask: &config.AskRule{InRole: "r", Reply: reply}}
+	}
+	run := func(plugin, args string) config.EventRule {
+		return config.EventRule{Do: config.DoRun, Plugin: plugin, Args: []byte(args)}
+	}
+	conf := config.Thread{Name: "feed", Plugin: "p", Rules: []config.EventRule{run("h", `{"a":1}`), run("h", `{"a":2}`), ask("answer"), ask("answer"), {Do: config.DoNotify, To: "x"}}}
+	th, err := s.SyncThread(conf)
+	if err != nil || len(th.Handlers) != 3 || HandlersOf(conf) != 3 {
+		t.Fatalf("%+v, %v", th, err)
+	}
+	for i, want := range []string{`{"a":1}`, `{"a":2}`, `{}`, `{}`} {
+		if got := th.HandlerFor(&conf.Rules[i]); got == nil || got.ArgsText() != want || got.Thread != "feed" {
+			t.Errorf("rule %d: %+v", i+1, got)
+		}
+	}
+	for _, sch := range th.Records() {
+		s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Paused, sch.Fingerprint = false, "f"; return nil })
+	}
+	// In another order, with one more: only that has to be approved.
+	conf.Rules = []config.EventRule{ask("other"), ask("answer"), run("h", `{"a":2}`), run("h", `{"a":1}`)}
+	if th, err = s.SyncThread(conf); err != nil || len(th.Handlers) != 4 {
+		t.Fatalf("%+v, %v", th, err)
+	}
+	for _, sch := range th.Records() {
+		if sch.Paused != (sch.Plugin == "other") {
+			t.Errorf("%s: %q", sch.Plugin, sch.PausedReason)
+		}
+	}
+	// One that ran a plugin does not thereby have it send answers.
+	conf.Rules = []config.EventRule{ask("h")}
+	if th, err = s.SyncThread(conf); err != nil || len(th.Handlers) != 1 || !th.Handlers[0].Paused || th.Handlers[0].Fingerprint != "" {
+		t.Errorf("%+v, %v", th.Handlers, err)
+	}
+}
+
 func TestSyncingAThread(t *testing.T) {
 	s := Open(t.TempDir())
-	conf := config.Thread{Name: "feed", Plugin: "p", Rule: config.EventRule{Do: config.DoRun, Plugin: "h"}}
+	conf := config.Thread{Name: "feed", Plugin: "p", Rules: []config.EventRule{{Do: config.DoRun, Plugin: "h"}}}
 	th, err := s.SyncThread(conf)
-	if err != nil || th.Handler == nil || th.Main.Role != RoleThread || !th.Main.Paused || s.Pending() != 0 {
+	if err != nil || len(th.Handlers) != 1 || th.Main.Role != RoleThread || !th.Main.Paused || s.Pending() != 0 {
 		t.Fatalf("%+v, %v", th, err)
 	}
 	id := th.Main.ID
-	for _, sch := range []*Schedule{th.Main, th.Handler} {
+	for _, sch := range th.Records() {
 		s.UpdateSchedule(sch.ID, func(sch *Schedule) error { sch.Paused, sch.Fingerprint, sch.Notify = false, "f", "none"; return nil })
 	}
 	// What the user changes in the config is approved by that, but for another plugin.
-	conf.Args, conf.Rule = []byte(`{"a":1}`), config.EventRule{Do: config.DoNotify, To: "x"}
+	conf.Args, conf.Rules = []byte(`{"a":1}`), []config.EventRule{{Do: config.DoNotify, To: "x"}}
 	th, err = s.SyncThread(conf)
-	if err != nil || th.Handler != nil || th.Main.ID != id || th.Main.Paused || th.Main.ArgsText() != `{"a":1}` || th.Main.Notify != "none" {
+	if err != nil || len(th.Handlers) != 0 || th.Main.ID != id || th.Main.Paused || th.Main.ArgsText() != `{"a":1}` || th.Main.Notify != "none" {
 		t.Errorf("%+v, %v", th.Main, err)
 	}
 	if _, err := s.Cancel(id); err == nil || !strings.Contains(err.Error(), "igor -stop-thread feed") {

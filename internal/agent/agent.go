@@ -633,6 +633,7 @@ func (a *Agent) runTool(ctx context.Context, call llm.ToolCall) string {
 const (
 	LoadFailureHeader = "These plugins failed to load and are not available as tools:"
 	NewToolHeader     = "These plugins loaded and are ready. Call them now with run_plugin, giving the name and an args object:"
+	ReplierHeader     = "These reply plugins loaded. You cannot call them: igor-server does, to answer messages that come in through a thread in the user's config:"
 	WarningHeader     = "These plugins loaded, with warnings. Each describes code that runs without an error but often does the wrong thing; check it, and fix it unless it is what you intended:"
 )
 
@@ -665,6 +666,10 @@ func (a *Agent) pluginReport() string {
 			fmt.Fprintf(&b, "\n- %s (arguments: %s)", t.Name, strings.Join(params, ", "))
 			b.WriteString(notifyNews(t, a.told()))
 		}
+	}
+
+	if names := a.plugins.NewRepliers(); len(names) > 0 && a.role.WritePlugins {
+		b.WriteString("\n\n" + ReplierHeader + "\n- " + strings.Join(names, "\n- "))
 	}
 
 	if warnings := a.plugins.NewWarnings(); len(warnings) > 0 && a.role.WritePlugins {

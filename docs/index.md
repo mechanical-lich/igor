@@ -71,6 +71,7 @@ bin/igor
 | Have something run every morning | [Background work](background-work.md) |
 | Get results in Discord or Slack | [Notifications](notifications.md) |
 | Be told as soon as something happens | [Threads](threads.md) |
+| Let people ask igor from a chat service | [Answering messages](answering-messages.md) |
 | Write a plugin myself | [Plugins](plugins.md) |
 | Share code between plugins | [Libraries](libraries.md) |
 | Install a plugin somebody else wrote | [Installing plugins](installing.md) |

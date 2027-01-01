@@ -35,6 +35,11 @@ type Chat struct {
 	Server  string `json:"server,omitempty"`
 	// Role is the role the chat is in, or empty for the default one.
 	Role string `json:"role,omitempty"`
+	// Conversation is set if this is not a chat of the user's, but one with somebody who
+	// writes through a thread: it tells theirs from others, as the thread's plugin does.
+	Conversation string `json:"conversation,omitempty"`
+	// Rule is the rule of the thread that it goes by. Each has conversations of its own.
+	Rule string `json:"rule,omitempty"`
 	// Title is the start of the first thing the user said.
 	Title    string        `json:"title"`
 	Messages []llm.Message `json:"messages"`
@@ -54,6 +59,8 @@ func (c *Chat) Turns() int {
 // Store reads and writes the chats in one folder.
 type Store struct {
 	dir string
+	of  string // the thread whose conversations these are, or empty
+	now func() time.Time
 
 	// summaries remembers what Summaries read, by id, so that a screen
 	// refreshed every second does not read every conversation each time.
@@ -66,6 +73,8 @@ type Summary struct {
 	ID, Title string
 	Updated   time.Time
 	Turns     int
+	// Conversation and Rule are those of the Chat.
+	Conversation, Rule string
 }
 
 type cachedSummary struct {
@@ -75,13 +84,63 @@ type cachedSummary struct {
 }
 
 // Open returns a store for dir. The folder is created on first save.
-func Open(dir string) *Store { return &Store{dir: dir} }
+func Open(dir string) *Store { return &Store{dir: dir, now: time.Now} }
+
+// OpenThread returns the store for the conversations of a thread. They are kept like the
+// user's own chats, in a folder of their own.
+func OpenThread(dir, thread string) *Store { return &Store{dir: dir, of: thread, now: time.Now} }
+
+// SetClock replaces the store's source of the current time.
+func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+// LogID is what the session logs of a chat call it. Two chats in different folders can have
+// the same id.
+func (s *Store) LogID(id string) string {
+	if s.of == "" {
+		return id
+	}
+	return s.of + "/" + id
+}
+
+// Current returns the chat that was used last in a conversation by a rule, or nil if there
+// is none.
+func (s *Store) Current(rule, conversation string) (*Chat, error) {
+	all, err := s.Summaries()
+	if err != nil {
+		return nil, err
+	}
+	var last *Summary
+	for i, one := range all {
+		if one.Rule == rule && one.Conversation == conversation && (last == nil || one.Updated.Equal(last.Updated) && one.ID > last.ID) {
+			last = &all[i]
+		}
+	}
+	if last == nil {
+		return nil, nil
+	}
+	return s.Load(last.ID)
+}
+
+// Keep deletes those used longest ago, with their logs, until there are no more than most.
+func (s *Store) Keep(most int, logDir string) error {
+	all, err := s.Summaries()
+	if err != nil || len(all) <= most {
+		return err
+	}
+	var failed error
+	for _, one := range all[most:] {
+		if _, err := s.Delete(one.ID, logDir); err != nil {
+			failed = err
+		}
+	}
+	return failed
+}
 
 var idRE = regexp.MustCompile(`^[0-9]{8}-[0-9]{6}(-[0-9]+)?$`)
 
 // New starts a chat with an id no existing chat has.
 func (s *Store) New(model string) *Chat {
-	now := time.Now()
+	now := s.now()
 	base := now.Format("20060102-150405")
 	id := base
 	for n := 2; ; n++ {
@@ -99,7 +158,7 @@ func (s *Store) path(id string) string { return filepath.Join(s.dir, id+".json")
 // step, so a reader never sees a half-written chat.
 func (s *Store) Save(c *Chat, messages []llm.Message) error {
 	c.Messages = messages
-	c.Updated = time.Now()
+	c.Updated = s.now()
 	if c.Title == "" {
 		for _, m := range messages {
 			if m.Role == llm.RoleUser {
@@ -159,7 +218,7 @@ func (s *Store) Delete(id, logDir string) (logs int, err error) {
 	// The logs go first. If one cannot be removed the chat is still listed,
 	// so the user can see that it is not all gone and try again.
 	if logDir != "" {
-		if logs, err = sessionlog.RemoveChat(logDir, id); err != nil {
+		if logs, err = sessionlog.RemoveChat(logDir, s.LogID(id)); err != nil {
 			return logs, fmt.Errorf("remove the logs of chat %s: %w", id, err)
 		}
 	}
@@ -217,7 +276,7 @@ func (s *Store) Summaries() ([]Summary, error) {
 				continue
 			}
 			// The file's name is what opens it, whatever a hand-edited file says.
-			c = cachedSummary{Summary{ID: id, Title: full.Title, Updated: full.Updated, Turns: full.Turns()}, info.ModTime(), info.Size()}
+			c = cachedSummary{Summary{ID: id, Title: full.Title, Updated: full.Updated, Turns: full.Turns(), Conversation: full.Conversation, Rule: full.Rule}, info.ModTime(), info.Size()}
 		}
 		known[id] = c
 		all = append(all, c.Summary)

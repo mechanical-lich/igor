@@ -386,8 +386,8 @@ func TestEventsForAPlugin(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 	th := r.thread("feed")
-	task := r.task(th.Handler.LastTaskID)
-	if task.Result != "handled three" || task.Event == nil || task.Event.Number != 3 || th.Handler.Runs != 3 {
+	task := r.task(th.Handlers[0].LastTaskID)
+	if task.Result != "handled three" || task.Event == nil || task.Event.Number != 3 || th.Handlers[0].Runs != 3 {
 		t.Errorf("%+v", task)
 	}
 	// No model with tools gets to see the event itself.
@@ -401,8 +401,8 @@ func TestEventsForAPlugin(t *testing.T) {
 
 	// Its plugin is changed: the thread stops, and an event that came is kept for the
 	// version that is approved.
-	r.store.UpdateSchedule(th.Handler.ID, func(sch *tasks.Schedule) error { sch.Fingerprint = "0123456789abcdef"; return nil })
-	r.stepUntil("the thread waits", func() bool { s := r.thread("feed"); return s.Handler.Paused && s.State.Life == tasks.NotRunning })
+	r.store.UpdateSchedule(th.Handlers[0].ID, func(sch *tasks.Schedule) error { sch.Fingerprint = "0123456789abcdef"; return nil })
+	r.stepUntil("the thread waits", func() bool { s := r.thread("feed"); return s.Handlers[0].Paused && s.State.Life == tasks.NotRunning })
 	r.threads.all[0].take(context.Background(), plugin.Event{Text: "four"})
 	r.settle()
 	if len(r.thread("feed").State.Pending) != 1 || r.thread("feed").Main.Paused {
@@ -425,9 +425,9 @@ wend`))
 	th := r.threads.all[0]
 	th.take(context.Background(), plugin.Event{Text: "one"})
 	// The change comes when its task is in the queue already.
-	th.runHandler(r.thread("feed").Handler, r.thread("feed").State.Pending[0])
+	th.runHandler(r.thread("feed").Handlers[0], r.thread("feed").State.Pending[0])
 	r.write("plugins/handle.bas", handle+"\n' new")
-	r.stepUntil("the thread waits", func() bool { return r.thread("feed").Handler.Paused })
+	r.stepUntil("the thread waits", func() bool { return r.thread("feed").Handlers[0].Paused })
 	r.settle()
 	if got := r.thread("feed").State.Pending; len(got) != 1 || r.read("handled.txt") != "" || !r.task(got[0].TaskID).NotRun {
 		t.Fatalf("%+v", got)
@@ -477,7 +477,7 @@ wend`))
 	r2.approve("feed")
 	r2.settle()
 	r2.threads.all[0].take(context.Background(), plugin.Event{Text: "once"})
-	r2.store.EnqueueEvent(r2.thread("feed").Handler, r2.thread("feed").State.Pending[0])
+	r2.store.EnqueueEvent(r2.thread("feed").Handlers[0], r2.thread("feed").State.Pending[0])
 	r2.stopThreads()
 	r2 = r2.restarted()
 	defer r2.stopThreads()
@@ -595,7 +595,7 @@ func TestAThreadTakenOutOfTheConfig(t *testing.T) {
 	withThreads(t, strings.Replace(runRule, `"feeder"`, `"other"`, 1))(&r.cfg)
 	r = r.restarted()
 	r.settle()
-	if th := r.thread("feed"); !th.Main.Paused || th.Main.Fingerprint != "" || th.Handler.Paused || !strings.Contains(th.Main.PausedReason, "Before, the config named feeder") {
+	if th := r.thread("feed"); !th.Main.Paused || th.Main.Fingerprint != "" || th.Handlers[0].Paused || !strings.Contains(th.Main.PausedReason, "Before, the config named feeder") {
 		t.Errorf("another plugin has to be approved: %+v", th.Main)
 	}
 	r.cfg.Threads = nil

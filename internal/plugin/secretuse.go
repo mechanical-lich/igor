@@ -167,7 +167,7 @@ func (r *Registry) blankError(err error) error {
 }
 
 // mayBeOwn are the functions of igor's that came after there were plugins.
-var mayBeOwn = []string{sandbox.SecretFunc, sandbox.LogFunc, sandbox.CommandFunc, NotifyFunc, EmitFunc, WaitFunc,
+var mayBeOwn = []string{sandbox.SecretFunc, sandbox.LogFunc, sandbox.CommandFunc, NotifyFunc, EmitFunc, WaitFunc, StopFunc, ClockFunc,
 	OpenSocketFunc, ReadSocketFunc, SendSocketFunc, CloseSocketFunc}
 
 // unlessOwn passes functions on to an interpreter, apart from those that the

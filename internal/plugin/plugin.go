@@ -59,6 +59,8 @@ type Tool struct {
 	Builtin     bool
 	// Notifier is set for a notification plugin; see notifier.go.
 	Notifier bool
+	// Replier is set for a reply plugin; see message.go.
+	Replier bool
 	// File is the plugin's path in the workspace; empty for a built-in.
 	File string
 	// Warnings are likely mistakes found when the plugin was loaded. The
@@ -114,6 +116,8 @@ type Registry struct {
 	limits config.Limits
 	// destinations are the ones that notification plugins can send to; see notifier.go.
 	destinations config.Destinations
+	// may, if it is there, says which plugins are loaded at all.
+	may func(Source) bool
 	// partly is set if the latest ReloadOnly left out a script.
 	partly bool
 	// job is the time limit of a plugin that is run as a job. Without one it is that
@@ -279,7 +283,7 @@ func (r *Registry) ReloadOnly(want func(Source) bool) {
 			r.errs[file] = err.Error()
 			continue
 		}
-		if !want(src) {
+		if !want(src) || r.may != nil && !r.may(src) {
 			r.partly = true
 			continue
 		}
@@ -359,7 +363,7 @@ func (r *Registry) NewWarnings() map[string][]string {
 func (r *Registry) NewTools() []*Tool {
 	tools := make([]*Tool, 0, len(r.loaded))
 	for _, t := range r.loaded {
-		if r.inRole(t) {
+		if r.inRole(t) && !t.Replier {
 			tools = append(tools, t)
 		}
 	}
@@ -401,7 +405,20 @@ func (r *Registry) Reserve(name string) {
 	r.reserved[name] = true
 }
 
-// Tools returns every loaded tool that the role has, sorted by name.
+// NewRepliers returns the names of the reply plugins among them, which are no tools.
+func (r *Registry) NewRepliers() []string {
+	var names []string
+	for _, t := range r.loaded {
+		if r.inRole(t) && t.Replier {
+			names = append(names, t.Name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// Tools returns every loaded tool that the role has, sorted by name. A reply plugin is not
+// one.
 func (r *Registry) Tools() []*Tool {
 	tools := make([]*Tool, 0, len(r.builtin)+len(r.user))
 	for _, t := range r.builtin {
@@ -410,7 +427,7 @@ func (r *Registry) Tools() []*Tool {
 	for _, t := range r.user {
 		tools = append(tools, t)
 	}
-	tools = slices.DeleteFunc(tools, func(t *Tool) bool { return !r.inRole(t) })
+	tools = slices.DeleteFunc(tools, func(t *Tool) bool { return !r.inRole(t) || t.Replier })
 	sort.Slice(tools, func(a, b int) bool { return tools[a].Name < tools[b].Name })
 	return tools
 }
@@ -591,6 +608,9 @@ func (r *Registry) load(defaultName, src string, libs map[string]library) (*Tool
 	if err := tool.makeNotifier(manifest, r.destinations); err != nil {
 		return nil, err
 	}
+	if err := tool.makeReplier(manifest); err != nil {
+		return nil, err
+	}
 	if err := r.checkImports(tool, manifest, src, imports); err != nil {
 		return nil, err
 	}
@@ -702,6 +722,7 @@ const (
 	asNotice               // it is a notification plugin, and igor gives it its arguments
 
 	asContinuous // it runs until it is stopped
+	asReply      // it is a reply plugin, and igor gives it its arguments
 )
 
 // callValue is Call with what the plugin printed apart from the value it returned,
@@ -720,6 +741,10 @@ func (r *Registry) callValue(ctx context.Context, name, argsJSON string, as call
 		if err := r.NotInRole(name); err != nil {
 			return "", nil, "", err
 		}
+	}
+
+	if tool.Replier && as != asReply {
+		return "", nil, "", OnlyForReplies(name)
 	}
 
 	args := map[string]any{}
